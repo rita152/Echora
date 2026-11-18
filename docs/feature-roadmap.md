@@ -6,8 +6,10 @@
 
 ## 1. 本地 Server 与单 agent 基础
 
+已实现。运行方式见 [README](../README.md)，接口和恢复行为见 [本地 Server 协议](local-server.md)，SDK 调研依据见 [Pi SDK 调研](pi-sdk-research.md)。
+
 - `local` 模式直接选择本地工作目录，启动本地 server 与 Pi agent。
-- 使用官方最新版 Pi Coding Agent SDK（`@earendil-works/pi-coding-agent`）作为单 agent 框架，初始基线为 `earendil-works/pi` v1.5.2（2026-11-17 核实）。
+- 使用官方 Pi Coding Agent SDK（`@earendil-works/pi-coding-agent`）作为单 agent 框架，当前锁定 `earendil-works/pi` v1.5.2；版本来源与核实日期统一见 [Pi SDK 调研](pi-sdk-research.md#版本与来源)。
 - 复用模型接入、agent loop、文件读写与编辑、bash、上下文压缩、工具扩展和 skills；支持流式回复、工具执行展示、中断与继续。
 - 通过 Pi 的 `AgentSession` 与 `SessionManager` 管理 agent 和会话历史；server 使用 SQLite 持久化任务、调度、事件与用量，负责后台进程管理和事件投递。
 

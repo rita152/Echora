@@ -1,0 +1,254 @@
+# 本地运行与 API 协议
+
+本地模式通过终端选择工作目录并连接常驻 server。server 管理会话、顺序任务队列、Pi 执行进程、事件与用量。关闭聊天客户端后，server 和已提交任务继续运行。
+
+## 运行方式
+
+先在仓库安装依赖、构建，并按 [README](../README.md) 配置 Pi 认证：
+
+```sh
+npm ci
+npm run build
+npm run local -- --cwd /absolute/project
+```
+
+`local` 自动启动或复用数据目录对应的 server。使用 `--prompt '任务内容'` 执行一次任务后退出客户端；省略它进入终端交互聊天。`/continue [说明]` 接续原会话，`/compact [要求]` 压缩上下文，Ctrl+C 中断正在执行的任务；空闲时按 Ctrl+C 或输入 `/exit` 退出聊天。退出聊天后 server 继续运行。
+
+恢复会话时重放已有输出，并继续跟随尚未结束的任务；Ctrl+C 可中断正在跟随的任务。恢复会话和管理 server：
+
+```sh
+npm run local -- --session <会话 UUID>
+node dist/cli.js list
+node dist/cli.js status
+node dist/cli.js stop
+```
+
+开发时可用 `npm run dev -- --port 0` 前台运行 server，生产构建可用 `npm start -- --port 4317`。`--port 0` 由系统分配空闲端口。前台 server 退出会结束其管理的 Pi 进程。
+
+| 参数 | 用途 |
+| --- | --- |
+| `--cwd /absolute/project` | 新会话的本地工作目录，必须存在且为目录 |
+| `--session UUID` | 恢复已保存会话及其原工作目录 |
+| `--provider NAME --model ID` | 为新会话指定模型，两者一起提供 |
+| `--prompt TEXT` | 执行一次任务后退出客户端 |
+| `--data-dir /absolute/data` | Echora 数据目录，默认 `~/.echora` |
+| `--agent-dir /absolute/pi` | Pi 认证与资源目录，默认 SDK `getAgentDir()` |
+| `--client-id ID` | 本次客户端发起任务的用量归属，默认本地持久 UUID |
+| `--port PORT` | `serve` 或 `local` 新启动 server 的端口，默认 `0`；复用已有 server 时沿用其端口 |
+
+同一数据目录只允许一个 server。连接已有 server 时继续使用它的 Pi 配置和进程环境；改变 `--agent-dir`、provider 环境变量或模型配置后，先停止再启动 server。使用自定义 `--data-dir` 时，聊天和管理命令必须指向同一目录。
+
+显式提供的路径、会话 ID、模型名称、client-id 和 port 不得为空或只有空白；例如未设置变量时，`--data-dir "$ECHORA_DATA_DIR"` 会报错。`--client-id` 最长 200 字符。
+
+Pi 默认配置目录为 `~/.pi/agent`。`PI_CODING_AGENT_DIR` 可覆盖默认值；显式 `--agent-dir` 用于让 Echora 指向指定目录。API key、OAuth 凭据和自定义模型分别沿用该目录的 `auth.json`、`models.json` 和 Pi 设置。项目 skills、扩展和指令按会话 `cwd` 发现。需要登录时先运行 `npx --no-install pi`，在 Pi 界面输入 `/login`；自定义目录使用 `PI_CODING_AGENT_DIR=/absolute/pi npx --no-install pi`。
+
+## 本地连接与认证
+
+server 监听 loopback 地址。除 `GET /health` 外，接口要求：
+
+```http
+Authorization: Bearer <token>
+```
+
+`server.json` 保存在 Echora 数据目录中，包含 `url`、`token`、`pid`，权限为 `0600`。它是连接信息；SQLite 保存任务，Pi 会话文件保存对话历史。Pi 使用 JSONL 格式，即每行一个 JSON 对象。API 拒绝浏览器 `Origin` 和非本机 Host；当前供本机 CLI 或其他本地客户端调用。
+
+下面的 shell 示例从默认数据目录读取连接信息。使用自定义目录时改第一行：
+
+```sh
+export ECHORA_STATE="$HOME/.echora/server.json"
+export ECHORA_URL="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.env.ECHORA_STATE,"utf8")).url')"
+export ECHORA_TOKEN="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.env.ECHORA_STATE,"utf8")).token')"
+curl -fsS "$ECHORA_URL/health"
+```
+
+## 会话与任务 API
+
+请求与响应使用 JSON。创建会话时立即保存索引，Pi 进程在读取会话快照或执行任务时启动。
+
+| 方法与路径 | 请求内容或查询 | 响应 |
+| --- | --- | --- |
+| `GET /health` | 无需 token | 模式、SDK 名称和版本 |
+| `POST /sessions` | `{cwd, model?: {provider, modelId}}` | `201`，SessionRecord |
+| `GET /sessions` | 无 | SessionRecord 数组 |
+| `GET /sessions/:id` | 无 | `{session, runtime, lastEventId}` |
+| `POST /sessions/:id/prompts` | `{clientId, text}` | `202`，TaskRecord |
+| `POST /sessions/:id/continue` | `{clientId, text?}` | `202`，TaskRecord |
+| `POST /sessions/:id/compact` | `{clientId, instructions?}` | `202`，TaskRecord |
+| `GET /sessions/:id/tasks` | 无 | 该会话的 TaskRecord 数组 |
+| `GET /tasks/:id` | 无 | TaskRecord |
+| `POST /tasks/:id/abort` | 无请求体 | 当前 TaskRecord |
+| `POST /shutdown` | 无请求体 | `{status: "shutting_down"}`，随后关闭 server |
+
+`cwd` 必须是绝对本地目录，服务保存解析后的实际路径。模型可省略，由 Pi 按配置选择；没有可用模型时，任务初始化失败，`error` 提示配置认证。完成认证并重启 server 后可继续使用原会话。空文本和无 clientId 的任务被拒绝。`continue` 没有 text 时使用“请继续上一次未完成的工作。”。
+
+在当前 shell 所在目录创建会话并提交任务：
+
+```sh
+export ECHORA_SESSION="$(node -e 'process.stdout.write(JSON.stringify({cwd:process.cwd()}))' |
+  curl -fsS "$ECHORA_URL/sessions" \
+    -H "Authorization: Bearer $ECHORA_TOKEN" \
+    -H 'Content-Type: application/json' --data-binary @- |
+  node -pe 'JSON.parse(require("node:fs").readFileSync(0,"utf8")).id')"
+
+curl -fsS "$ECHORA_URL/sessions/$ECHORA_SESSION/prompts" \
+  -H "Authorization: Bearer $ECHORA_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data '{"clientId":"api-example","text":"列出当前项目的主要文件。"}'
+```
+
+`202` 表示任务已持久化并进入队列，最终状态通过任务查询或事件流获取。任务状态与对应事件在同一个 SQLite 事务中提交。每个会话同一时刻只执行一个任务。新请求进入队列，等待当前任务结束；需要在当前执行过程中插入新指令的 steering 功能尚未开放。
+
+SessionRecord 示例：
+
+```json
+{
+  "id": "会话 UUID",
+  "cwd": "/absolute/project",
+  "sessionFile": null,
+  "model": { "provider": "openai", "modelId": "已配置的模型 ID" },
+  "createdAt": "2026-11-18T01:00:00.000Z",
+  "updatedAt": "2026-11-18T01:00:00.000Z"
+}
+```
+
+`sessionFile` 在 Pi 进程建立持久化目标后变为 JSONL 路径。`runtime` 包含 Pi 消息、模型、thinkingLevel、isStreaming、isIdle、启用的工具、skills、promptTemplates（提示词模板）、扩展路径和会话统计。Pi 历史负责恢复上下文，读取快照不会产生新的模型请求。
+
+TaskRecord 字段为 `id`、`sessionId`、`clientId`、`kind`、`text`、`status`、`error`、`createdAt` 和 `finishedAt`。kind 为 `prompt`、`continue` 或 `compact`；状态如下：
+
+| 状态 | 含义 |
+| --- | --- |
+| `queued` | 已保存，等待会话进程执行 |
+| `running` | 正在初始化或执行 Pi 操作 |
+| `completed` | 执行结束，Pi 已空闲 |
+| `aborted` | 排队任务被取消，或当前操作已中断 |
+| `failed` | 初始化、provider 或执行失败，error 保留原因 |
+| `interrupted` | server 重启发现原 running 任务，或 Pi 进程意外退出，无法确认执行完成 |
+
+取消 queued 任务立即得到 aborted。取消 running 任务会记录取消请求：仍在初始化时，初始化结束后会在发送 prompt 前将任务结束为 aborted；已开始执行时向 Pi 发出中断。接口返回时可能仍是 running，应继续等待终态事件。取消已经结束的任务不会再次执行它。
+
+错误响应为 `{"error":"具体原因"}`。无效输入为 `400`，认证失败为 `401`，来源或 Host 被拒绝为 `403`，找不到会话或任务为 `404`。已接受任务中的 Pi 错误通过 TaskRecord 和 `task.failed` 报告。
+
+请求限制如下，长度按字符数计算；HTTP 请求体另有 `4 MiB` 字节上限，超过后返回 `413`。
+
+| 字段 | 限制 |
+| --- | --- |
+| `cwd` | 1–32768 字符，且必须是存在的绝对目录 |
+| `clientId`、`model.provider`、`model.modelId` | 1–200 字符 |
+| prompt 的 `text`、continue 可选的 `text` | 去除首尾空白后为 1–1000000 字符 |
+| compact 可选的 `instructions` | 最多 100000 字符，允许空字符串 |
+
+## 事件查询与服务器推送（SSE）
+
+SSE（Server-Sent Events）通过持续打开的 HTTP 连接向客户端推送事件。客户端可用最后处理的事件 ID 重新连接，补回断开期间的事件。
+
+| 方法与路径 | 查询或请求头 | 行为 |
+| --- | --- | --- |
+| `GET /sessions/:id/events` | `after=0&limit=500` | 返回 ID 大于 after 的事件，按 ID 升序 |
+| `GET /sessions/:id/events/stream` | `after=0` 或 `Last-Event-ID` | 先重放已有事件，再投递新事件 |
+
+`after` 是排他的非负整数游标；查询 limit 范围为 1–1000，默认 500。事件 ID 是数据库内递增序号，单个会话的 ID 不要求连续。SSE 同时给出查询 after 和请求头时，以查询 after 为准。
+
+```sh
+curl -N "$ECHORA_URL/sessions/$ECHORA_SESSION/events/stream?after=0" \
+  -H "Authorization: Bearer $ECHORA_TOKEN"
+```
+
+每个 SSE 帧的 data 是完整 EventRecord：
+
+```text
+id: 42
+event: task.completed
+data: {"id":42,"sessionId":"session-uuid","taskId":"task-uuid","type":"task.completed","data":{"id":"task-uuid","sessionId":"session-uuid","clientId":"api-example","kind":"prompt","text":"列出主要文件。","status":"completed","error":null,"createdAt":"2026-11-18T01:00:00.000Z","finishedAt":"2026-11-18T01:00:01.000Z"},"createdAt":"2026-11-18T01:00:01.000Z"}
+
+```
+
+`task.*` 事件的 `data` 都是完整 TaskRecord；例如 `task.failed` 的 `data.status` 为 `failed`，`data.error` 保存失败原因。会话、任务与用量事件如下：
+
+| 事件 | data 的主要内容 |
+| --- | --- |
+| `session.created` | SessionRecord |
+| `session.ready` | Pi 的会话文件路径与选定模型 |
+| `session.process_exited` | 进程退出的 `error` 原因 |
+| `task.queued` / `task.started` | 当前 TaskRecord |
+| `task.completed` / `task.aborted` / `task.failed` / `task.interrupted` | 终态 TaskRecord，含 `error` 和 `finishedAt` |
+| `usage.recorded` | 原任务与 Pi 条目 ID、时间、provider、model 和完整 usage |
+
+Pi SDK 事件和执行进程通知以 `pi.` 前缀保存，例如：
+
+| 事件 | data 的主要内容 |
+| --- | --- |
+| `pi.message_update` | message 和 assistantMessageEvent；text_delta 中的 delta 为文本增量 |
+| `pi.message_end` | 完成的 message |
+| `pi.tool_execution_start` | toolCallId、toolName、args |
+| `pi.tool_execution_update` | 工具执行中的更新 |
+| `pi.tool_execution_end` | 工具结果和错误标志 |
+| `pi.compaction_start` / `pi.compaction_end` | 上下文压缩过程 |
+| `pi.auto_retry_start` / `pi.auto_retry_end` | Pi 自动重试过程 |
+| `pi.agent_settled` | Pi 不再自动继续 |
+| `pi.extension_error` | 扩展路径、事件名称与错误原因 |
+| `pi.model_warning` | 模型自动选择或回退的说明 `message` |
+| `pi.history_persisted` | worker 已读取会话文件，确认其中存在 user 或 assistant 对话条目；data 为 `{type: "history_persisted"}` |
+
+`pi.agent_end` 之后还可能自动重试或压缩，客户端应依据 `task.*` 终态显示任务完成。重连时发送最后已处理的事件 ID，避免重复处理已展示内容。SSE 的 `: connected` 和 `: heartbeat` 是连接注释，不是持久化事件。
+
+快照响应中的 `lastEventId` 可供随后订阅流使用。协议不承诺快照和该游标构成跨 Pi 进程的原子快照；需要精确重建对话记录的客户端应保存自己的最后处理游标，并对重放数据按事件 ID 去重。
+
+## 用量 API
+
+```sh
+curl -fsS "$ECHORA_URL/usage?clientId=api-example" \
+  -H "Authorization: Bearer $ECHORA_TOKEN"
+```
+
+`GET /usage` 必填 clientId，可传 `from` 和 `to`，使用带时区的 ISO 日期时间；两端均包含，from 必须早于或等于 to。例如 `from=2026-11-18T00:00:00Z`。响应按 provider/model 分组：
+
+```json
+[
+  {
+    "provider": "openai",
+    "model": "已配置的模型 ID",
+    "requests": 1,
+    "input": 100,
+    "output": 30,
+    "cacheRead": 0,
+    "cacheWrite": 0,
+    "totalTokens": 130,
+    "cost": 0.001
+  }
+]
+```
+
+任务用量属于提交任务时的 clientId。恢复或查看会话不会把原用量转给当前客户端；接续时的新任务归新提交端。用量由 Pi 归一化值记录，按 `sessionId:Pi 条目 ID` 去重，并保留原条目时间。
+
+`requests` 是用量记录数，包含可能聚合多次调用的摘要和工具条目，不是严格的 HTTP 请求次数。摘要和工具条目缺少完整模型来源时归当时会话模型；跨模型扩展不能从这类聚合条目准确拆分。cost 沿用 Pi 的 provider 账单值或目录价格估算。详见 [Pi SDK 调研](pi-sdk-research.md)。
+
+## 持久化与重启边界
+
+默认 Echora 数据目录为 `~/.echora`：
+
+| 内容 | 用途 |
+| --- | --- |
+| `server.json` | 当前 server 的连接信息，权限 `0600` |
+| `server.log` | local 自动启动的 server 日志 |
+| `client-id` | 默认 CLI 客户端 UUID，重启后保持一致 |
+| `server.lock.sqlite` | 数据目录的进程独占锁；文件保留，锁在 server 退出时自动释放 |
+| `server.sqlite` 及 WAL 文件 | 会话索引、任务、事件和用量 |
+| `sessions/<sessionId>/` | Pi JSONL 历史和 runtime.log |
+
+Pi 的 `agentDir` 独立保存认证、模型、settings 和全局资源，不与 Echora 会话存储混用。备份完整 Echora 数据时先停止 server，再复制数据目录；需要迁移认证时另外处理 Pi 配置目录。
+
+server 在独立的 `server.lock.sqlite` 上保持 SQLite 独占事务，确保同一数据目录只有一个 server。正常退出、崩溃或被 SIGKILL 后，操作系统都会释放锁；可立即重新启动，无需等待锁文件过期。
+
+退出 `local`、关闭事件流或断开客户端不会取消 server 内的工作。主动 stop server 会中断当前 Pi 操作并关闭执行进程。发生崩溃或强制退出后，SQLite 已提交的任务和事件保留；重启将原 running 任务标记为 interrupted，不自动重发原 prompt。已经执行的文件和 bash 副作用不会回滚。queued 任务在重启后继续按原会话顺序执行。
+
+Pi 在第一条 user 或 assistant 消息出现后才实际创建 JSONL。worker 读回文件、确认其中存在对话条目后发送 `pi.history_persisted`，server 据此记录会话已有持久化历史。`pi.message_end` 早于 Pi 写入文件，因此不作为历史已落盘的证据。
+
+没有对话的空会话可重新打开；已确认有持久化对话但 JSONL 丢失时返回真实错误。新进程恢复只包含 Pi 已完成持久化的消息和条目；尚在流式输出中的未完成片段不保证进入上下文，已写入的 SSE 事件仍可重放。
+
+worker 在 Pi 历史中记录 taskId。若 Pi 已落盘用量而 server 在 SQLite 入库前崩溃，恢复会话时按原 taskId 补记。用量行与 usage.recorded 事件在同一 SQLite 事务中提交；恢复时也会补齐旧版本留下的缺失事件。唯一键去重保证查看和重连不重复计费。
+
+## 当前阶段范围
+
+当前支持 local server、每个会话一个 Pi agent、文件工具和前台 bash、skills 与无 UI 扩展、流式输出、上下文压缩、任务队列、历史恢复以及用量查询。
+
+文件、命令和扩展以当前本机用户权限运行；OS sandbox 和权限审批按路线图第 3 阶段实现。Electron 界面、完整 TUI 扩展 UI、后台 bash、monitor、定时任务工具、多 agent、远端 device 和手机端在后续阶段实现。
