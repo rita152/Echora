@@ -1,0 +1,59 @@
+.chat-search-overlay {
+  position: fixed; inset: 0; z-index: 60; background: var(--ref-chat-search-overlay);
+}
+.chat-search-panel {
+  position: absolute; left: max(0px, calc((100vw - 520px) / 2)); top: max(16px, calc((100vh - 504px) / 2));
+  display: flex; flex-direction: column; gap: 4px; width: 520px; max-width: 100vw; max-height: 504px;
+  padding: 4px; border: 1px solid var(--ref-chat-search-border); border-radius: 20px; overflow: hidden;
+  background: var(--ref-chat-search-surface); color: var(--ref-chat-search-text); box-shadow: 0 16px 64px -8px #00000030;
+}
+.chat-search-panel .chat-search-input {
+  width: 100%; flex: none; height: 33px; padding: 6px 10px; border: 0; border-radius: 0;
+  font-size: 14px; line-height: 21px; outline: none; background: transparent;
+}
+.chat-search-input::placeholder { color: color-mix(in srgb, var(--ref-chat-search-text) 50%, transparent); opacity: 1; }
+.chat-search-input::selection { background: #539af84d; }
+.chat-search-list { overflow-y: auto; max-height: 440px; display: flex; flex-direction: column; flex: 0 1 auto; }
+.chat-search-list.initial { height: 440px; }
+.chat-search-group { display: flex; flex-direction: column; gap: 4px; flex: none; }
+.chat-search-group-header {
+  display: flex; align-items: center; gap: 8px; height: 26.5714px; padding: 8px 8px 0;
+  font-size: 13px; line-height: 18.5714px; color: var(--ref-chat-search-description); flex: none;
+}
+.chat-search-row {
+  display: flex; align-items: center; justify-content: flex-start; width: 100%; height: 31px;
+  padding: 5px 8px; gap: 8px; border-radius: 12.5px; font-size: 14px; line-height: 21px;
+  opacity: .75; text-align: left; outline: none;
+}
+.chat-search-row[aria-selected='true'] { background: var(--ref-chat-search-row-hover); opacity: 1; }
+.chat-search-row:hover { background: transparent; }
+.chat-search-row[aria-selected='true']:hover { background: var(--ref-chat-search-row-hover); }
+.chat-search-row > .reference-icon { flex: none; }
+.chat-search-chat-gutter { width: 20px; height: 16px; flex: none; }
+.chat-search-chat-body { min-width: 0; flex: 1; display: flex; flex-direction: column; }
+.chat-search-chat-heading { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; }
+.chat-search-chat-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; position: relative; top: .5px; }
+.chat-search-chat-heading small {
+  width: 96px; flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  text-align: right; font-size: 13px; line-height: 18.5714px; color: var(--ref-chat-search-description);
+}
+.chat-search-panel kbd {
+  display: flex; align-items: center; justify-content: center; height: 16px; padding: 2px 6px;
+  border-radius: 10px; background: var(--ref-chat-search-hint-surface); font-family: inherit;
+  font-size: 12px; line-height: 12px; white-space: nowrap; opacity: .8; flex: none;
+}
+.chat-search-action > span:not(.reference-icon) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; position: relative; top: 1px; }
+/* Native query results snap each group header to 27px; the fixed initial list keeps fractional row geometry. */
+.chat-search-list:not(.initial) .chat-search-group-header { height: 27px; }
+.chat-search-list:not(.initial) .chat-search-chat-title { top: -.5px; }
+.chat-search-list:not(.initial) .chat-search-action > span:not(.reference-icon) { top: 0; }
+.chat-search-row.with-snippet { height: 49px; align-items: flex-start; }
+.chat-search-snippet { padding-top: 2px; font-size: 12px; line-height: 16px; color: var(--ref-chat-search-description); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chat-search-unmatched { color: var(--ref-chat-search-description); }
+.chat-search-empty { height: 58px; padding: 5px 24px; display: flex; align-items: center; font-size: 13px; line-height: 18.5714px; color: var(--ref-chat-search-description); opacity: .25; }
+.chat-search-error { padding: 5px 8px; font-size: 13px; line-height: 18.5714px; color: var(--ref-chat-search-description); }
+.chat-search-file-status { height: 24px; padding: 0 8px; font-size: 13px; line-height: 18.5714px; color: var(--ref-chat-search-description); display: flex; align-items: center; }
+.chat-search-file { height: 24px; padding: 0 8px; opacity: 1; }
+.chat-search-file > .reference-icon { color: var(--ref-chat-search-description); }
+.chat-search-file-name { flex: none; display: flex; }
+.chat-search-file small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; line-height: 16px; color: var(--ref-chat-search-description); }

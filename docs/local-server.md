@@ -67,7 +67,7 @@ curl -fsS "$ECHORA_URL/health"
 
 | 方法与路径 | 请求内容或查询 | 响应 |
 | --- | --- | --- |
-| `GET /health` | 无需 token | 模式、SDK 名称和版本 |
+| `GET /health` | 无需 token | 运行状态、`apiVersion`、运行模式、SDK 名称和版本 |
 | `POST /sessions` | `{cwd, model?: {provider, modelId}}` | `201`，SessionRecord |
 | `GET /sessions` | 无 | SessionRecord 数组 |
 | `GET /sessions/:id` | 无 | `{session, runtime, lastEventId}` |
@@ -103,6 +103,9 @@ SessionRecord 示例：
 ```json
 {
   "id": "会话 UUID",
+  "title": "新会话",
+  "kind": "orchestrator",
+  "parentSessionId": null,
   "cwd": "/absolute/project",
   "sessionFile": null,
   "model": { "provider": "openai", "modelId": "已配置的模型 ID" },
@@ -128,7 +131,7 @@ TaskRecord 字段为 `id`、`sessionId`、`clientId`、`kind`、`text`、`status
 
 错误响应为 `{"error":"具体原因"}`。无效输入为 `400`，认证失败为 `401`，来源或 Host 被拒绝为 `403`，找不到会话或任务为 `404`。已接受任务中的 Pi 错误通过 TaskRecord 和 `task.failed` 报告。
 
-请求限制如下，长度按字符数计算；HTTP 请求体另有 `4 MiB` 字节上限，超过后返回 `413`。
+请求限制如下，长度按字符数计算；HTTP 请求体通常有 `4 MiB` 字节上限，超过后返回 `413`。工作区保存接口需要同时发送编辑前和编辑后的文本，单独使用 `12 MiB` 上限，文件本身仍限制为 `2 MiB`。
 
 | 字段 | 限制 |
 | --- | --- |
@@ -252,3 +255,44 @@ worker 在 Pi 历史中记录 taskId。若 Pi 已落盘用量而 server 在 SQLi
 当前支持 local server、每个会话一个 Pi agent、文件工具和前台 bash、skills 与无 UI 扩展、流式输出、上下文压缩、任务队列、历史恢复以及用量查询。
 
 文件、命令和扩展以当前本机用户权限运行；OS sandbox 和权限审批按路线图第 3 阶段实现。Electron 界面、完整 TUI 扩展 UI、后台 bash、monitor、定时任务工具、多 agent、远端 device 和手机端在后续阶段实现。
+
+## 桌面工作区与独立讨论
+
+Electron 主进程通过相同 Bearer API 访问本地 server，界面不直接持有 token。现有 CLI 请求保持兼容。桌面使用安装实例独立的 clientId；会话新增必填响应字段 `title`、`kind`、`parentSessionId`，旧数据库自动迁移，原会话归为 `orchestrator`。
+
+| 方法与路径 | 请求或响应 |
+| --- | --- |
+| `POST /sessions` | 原有输入外可传 `title`、`kind`、`parentSessionId`；kind 默认 `orchestrator` |
+| `PATCH /sessions/:id` | `{title}`，去除首尾空白后 1–200 字符，返回更新后的 SessionRecord |
+| `GET /tasks` | 所有会话的任务摘要，包含 `id`、`sessionId`、`kind`、`title`、`status`、`error`、`createdAt` 和 `finishedAt`。任务全文可通过 `GET /tasks/:id` 查询 |
+| `POST /sessions/:id/handoff` | `{clientId,text}`；仅 side_chat 可调用，返回父会话新建的 TaskRecord（202） |
+| `GET /sessions/:id/workspace/tree?path=` | `{path,entries:[{name,path,kind}]}`；kind 为 `directory` 或 `file` |
+| `GET /sessions/:id/workspace/search?q=` | `[{path,kind}]`，最多返回 50 项 |
+| `PATCH /sessions/:id/workspace/file` | `{path,content,expectedContent}` 保存已有 UTF-8 文本。`expectedContent` 与原文件逐字比较，包括换行和 BOM。内容冲突时返回 `409`，worker 返回 `403` |
+| `GET /sessions/:id/workspace/file?path=` | 文本 `{path,kind:"text",content}` 保留原文件的换行和 BOM。图片 `{path,kind:"image",mimeType,data}` 的 data 为 Base64 |
+| `GET /workspace/search?cwd=&q=` | 用绝对项目目录搜索文件，可在创建会话前调用 |
+| `GET /workspace/file?cwd=&path=` | 用绝对项目目录读取相对路径下的文件，可在创建会话前调用 |
+| `GET /sessions/:id/workspace/diff` | `{diff}`，相对 HEAD 的已跟踪文件改动 |
+| `POST /sessions/:id/terminal` | `{command}`，返回新 TerminalRecord（202） |
+| `GET /sessions/:id/terminal` | 该会话的 TerminalRecord 数组 |
+| `POST /sessions/:id/terminal/:terminalId/stop` | 停止对应命令及进程树，返回当前 TerminalRecord |
+
+`orchestrator` 不设置父会话；`side_chat` 与 `worker` 必须指定一个 `orchestrator` 作为父会话，并使用相同的实际工作目录。`worker` 详情只读，用户 prompt、continue、compact 和终端运行/停止请求返回 `403`。角色与会话关系由 server 验证。
+
+交接内容带讨论标题和会话 ID，提交到父会话队列。side chat 同时保存 `side_chat.handoff` 事件，data 为 `{targetSessionId,taskId,text}`。重命名保存 `session.updated` 事件。交接不会自动复制完整上下文，也不会向 worker 投递用户消息。
+
+工作区路径使用相对会话 cwd 的路径，根目录为 `path=""`。实际路径和符号链接目标必须在项目内；文件上限 2 MiB。目录与搜索跳过 `.git`、`node_modules`、`dist`，搜索最多检查 10000 条目。非 Git 目录或没有 HEAD 的仓库无法读取 diff，返回明确错误。
+
+桌面交互终端由 Electron 的 PTY 桥接管理，不使用下述逐条命令 API。
+
+TerminalRecord 包含 `id`、`sessionId`、`command`、`status`、`exitCode`、`error`、`startedAt`、`finishedAt`。状态为 `running`、`completed`、`failed`、`aborted`。每会话最多运行一条终端命令，命令最长 16000 字符，累计输出上限 2 MiB；超限终止命令并记录失败原因。它是独立 shell 命令执行接口，stdin 关闭；每次运行从项目 cwd 启动，不保存 shell 状态。
+
+终端通过所属会话的同一 SSE 流发送事件：
+
+| 事件 | data |
+| --- | --- |
+| `terminal.started` / `terminal.exited` | 完整 TerminalRecord 与 `terminalId`（等于 id） |
+| `terminal.output` | `{terminalId,stream:"stdout"或"stderr",chunk}` |
+| `terminal.error` | `{terminalId,error}`，终止命令失败时报告原因 |
+
+终端记录、输出与退出事件持久化保存。关闭桌面不会终止命令；server 关闭会停止其进程树，重启时将遗留 running 记录标为 aborted，并补写终态事件。

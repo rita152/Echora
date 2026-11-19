@@ -3,15 +3,28 @@ import type { AddressInfo } from 'node:net';
 
 export type ModelReply = (
   | { type: 'text'; text: string }
-  | { type: 'tool'; name: string; arguments: Record<string, unknown> }
+  | { type: 'tool'; name: string; arguments: Record<string, unknown>; text?: string; reasoning?: string; waitAfterReasoning?: Promise<void> }
   | { type: 'hold'; text: string }
   | { type: 'error'; message: string }
-) & { usage?: { promptTokens: number; completionTokens: number; cacheRead: number; cacheWrite: number } };
+) & { usage?: { promptTokens: number; completionTokens: number; cacheRead: number; cacheWrite: number }; waitBeforeReply?: Promise<void> };
 
 export interface ModelRequest {
   model: string;
   messages: Array<{ role: string; content: unknown; tool_call_id?: string }>;
   tools?: unknown[];
+  reasoning_effort?: string;
+}
+
+const providerEnvironment = /^(?:AI_GATEWAY|ANTHROPIC|ANT_LING|AWS|AZURE|BASETEN|BEDROCK|CEREBRAS|CLAUDE|CLOUDFLARE|CODEX|DEEPSEEK|FIREWORKS|GCLOUD|GEMINI|GOOGLE|GROQ|HF|HUGGINGFACE|KIMI|LLAMA|META|MINIMAX|MISTRAL|MOONSHOT|NVIDIA|OPENAI|OPENCODE|OPENROUTER|QWEN|TOGETHER|XAI|XIAOMI|ZAI)_/;
+
+/** Keep host provider credentials out of integration runs that use their own model files. */
+export function isolatedEnvironment(overrides: NodeJS.ProcessEnv): Record<string, string> {
+  const environment = Object.fromEntries(Object.entries(process.env).filter(([key, value]) =>
+    value !== undefined && key !== 'ELECTRON_RUN_AS_NODE' && !providerEnvironment.test(key))) as Record<string, string>;
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value !== undefined) environment[key] = value;
+  }
+  return environment;
 }
 
 /** A real OpenAI-compatible wire endpoint; the Pi runtime and tools stay real. */
@@ -37,6 +50,7 @@ export async function startLocalModel() {
       response.end(JSON.stringify({ error: { message: reply?.message ?? 'No scripted reply', type: 'invalid_request_error' } }));
       return;
     }
+    if (reply.waitBeforeReply) await reply.waitBeforeReply;
     response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
     const chunk = (delta: unknown, finishReason: string | null = null) => {
       response.write(`data: ${JSON.stringify({
@@ -49,6 +63,9 @@ export async function startLocalModel() {
     };
     chunk({ role: 'assistant' });
     if (reply.type === 'tool') {
+      if (reply.reasoning) chunk({ reasoning_content: reply.reasoning });
+      if (reply.waitAfterReasoning) await reply.waitAfterReasoning;
+      if (reply.text) chunk({ content: reply.text });
       chunk({ tool_calls: [{ index: 0, id: `call-${requests.length}`, type: 'function', function: { name: reply.name, arguments: JSON.stringify(reply.arguments) } }] });
       chunk({}, 'tool_calls');
     } else {

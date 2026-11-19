@@ -6,6 +6,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import type { EventRecord, SessionRecord, TaskRecord, UsageSummary } from '../src/domain.js';
 import { createServer } from '../src/server.js';
+import { SERVER_API_VERSION } from '../src/server-protocol.js';
+import { ConversationProjector, type ConversationHistory } from '../src/conversation.js';
 import { modelConfiguration, startLocalModel } from './fixtures/local-model.js';
 
 const token = 'echora-server-test-token-32-characters';
@@ -41,7 +43,9 @@ async function waitForTask(app: Awaited<ReturnType<typeof createServer>>['app'],
 
 test('requires bearer authentication and rejects browser origins before exposing local state', async (t) => {
   const { app } = await fixture(t);
-  assert.equal((await app.inject({ method: 'GET', url: '/health' })).statusCode, 200);
+  const health = await app.inject({ method: 'GET', url: '/health' });
+  assert.equal(health.statusCode, 200);
+  assert.equal(health.json<{ apiVersion: number }>().apiVersion, SERVER_API_VERSION);
   assert.equal((await app.inject({ method: 'GET', url: '/sessions' })).statusCode, 401);
   assert.equal((await app.inject({ method: 'GET', url: '/sessions', headers: { authorization: 'Bearer wrong' } })).statusCode, 401);
   assert.equal((await app.inject({ method: 'GET', url: '/sessions', headers: { authorization: token } })).statusCode, 401);
@@ -224,6 +228,75 @@ async function sseUntil(address: string, sessionId: string, after: number, type:
     await reader?.cancel().catch(() => undefined);
   }
 }
+
+test('conversation history resumes a partial reply and tool from its saved event cursor', async t => {
+  const { app, runtime, store, cwd } = await fixture(t);
+  const address = await app.listen({ host: '127.0.0.1', port: 0 });
+  const session = await runtime.createSession(cwd, null);
+  const other = await runtime.createSession(cwd, null);
+  const task: TaskRecord = {
+    id: 'history-task', sessionId: session.id, clientId: 'desktop', kind: 'prompt', text: 'Check status',
+    status: 'running', error: null, createdAt: session.createdAt, finishedAt: null,
+  };
+  store.createTask(task);
+  const add = (type: string, data: unknown) => store.appendEvent(session.id, task.id, type, data);
+  const message = (text: string) => ({ message: { role: 'assistant', timestamp: 1, content: text } });
+  const started = add('task.started', task);
+  const reply = add('pi.message_start', message(''));
+  add('pi.message_update', message(''));
+  add('pi.message_update', message('\t\n　'));
+  const firstText = add('pi.message_update', {
+    message: { role: 'assistant', timestamp: 1, content: [{ type: 'text', text: 'Checking' }] },
+  });
+  for (let index = 0; index < 1350; index++) add('pi.message_update', message('Checking ' + index));
+  const tool = add('pi.tool_execution_start', { toolCallId: 'status', toolName: 'read', args: {} });
+  add('pi.tool_execution_update', { toolCallId: 'status', partialResult: 'partial output' });
+  const cursor = add('pi.turn_end', {}).id;
+  store.appendEvent(other.id, null, 'pi.extension_error', { error: 'Other conversation' });
+
+  const url = `/sessions/${session.id}/conversation`;
+  assert.equal((await app.inject({ method: 'GET', url })).statusCode, 401);
+  const response = await app.inject({ method: 'GET', url, headers });
+  assert.equal(response.statusCode, 200, response.body);
+  const history = response.json<ConversationHistory>();
+  assert.equal(history.cursor, cursor);
+  assert.equal(history.lastListUpdateId, started.id);
+  assert.deepEqual(history.entries.map(entry => entry.id), [`task:${task.id}`, `assistant:${reply.id}`, `tool:${tool.id}`]);
+  assert.equal(history.entries[1]?.kind === 'assistant' && history.entries[1].text, 'Checking 1349');
+  assert.equal(history.entries[1]?.kind === 'assistant' && history.entries[1].activityEndedAt, Date.parse(firstText.createdAt));
+  const page = store.listConversationEvents(session.id, 0, history.cursor);
+  assert.ok(page.events.some(event => event.id === firstText.id));
+  assert.ok(page.events.length < 10);
+  assert.equal(history.entries[2]?.kind === 'tool' && history.entries[2].result, 'partial output');
+
+  const complete = { ...task, status: 'completed' as const, finishedAt: session.createdAt };
+  const later = [
+    add('pi.message_end', message('Status checked')),
+    add('pi.tool_execution_end', { toolCallId: 'status', result: 'full output', isError: false }),
+    add('task.completed', complete),
+  ];
+  const replayed = await sseUntil(address, session.id, history.cursor, 'task.completed');
+  assert.deepEqual(replayed, later);
+  const projector = new ConversationProjector(history);
+  for (const event of replayed) projector.apply(event);
+  const restored = projector.view();
+  assert.deepEqual(restored.entries.map(entry => entry.id), history.entries.map(entry => entry.id));
+  assert.equal(restored.entries[1]?.kind === 'assistant' && restored.entries[1].text, 'Status checked');
+  assert.equal(restored.entries[1]?.kind === 'assistant' && restored.entries[1].streaming, false);
+  assert.equal(restored.entries[2]?.kind === 'tool' && restored.entries[2].result, 'full output');
+  assert.deepEqual(restored.tasks, [complete]);
+  assert.deepEqual(store.getConversationCheckpoint(session.id), history);
+  const updated = (await app.inject({ method: 'GET', url, headers })).json<ConversationHistory>();
+  assert.deepEqual(updated.entries, restored.entries);
+  assert.deepEqual(updated.tasks, restored.tasks);
+  assert.equal(updated.cursor, later.at(-1)!.id);
+  assert.deepEqual(store.getConversationCheckpoint(session.id), updated);
+  store.saveConversationCheckpoint(session.id, history);
+  assert.deepEqual(store.getConversationCheckpoint(session.id), updated);
+  const deleted = await app.inject({ method: 'POST', url: `/sessions/${session.id}/delete`, headers });
+  assert.equal(deleted.statusCode, 200, deleted.body);
+  assert.equal(store.getConversationCheckpoint(session.id), undefined);
+});
 
 test('real HTTP session restores Pi history and usage, replays SSE, and resumes queued work after shutdown', { timeout: 70_000 }, async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'echora-http-pi-'));

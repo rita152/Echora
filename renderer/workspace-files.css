@@ -1,0 +1,36 @@
+.file-panel { position: relative; }
+.file-open-anchor { position: relative; flex: none; }
+.file-open-split { height: 32px; display: flex; align-items: stretch; border-radius: 999px; overflow: hidden; background: #fffffff5; box-shadow: 0 0 0 1px #1a1c1f0c, 0 4px 16px #0000000d; }
+[data-theme='dark'] .file-open-split { background: var(--ref-control); box-shadow: 0 0 0 .5px #ffffff15, 0 8px 16px -4px #0000001f; }
+.file-open-split button { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 4px 0 8px; font-size: 13px; }
+.file-open-split button:last-child { padding: 0 6px 0 2px; }
+.file-open-split button:last-child > .reference-icon { opacity: .5; }
+.file-open-split button:hover { background: var(--ref-sidebar-hover); }
+.file-open-menu { position: absolute; top: 36px; right: 0; z-index: 25; width: 200px; padding: 4px; border-radius: 20px; border: .5px solid var(--ref-border); background: var(--ref-control); box-shadow: 0 8px 16px -4px #0000001f; }
+.file-open-menu button { display: flex; justify-content: flex-start; width: 100%; height: 28.5625px; padding: 0 8px; border-radius: 15px; gap: 6px; font-size: 13px; }
+.file-open-menu button > .reference-icon { opacity: .75; }
+.file-open-menu button:hover { background: var(--ref-sidebar-hover); }
+.file-open-menu hr { margin: 4px 8px; height: 1px; border: 0; background: var(--ref-border); }
+.file-save-status { color: var(--ref-text-tertiary); font-size: 11px; white-space: nowrap; }
+.file-preview-toggle { height: 32px; flex: none; border-radius: 999px; padding: 0 12px; background: #fffffff5; box-shadow: 0 0 0 1px #1a1c1f0c, 0 4px 16px #0000000d; font-size: 13px; }
+[data-theme='dark'] .file-preview-toggle { background: var(--ref-control); box-shadow: 0 0 0 .5px #ffffff15, 0 8px 16px -4px #0000001f; }
+.file-content:has(.file-editor) { padding: 0; display: flex; overflow: hidden; }
+.file-editor { display: flex; width: 100%; height: 100%; min-height: 0; min-width: 0; padding-top: 10px; font: 12px/20px var(--ref-code-font-family); background: var(--ref-file-editor-surface); }
+.file-line-numbers { flex: 0 0 40px; width: 40px; padding: 0 8px; text-align: right; color: var(--ref-text-tertiary); overflow: hidden; user-select: none; }
+.file-editor textarea { border: 0; outline: none; resize: none; flex: 1; min-width: 0; height: 100%; font: inherit; line-height: inherit; white-space: pre; padding: 0 12px 12px 0; color: var(--ref-text); background: transparent; tab-size: 4; }
+.file-image { flex: 1; display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 0; overflow: auto; }
+.file-image img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.file-markdown { font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.file-markdown pre { background: var(--ref-sidebar-hover); padding: 12px; overflow: auto; border-radius: 8px; }
+.file-markdown table { border-collapse: collapse; }
+.file-markdown td, .file-markdown th { border: 1px solid var(--ref-border); padding: 6px 10px; }
+.file-markdown { padding: 12px 8px; font-family: var(--ref-font-family); }
+.file-markdown h1 { font-size: 20px; line-height: 28px; margin: 0 0 6px; font-weight: 600; }
+.file-markdown p { font-size: 14px; line-height: 22px; margin: 0 0 12px; }
+.file-content { background: var(--ref-surface); }
+.file-close-failed { padding: 12px; border-top: 1px solid var(--ref-border); font-size: 13px; }
+.file-close-failed p { margin: 0 0 8px; }
+.file-close-failed button { height: 28px; padding: 0 8px; margin-right: 8px; border-radius: 8px; background: var(--ref-sidebar-hover); }
+
+.side-panel .file-content:has(.file-markdown) { background: var(--ref-surface); }
+.side-panel .file-markdown { color: var(--ref-markdown-text); }

@@ -46,9 +46,10 @@ async function readEvents(reader: ReadableStreamDefaultReader<Uint8Array>, count
 }
 
 test('HTTP enforces the documented field lengths and body size', async t => {
-  const { app, runtime, cwd } = await fixture(t);
+  const { app, runtime, store, cwd } = await fixture(t);
   const session = await runtime.createSession(cwd, null);
   for (const payload of [{ cwd: 'x'.repeat(32_769) },
+    { cwd: `${cwd}\0suffix` },
     { cwd, model: { provider: 'x'.repeat(201), modelId: 'test' } },
     { cwd, model: { provider: 'test', modelId: 'x'.repeat(201) } }]) {
     const response = await app.inject({ method: 'POST', url: '/sessions', headers, payload });
@@ -67,6 +68,14 @@ test('HTTP enforces the documented field lengths and body size', async t => {
     payload: { clientId: 'test', text: 'x'.repeat(4 * 1024 * 1024) } });
   assert.equal(oversized.statusCode, 413, oversized.body);
   assert.deepEqual(Object.keys(oversized.json()), ['error']);
+  const invalidTerminal = await app.inject({
+    method: 'POST',
+    url: `/sessions/${session.id}/terminal`,
+    headers,
+    payload: { command: 'echo\u0000invalid' },
+  });
+  assert.equal(invalidTerminal.statusCode, 400, invalidTerminal.body);
+  assert.deepEqual(store.listTerminals(session.id), []);
 });
 
 test('SSE paginates replay, gives after priority over the header, and delivers live events', { timeout: 15_000 }, async t => {

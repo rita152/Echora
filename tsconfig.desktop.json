@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "rootDir": ".", "outDir": "dist-desktop", "declaration": false },
+  "include": ["desktop/**/*.ts", "desktop/**/*.cts"]
+}

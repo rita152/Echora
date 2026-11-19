@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { fork, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -61,6 +61,93 @@ async function terminal(read: () => Promise<TaskRecord>): Promise<TaskRecord> {
   }, 'task terminal state');
 }
 
+test('model catalog reports Pi default thinking and surfaces configuration errors', async t => {
+  const paths = await fixture(t);
+  const server = await createServer({ ...paths, token });
+  t.after(() => server.app.close());
+  assert.equal((await server.runtime.listModels()).defaultThinkingLevel, 'medium');
+
+  await writeFile(join(paths.agentDir, 'models.json'), '{');
+  const broken = await createServer({
+    dataDir: join(paths.dir, 'broken-data'),
+    agentDir: paths.agentDir,
+    token,
+  });
+  t.after(() => broken.app.close());
+  await assert.rejects(broken.runtime.listModels(), /Cannot load Pi models:/);
+});
+
+test('conversation deletion commits after cleanup failures', async t => {
+  const paths = await fixture(t);
+  const server = await createServer({ ...paths, token });
+  t.after(() => server.app.close());
+  const parent = await server.runtime.createSession(paths.cwd, { provider: 'echora-test', modelId: 'test' });
+  const child = await server.runtime.createSession(paths.cwd, null, {
+    title: 'side chat', kind: 'side_chat', parentSessionId: parent.id,
+  });
+  const parentDir = join(paths.dataDir, 'sessions', parent.id);
+  const childDir = join(paths.dataDir, 'sessions', child.id);
+  await mkdir(parentDir, { recursive: true });
+  await mkdir(childDir, { recursive: true });
+
+  assert.deepEqual(await server.runtime.deleteSession(parent.id, () => {
+    throw new Error('terminal cleanup failed');
+  }), [child.id, parent.id]);
+  assert.equal(server.store.getSession(parent.id), undefined);
+  assert.equal(server.store.getSession(child.id), undefined);
+  await assert.rejects(stat(parentDir), { code: 'ENOENT' });
+  await assert.rejects(stat(childDir), { code: 'ENOENT' });
+});
+
+test('a failed model change does not poison later queued prompts', { timeout: 40_000 }, async t => {
+  const paths = await fixture(t);
+  const configuration = modelConfiguration(paths.model.baseUrl);
+  const models = configuration.providers['echora-test'].models;
+  models.push({ ...models[0]!, id: 'other', name: 'Other configured model' });
+  await writeFile(join(paths.agentDir, 'models.json'), JSON.stringify(configuration));
+  const server = await createServer({ ...paths, token });
+  t.after(() => server.app.close());
+  const session = await server.runtime.createSession(paths.cwd, { provider: 'echora-test', modelId: 'test' });
+
+  paths.model.enqueue({ type: 'text', text: 'First reply.' });
+  const first = server.runtime.submit(session.id, 'test', 'prompt', 'Establish history.');
+  assert.equal((await terminal(async () => server.store.getTask(first.id)!)).status, 'completed');
+  await server.runtime.setSessionModel(session.id, { provider: 'echora-test', modelId: 'other' }, 'medium');
+  await writeFile(join(paths.agentDir, 'models.json'), JSON.stringify(modelConfiguration(paths.model.baseUrl)));
+  const pid = await workerPid(paths.dir);
+  process.kill(pid, 'SIGKILL');
+  await waitUntil(async () => {
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true;
+      throw error;
+    }
+  }, 'worker exit after model configuration change');
+
+  const failed = server.runtime.submit(session.id, 'test', 'prompt', 'This model switch cannot be applied.');
+  const failedTask = await terminal(async () => server.store.getTask(failed.id)!);
+  assert.equal(failedTask.status, 'failed');
+  assert.match(failedTask.error!, /Pi model is not available/);
+  assert.equal(server.store.pendingSessionModel(session.id), null);
+
+  paths.model.enqueue({ type: 'text', text: 'Later reply.' });
+  const later = server.runtime.submit(session.id, 'test', 'prompt', 'Continue with the worker model.');
+  assert.equal((await terminal(async () => server.store.getTask(later.id)!)).status, 'completed');
+  assert.deepEqual(paths.model.requests.map(request => request.model), ['test', 'test']);
+
+  const fresh = await server.runtime.createSession(paths.cwd, { provider: 'echora-test', modelId: 'test' });
+  await server.runtime.setSessionModel(fresh.id, { provider: 'echora-test', modelId: 'other' }, 'medium');
+  const firstPrompt = server.runtime.submit(fresh.id, 'test', 'prompt', 'First prompt with an unavailable model change.');
+  assert.equal((await terminal(async () => server.store.getTask(firstPrompt.id)!)).status, 'failed');
+  assert.equal(server.store.pendingSessionModel(fresh.id), null);
+  assert.deepEqual(server.store.getSession(fresh.id)?.model, { provider: 'echora-test', modelId: 'test' });
+
+  paths.model.enqueue({ type: 'text', text: 'Reply after reverting the model.' });
+  const retry = server.runtime.submit(fresh.id, 'test', 'prompt', 'Retry in the default model.');
+  assert.equal((await terminal(async () => server.store.getTask(retry.id)!)).status, 'completed');
+});
+
 test('aborting during real Pi initialization returns promptly and never sends the prompt', { timeout: 20_000 }, async t => {
   const paths = await fixture(t, `while (!existsSync(${JSON.stringify('REPLACE_RELEASE')})) await new Promise(r => setTimeout(r, 20));`);
   const extensionPath = join(paths.agentDir, 'extensions', 'lifecycle.ts');
@@ -82,6 +169,46 @@ test('aborting during real Pi initialization returns promptly and never sends th
     await abort;
   }
   assert.equal((await terminal(async () => server.store.getTask(task.id)!)).status, 'aborted');
+  assert.equal(paths.model.requests.length, 0);
+});
+
+test('deleting a conversation stops a Pi worker whose extension initialization never finishes', { timeout: 20_000 }, async t => {
+  const paths = await fixture(t, 'await new Promise(() => {});');
+  const projectFile = join(paths.cwd, 'keep-project.txt');
+  await writeFile(projectFile, 'Deleting a conversation keeps its project files.');
+  const server = await createServer({ ...paths, token });
+  t.after(() => server.app.close());
+  const session = await server.runtime.createSession(paths.cwd, { provider: 'echora-test', modelId: 'test' });
+  const task = server.runtime.submit(session.id, 'test', 'prompt', 'Never send this initializing conversation.');
+  const pid = await workerPid(paths.dir);
+  const privateDirectory = join(paths.dataDir, 'sessions', session.id);
+  assert.ok((await stat(privateDirectory)).isDirectory());
+  const startedAt = performance.now();
+  const response = await server.app.inject({ method: 'POST', url: `/sessions/${session.id}/delete`, headers: { authorization: headers.authorization } });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.ok(performance.now() - startedAt < 8_000, 'deletion waited for the 60-second initialization timeout');
+  assert.deepEqual(response.json<{ deletedIds: string[] }>().deletedIds, [session.id]);
+  assert.equal(server.store.getSession(session.id), undefined);
+  assert.equal(server.store.getTask(task.id), undefined);
+  assert.deepEqual(server.store.listEvents(session.id, 0), []);
+  await assert.rejects(stat(privateDirectory), { code: 'ENOENT' });
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  assert.equal(await readFile(projectFile, 'utf8'), 'Deleting a conversation keeps its project files.');
+  assert.equal(paths.model.requests.length, 0);
+});
+
+test('a conversation can be deleted after its real Pi worker fails to initialize', { timeout: 20_000 }, async t => {
+  const paths = await fixture(t);
+  const server = await createServer({ ...paths, token });
+  t.after(() => server.app.close());
+  const session = await server.runtime.createSession(paths.cwd, { provider: 'echora-test', modelId: 'missing-model' });
+  const task = server.runtime.submit(session.id, 'test', 'prompt', 'This model is deliberately unavailable.');
+  assert.equal((await terminal(async () => server.store.getTask(task.id)!)).status, 'failed');
+  const response = await server.app.inject({ method: 'POST', url: `/sessions/${session.id}/delete`, headers: { authorization: headers.authorization } });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.equal(server.store.getSession(session.id), undefined);
+  assert.equal(server.store.getTask(task.id), undefined);
+  await assert.rejects(stat(join(paths.dataDir, 'sessions', session.id)), { code: 'ENOENT' });
   assert.equal(paths.model.requests.length, 0);
 });
 

@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import type { PiThinkingLevel } from '../src/domain.js';
 import type { ParentCommand, WorkerConfig, WorkerMessage } from '../src/worker-protocol.js';
 import { modelConfiguration, startLocalModel } from './fixtures/local-model.js';
 
@@ -71,6 +72,12 @@ class WorkerHarness {
     const requestId = randomUUID();
     this.send({ type: 'snapshot', requestId });
     return this.waitFor((message): message is Extract<WorkerMessage, { type: 'snapshot' }> => message.type === 'snapshot' && message.requestId === requestId);
+  }
+
+  async setModel(provider: string, modelId: string, thinkingLevel?: PiThinkingLevel) {
+    const requestId = randomUUID();
+    this.send({ type: 'set_model', requestId, provider, modelId, thinkingLevel });
+    return this.waitFor((message): message is Extract<WorkerMessage, { type: 'model' }> => message.type === 'model' && message.requestId === requestId);
   }
 
   async close() {
@@ -189,6 +196,42 @@ export default function (pi) {
   const failure = await second.run('prompt', 'Return the provider error.');
   assert.equal(failure.status, 'failed');
   assert.match(failure.error ?? '', /Intentional provider failure/);
+});
+
+test('model changes use the configured Pi catalog and apply to the next request', { timeout: 35_000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'echora-model-switch-'));
+  const agentDir = join(root, 'agent');
+  await mkdir(agentDir);
+  const model = await startLocalModel();
+  const worker = new WorkerHarness();
+  t.after(async () => {
+    await worker.close();
+    await model.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const configuration = modelConfiguration(model.baseUrl);
+  const provider = configuration.providers['echora-test'];
+  provider.models = [...provider.models, {
+    ...provider.models[0]!,
+    id: 'other',
+    name: 'Other configured model',
+    reasoning: true,
+  }] as typeof provider.models;
+  await writeFile(join(agentDir, 'models.json'), JSON.stringify(configuration));
+  await worker.initialize({
+    sessionId: randomUUID(), hasHistory: false, cwd: root, agentDir,
+    sessionDir: join(root, 'sessions'), sessionFile: null,
+    model: { provider: 'echora-test', modelId: 'test' },
+  });
+
+  const changed = await worker.setModel('echora-test', 'other', 'low');
+  assert.equal(changed.error, null);
+  assert.deepEqual(changed.model, { provider: 'echora-test', modelId: 'other' });
+
+  model.enqueue({ type: 'text', text: 'The selected model received this request.' });
+  assert.equal((await worker.run('prompt', 'Confirm model selection.')).status, 'completed');
+  assert.equal(model.requests[0]?.model, 'other');
+  assert.equal(model.requests[0]?.reasoning_effort, 'low');
 });
 
 test('aborting a real bash tool terminates its operating system process', { timeout: 35_000 }, async t => {

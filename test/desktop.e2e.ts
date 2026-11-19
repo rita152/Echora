@@ -1,0 +1,576 @@
+import { execFile } from 'node:child_process';
+import { copyFile, mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { promisify } from 'node:util';
+import { _electron, type ElectronApplication, type Page } from 'playwright';
+import { expect, test } from '@playwright/test';
+import type { SessionRecord } from '../src/domain.js';
+import { isolatedEnvironment, modelConfiguration, startLocalModel } from './fixtures/local-model.js';
+
+const run = promisify(execFile);
+
+function modelPause() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(resume => { resolve = resume; });
+  return { promise, resolve };
+}
+
+test('desktop connects a real server and restores workspace, terminal, conversation and side chat', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'echora-desktop-e2e-'));
+  const cwd = join(root, 'project');
+  const dataDir = join(root, 'server');
+  const agentDir = join(root, 'agent');
+  const model = await startLocalModel();
+  const web = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html', 'set-cookie': 'echora-e2e=present; SameSite=Lax' });
+    response.end('<!doctype html><html><head><title>Echora browser fixture</title></head><body><h1>Browser is running</h1></body></html>');
+  });
+  await new Promise<void>(resolve => web.listen(0, '127.0.0.1', resolve));
+  const webAddress = web.address();
+  if (!webAddress || typeof webAddress === 'string') throw new Error('Expected browser fixture TCP address');
+  const browserUrl = `http://127.0.0.1:${webAddress.port}/`;
+  let desktop: ElectronApplication | null = null;
+  let primaryError: unknown = null;
+  const cleanupErrors: string[] = [];
+  try {
+    await mkdir(cwd);
+    await mkdir(agentDir);
+    await mkdir(dataDir);
+    await writeFile(join(dataDir, 'server.json'), 'broken-json');
+    await writeFile(join(cwd, 'greeting.txt'), 'before desktop\n');
+    await writeFile(join(cwd, 'format.txt'), '\ufefffirst\r\nsecond\r\n');
+    await writeFile(join(cwd, 'anchors.md'), '[same document](#same-document)\n');
+    await writeFile(join(cwd, 'pixel.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9V0AAAAASUVORK5CYII=', 'base64'));
+    await run('git', ['init', cwd]);
+    await run('git', ['-C', cwd, 'add', '.']);
+    await run('git', ['-C', cwd, '-c', 'user.name=Echora test', '-c', 'user.email=echora@example.test', 'commit', '-m', 'initial']);
+    const lines = Array.from({ length: 42 }, (_, index) =>
+      'Sample ' + (index + 1) + ': Tool output for measuring a scrollable plain text card.');
+    await writeFile(join(cwd, 'greeting.txt'), [...lines, 'after desktop', ''].join('\n'));
+    const modelCatalog = modelConfiguration(model.baseUrl);
+    Object.assign(modelCatalog.providers['echora-test'].models[0]!, {
+      reasoning: true,
+      thinkingLevelMap: { xhigh: 'xhigh', max: 'max' },
+    });
+    modelCatalog.providers['echora-test'].models.push({
+      ...modelCatalog.providers['echora-test'].models[0]!,
+      id: 'other',
+      name: 'Local alternate fixture',
+    });
+    await writeFile(join(agentDir, 'models.json'), JSON.stringify(modelCatalog));
+    await writeFile(join(agentDir, 'settings.json'), JSON.stringify({
+      defaultProvider: 'echora-test', defaultModel: 'test', defaultThinkingLevel: 'high',
+      retry: { enabled: false }, compaction: { enabled: false },
+    }));
+    desktop = await _electron.launch({
+      args: [resolve('.')],
+      env: isolatedEnvironment({
+        ECHORA_DATA_DIR: dataDir, ECHORA_AGENT_DIR: agentDir, ECHORA_USER_DATA_DIR: join(root, 'desktop'),
+      }),
+    });
+    const page = await desktop.firstWindow();
+    const pageErrors: string[] = [];
+    page.on('pageerror', error => pageErrors.push(error.message));
+    page.on('console', message => {
+      if (/same key|unique.*key|duplicate key|Minified React error/i.test(message.text())) pageErrors.push(message.text());
+    });
+    await expect.poll(async () => page.evaluate(() => typeof window.echora)).toBe('object');
+    await expect(page.locator('.global-error')).toContainText('Unexpected token');
+    await rm(join(dataDir, 'server.json'));
+    await page.getByRole('button', { name: '重新连接', exact: true }).click();
+    await expect(page.locator('.global-error')).toHaveCount(0);
+    await expect.poll(async () => page.evaluate(async () => (await window.echora.bootstrap()).device.id)).toBe('local');
+    expect(await page.evaluate(async () => (await window.echora.bootstrap()).clientId))
+      .toBe((await readFile(join(root, 'desktop', 'client-id'), 'utf8')).trim());
+    // Choosing a test directory replaces only the native chooser; the workspace API and runtime remain real.
+    await desktop.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+    }, cwd);
+
+    try {
+      await runDesktopFlow(page, desktop, cwd, browserUrl, model);
+      await verifySidebarChatPlacement(page, cwd, model);
+      expect(pageErrors).toEqual([]);
+    } catch (error) {
+      primaryError = error;
+      await page.screenshot({ path: '/tmp/echora-desktop-e2e-failure.png' }).catch(() => undefined);
+      throw error;
+    }
+  } catch (error) {
+    primaryError = error;
+    throw error;
+  } finally {
+    try {
+      if (desktop) await desktop.close();
+    } catch (error) {
+      cleanupErrors.push(`desktop: ${String(error)}`);
+    }
+    try {
+      const text = await readFile(join(dataDir, 'server.json'), 'utf8');
+      const endpoint = JSON.parse(text) as { url: string; token: string };
+      const response = await fetch(`${endpoint.url}/shutdown`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${endpoint.token}` },
+      });
+      if (!response.ok) cleanupErrors.push(`server shutdown: HTTP ${response.status}`);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' && !(error instanceof SyntaxError)) {
+        cleanupErrors.push(`server: ${String(error)}`);
+      }
+    }
+    try {
+      await model.close();
+    } catch (error) {
+      cleanupErrors.push(`model: ${String(error)}`);
+    }
+    try {
+      web.closeAllConnections();
+      await new Promise<void>((resolve, reject) => web.close(error => error ? reject(error) : resolve()));
+    } catch (error) {
+      cleanupErrors.push(`web: ${String(error)}`);
+    }
+    try {
+      await rm(root, { recursive: true, force: true });
+    } catch (error) {
+      cleanupErrors.push(`temporary directory: ${String(error)}`);
+    }
+    if (primaryError === null && cleanupErrors.length > 0)
+      throw new AggregateError(cleanupErrors, 'Desktop e2e cleanup failed');
+    if (primaryError !== null && cleanupErrors.length > 0) {
+      console.error('Desktop e2e cleanup also failed:', cleanupErrors);
+    }
+  }
+});
+
+async function runDesktopFlow(page: Page, desktop: ElectronApplication, cwd: string, browserUrl: string,
+  model: Awaited<ReturnType<typeof startLocalModel>>): Promise<void> {
+  const homeComposer = page.getByLabel('消息输入');
+  await homeComposer.fill('Keep this draft until a project is selected');
+  await page.getByRole('button', { name: '添加项目', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '创建项目', exact: true });
+  await dialog.getByLabel('项目名称', { exact: true }).fill('Desktop project');
+  await dialog.getByRole('button', { name: '添加', exact: true }).click();
+  await expect(dialog.getByLabel('项目目录', { exact: true })).toHaveValue(cwd);
+  await dialog.getByRole('button', { name: '创建项目', exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(homeComposer).toHaveValue('');
+  await page.getByRole('button', { name: '返回', exact: true }).click();
+  await expect(homeComposer).toHaveValue('Keep this draft until a project is selected');
+  await page.getByRole('button', { name: '前进', exact: true }).click();
+  await expect(homeComposer).toHaveValue('');
+  expect(model.requests).toHaveLength(0);
+  expect(await page.evaluate(() => window.echora.request<SessionRecord[]>('GET', '/sessions'))).toHaveLength(0);
+  const main = await page.evaluate(async path => window.echora.request<SessionRecord>('POST', '/sessions', {
+    cwd: path, title: 'Desktop integration', model: { provider: 'echora-test', modelId: 'test' },
+  }), cwd);
+  await page.evaluate(id => localStorage.setItem('echora.activeSession', id), main.id);
+  await page.reload();
+  await expect(page.locator('.chat-title')).toHaveText('Desktop integration');
+  const modelPicker = page.getByRole('button', { name: '选择模型和思考强度', exact: true });
+  await expect(modelPicker).toContainText('Local integration fixture高');
+  await modelPicker.click();
+  const powerSlider = page.getByRole('slider', { name: '推理强度', exact: true });
+  await expect(powerSlider).toHaveAttribute('aria-valuetext', '高');
+  await page.locator('.model-power-step').nth(3).click();
+  await expect(powerSlider).toHaveAttribute('aria-valuetext', '中');
+  await expect.poll(async () => (await page.evaluate(
+    () => window.echora.request<SessionRecord[]>('GET', '/sessions'),
+  )).find(session => session.id === main.id)?.thinkingLevel).toBe('medium');
+  await page.getByRole('menuitem', { name: '选择模型', exact: true }).click();
+  await expect(page.locator('.model-picker-row')).toHaveCount(3);
+  await page.getByRole('menuitemradio', { name: 'Local alternate fixture', exact: true }).click();
+  await expect(modelPicker).toContainText('Local alternate fixture中');
+  await expect.poll(async () => (await page.evaluate(
+    () => window.echora.request<SessionRecord[]>('GET', '/sessions'),
+  )).find(session => session.id === main.id)).toMatchObject({
+    model: { provider: 'echora-test', modelId: 'other' },
+    modelOverride: { provider: 'echora-test', modelId: 'other' },
+    thinkingLevel: 'medium',
+  });
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: '展开工作区', exact: true }).click();
+  await expect(page.getByRole('tab', { name: '新标签页', exact: true })).toBeVisible();
+  await expect(page.locator('.chat-new')).toHaveCount(0);
+  await page.getByRole('button', { name: '文件', exact: true }).click();
+  await expect(page.getByRole('tab', { name: '文件', exact: true })).toBeVisible();
+
+  await page.getByRole('treeitem', { name: 'format.txt', exact: true }).click();
+  const fileEditor = page.getByRole('textbox', { name: '文件内容', exact: true }).filter({ visible: true });
+  await expect(fileEditor).toHaveValue('first\nsecond\n');
+  await fileEditor.fill('first\nupdated\n');
+  await page.getByRole('button', { name: '收起工作区', exact: true }).click();
+  await expect.poll(() => readFile(join(cwd, 'format.txt'), 'utf8')).toBe('\ufefffirst\r\nupdated\r\n');
+  await page.getByRole('button', { name: '展开工作区', exact: true }).click();
+  await expect(fileEditor).toHaveValue('first\nupdated\n');
+
+  await page.getByRole('treeitem', { name: 'anchors.md', exact: true }).click();
+  const documentUrl = page.url();
+  await page.locator('.file-markdown a[href="#same-document"]').click();
+  expect(page.url()).toBe(documentUrl);
+  await page.evaluate(() => {
+    location.hash = 'same-document';
+  });
+  expect((await page.evaluate(() => window.echora.bootstrap())).device.id).toBe('local');
+  await page.getByRole('treeitem', { name: 'greeting.txt', exact: true }).click();
+  await page.getByRole('button', { name: '关闭anchors.md标签页', exact: true }).click();
+  await page.getByRole('button', { name: '关闭format.txt标签页', exact: true }).click();
+  await expect(page.locator('.file-content')).toContainText('after desktop');
+  const composer = page.locator('.workspace').getByLabel('消息输入');
+  await composer.fill('@greet');
+  await page.getByRole('option', { name: 'greeting.txt 项目文件' }).click();
+  await expect(page.getByLabel('移除引用 greeting.txt')).toBeVisible();
+  const firstCall = modelPause();
+  const secondThought = modelPause();
+  const secondCall = modelPause();
+  model.enqueue(
+    { type: 'tool', name: 'read', arguments: { path: 'greeting.txt' }, reasoning: '**Checking the file**', waitAfterReasoning: firstCall.promise },
+    {
+      type: 'tool', name: 'bash',
+      arguments: { command: "while [ ! -f .release-grouped-tool ]; do sleep 0.1; done; printf 'grouped-tool-output\\n'; seq 42" },
+      reasoning: '**Checking the result**\n\nComparing details on another line.', waitBeforeReply: secondThought.promise,
+      waitAfterReasoning: secondCall.promise,
+    },
+    { type: 'tool', name: 'write', arguments: { path: 'tool-summary.txt', content: 'Edited by the tool\n' } },
+    { type: 'text', text: 'Desktop streamed answer with the real file.' },
+  );
+  await composer.fill('Read the attached greeting');
+  await page.locator('.workspace').getByRole('button', { name: '发送消息', exact: true }).click();
+  await model.waitForRequests(1);
+  expect(model.requests[0]).toMatchObject({ model: 'other', reasoning_effort: 'medium' });
+  const transcript = page.getByLabel('主会话消息');
+  const toolGroup = transcript.locator('.tool-group');
+  const groupToggle = toolGroup.locator('.tool-group-toggle');
+  const toolRows = toolGroup.locator('.tool-group-body > *');
+  const firstTool = toolGroup.locator('.tool-card[data-tool-name="read"]');
+  try {
+    await expect(groupToggle).toHaveText('Checking the file');
+    await expect(groupToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(groupToggle).toBeDisabled();
+    const groupElement = await toolGroup.elementHandle();
+    firstCall.resolve();
+    await expect(toolGroup).toHaveAttribute('data-tool-count', '1');
+    await groupToggle.click();
+    await firstTool.locator(':scope > summary').click();
+    await expect(firstTool).toHaveAttribute('open', '');
+    const groupLeft = (await groupToggle.boundingBox())!.x;
+    const toolLeft = (await firstTool.boundingBox())!.x;
+    const outputPanel = firstTool.locator('.tool-details > .tool-detail-panel').first();
+    const detailsLeft = (await outputPanel.boundingBox())!.x;
+    expect(Math.round(toolLeft - groupLeft)).toBe(24);
+    expect(Math.round(detailsLeft - toolLeft)).toBe(24);
+    await expect(outputPanel.locator('.tool-detail-label')).toHaveText('纯文本');
+    await expect(firstTool.locator('.tool-details')).toHaveCSS('padding-left', '24px');
+    await expect(firstTool.locator('.tool-details')).toHaveCSS('padding-top', '4px');
+    await expect(outputPanel).toHaveCSS('border-radius', '12.5px');
+    await expect(toolGroup.locator('.tool-group-body')).toHaveCSS('padding-top', '12px');
+    await expect(toolGroup.locator('.tool-group-body')).toHaveCSS('row-gap', '12px');
+    await expect(outputPanel.locator('.tool-detail-label')).toHaveCSS('height', '36px');
+    await expect(outputPanel.locator('.tool-detail-source')).toHaveCSS('max-height', '331px');
+    await expect(outputPanel.locator('.tool-detail-source')).toHaveCSS('overflow-y', 'auto');
+    await expect(groupToggle).toHaveText('已读取 greeting.txt');
+    secondThought.resolve();
+    await expect(groupToggle).toHaveText('Checking the result…');
+    await expect(groupToggle.locator('.truncate')).toHaveCSS('white-space', 'nowrap');
+    await expect(groupToggle.locator('.truncate')).toHaveCSS('text-overflow', 'ellipsis');
+    await expect(toolRows).toHaveCount(1);
+    await expect(firstTool).toBeVisible();
+    await expect(toolGroup.locator('.tool-group-body')).not.toContainText(/Checking the result|Comparing details/);
+    secondCall.resolve();
+    await expect(groupToggle).toContainText('正在运行 while');
+    await expect(toolGroup).toHaveCount(1);
+    await expect(toolRows).toHaveCount(2);
+    await groupToggle.click();
+    await expect(groupToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(await groupElement!.evaluate(element => element.isConnected)).toBe(true);
+  } finally {
+    firstCall.resolve();
+    secondThought.resolve();
+    secondCall.resolve();
+    await writeFile(join(cwd, '.release-grouped-tool'), '');
+  }
+  await expect(transcript).toContainText('Desktop streamed answer with the real file.');
+  await expect(toolGroup).toHaveCount(1);
+  await expect(toolGroup).toHaveAttribute('data-tool-count', '3');
+  await expect(groupToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(groupToggle).toHaveText('编辑了文件读取文件运行了命令');
+  await expect(groupToggle.locator('.reference-icon').first()).toHaveAttribute('style', /message-edit\.svg/);
+  await page.mouse.move(0, 0);
+  await expect(groupToggle.locator('.tool-group-chevron')).toHaveCSS('opacity', '0');
+  await groupToggle.click();
+  await expect(toolRows).toHaveCount(3);
+  expect(await toolRows.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-tool-name')))).toEqual([
+    'read', 'bash', 'write',
+  ]);
+  expect(await readFile(join(cwd, 'tool-summary.txt'), 'utf8')).toBe('Edited by the tool\n');
+  await expect(toolGroup).not.toContainText('Checking the file');
+  await expect(toolGroup).not.toContainText('Checking the result');
+  await expect(firstTool).toHaveAttribute('open', '');
+  await expect(firstTool.locator('.tool-details')).toContainText('after desktop');
+  const firstSummary = firstTool.locator(':scope > summary');
+  const readPanel = firstTool.locator('.tool-details > .tool-detail-panel');
+  const readSource = readPanel.locator('.tool-detail-source');
+  const headerBox = (await groupToggle.boundingBox())!;
+  const firstRowBox = (await firstSummary.boundingBox())!;
+  expect(firstRowBox.y - headerBox.y - headerBox.height).toBe(12);
+  expect(firstRowBox.height).toBe(21);
+  const lineAdvance = await readSource.locator('code').evaluate(node => {
+    const text = node.firstChild!;
+    const range = document.createRange();
+    const secondLine = (text.textContent ?? '').indexOf('\n') + 1;
+    range.setStart(text, 0);
+    range.setEnd(text, 1);
+    const firstTop = range.getBoundingClientRect().top;
+    range.setStart(text, secondLine);
+    range.setEnd(text, secondLine + 1);
+    return range.getBoundingClientRect().top - firstTop;
+  });
+  expect(lineAdvance).toBe(22);
+  await readPanel.screenshot({ path: test.info().outputPath('generic-tool-card.png') });
+  const argumentsDisclosure = firstTool.locator('.tool-arguments');
+  const argumentsPanel = argumentsDisclosure.locator('.tool-detail-panel');
+  const argumentsToggle = argumentsDisclosure.locator('summary[aria-label="查看工具参数"]');
+  const panelBox = (await readPanel.boundingBox())!;
+  const toggleBox = (await argumentsToggle.boundingBox())!;
+  expect(toggleBox.x).toBe(panelBox.x);
+  expect(toggleBox.y - (panelBox.y + panelBox.height)).toBe(4);
+  await expect(argumentsPanel).toBeHidden();
+  await argumentsToggle.click();
+  await expect(argumentsPanel).toBeVisible();
+  await expect(argumentsPanel.locator('.tool-detail-source')).toContainText('greeting.txt');
+  await argumentsToggle.click();
+  const bashTool = toolGroup.locator('.tool-card[data-tool-name="bash"]');
+  const bashSummary = bashTool.locator(':scope > summary');
+  const toolEnd = (await firstTool.boundingBox())!;
+  expect((await bashSummary.boundingBox())!.y - toolEnd.y - toolEnd.height).toBe(12);
+  await firstSummary.click();
+  expect((await bashSummary.boundingBox())!.y - firstRowBox.y).toBe(33);
+  await bashSummary.click();
+  const bashPanel = bashTool.locator('.tool-shell-panel');
+  const bashOutput = bashPanel.locator('.tool-shell-output');
+  await expect(bashPanel.locator('.tool-detail-label')).toHaveText('Shell');
+  await expect(bashPanel.locator('.tool-shell-command')).toContainText('seq 42');
+  await expect(bashPanel.locator('.tool-shell-status')).toHaveText('成功');
+  await expect(bashOutput).toHaveCSS('max-height', '144px');
+  await expect(bashOutput).toContainText('grouped-tool-output');
+  expect(await bashOutput.evaluate(node => node.scrollHeight)).toBeGreaterThan(144);
+  await bashOutput.evaluate(node => { node.scrollTop = -node.scrollHeight; });
+  expect(await bashOutput.evaluate(node => node.scrollTop)).toBeLessThan(0);
+  await bashPanel.screenshot({ path: test.info().outputPath('shell-tool-card.png') });
+  await groupToggle.click();
+  await expect(groupToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(toolGroup.locator('.tool-group-body')).toBeHidden();
+  expect(JSON.stringify(model.requests[0]?.messages)).toContain('after desktop');
+
+  await modelPicker.click();
+  await page.getByRole('menuitem', { name: '重置为默认模型', exact: true }).click();
+  await expect(modelPicker).toContainText('Local integration fixture高');
+  await expect.poll(async () => (await page.evaluate(
+    () => window.echora.request<SessionRecord[]>('GET', '/sessions'),
+  )).find(session => session.id === main.id)?.modelOverride).toBe(null);
+  await page.keyboard.press('Escape');
+
+  const requestsBeforeSlowResponse = model.requests.length;
+  model.enqueue({ type: 'hold', text: 'A response waiting for interruption.' });
+  await composer.fill('Start a slow response');
+  await page.locator('.workspace').getByRole('button', { name: '发送消息', exact: true }).click();
+  await model.waitForRequests(requestsBeforeSlowResponse + 1);
+  expect(model.requests.at(-1)).toMatchObject({ model: 'test', reasoning_effort: 'high' });
+  await expect(page.getByLabel('主会话消息')).toContainText('A response waiting for interruption.');
+  await page.locator('.workspace').getByRole('button', { name: '停止运行', exact: true }).click();
+  await expect.poll(async () => page.evaluate(async id =>
+    (await window.echora.request<Array<{ status: string }>>('GET', `/sessions/${id}/tasks`)).at(-1)?.status, main.id)).toBe('aborted');
+  await composer.fill('/');
+  await expect(page.getByRole('listbox', { name: '输入候选' })).toBeVisible();
+  await page.getByRole('option').filter({ hasText: '/continue' }).click();
+  model.enqueue({ type: 'text', text: 'Continued from the interrupted desktop task.' });
+  const requestsBeforeContinue = model.requests.length;
+  await page.locator('.workspace').getByRole('button', { name: '发送消息', exact: true }).click();
+  await expect(page.getByLabel('主会话消息')).toContainText('Continued from the interrupted desktop task.');
+  await model.waitForRequests(requestsBeforeContinue + 1);
+  expect(model.requests.at(-1)).toMatchObject({ model: 'test', reasoning_effort: 'high' });
+
+  await addWorkspaceTool(page, '终端');
+  const terminal = page.getByLabel('内置终端', { exact: true });
+  await expect(terminal).toHaveAttribute('aria-busy', 'false');
+  await terminal.locator('.xterm-helper-textarea').focus();
+  await page.keyboard.type("printf 'terminal-%s\\n' \"$((6*7))\"");
+  await page.keyboard.press('Enter');
+  await expect(terminal.locator('.xterm-rows')).toContainText('terminal-42');
+  await addWorkspaceTool(page, 'Diff');
+  await expect(page.getByRole('tabpanel', { name: '变更', exact: true })).toContainText('after desktop');
+  await page.screenshot({ path: test.info().outputPath('desktop-workspace.png') });
+  await copyFile(test.info().outputPath('desktop-workspace.png'), '/tmp/echora-desktop-workspace.png');
+  await addWorkspaceTool(page, '文件');
+  await page.getByRole('treeitem', { name: 'pixel.png', exact: true }).click();
+  await expect(page.getByRole('img', { name: 'pixel.png', exact: true })).toBeVisible();
+  await expect.poll(async () => page.getByRole('img', { name: 'pixel.png', exact: true }).evaluate(image => (image as HTMLImageElement).naturalWidth)).toBe(1);
+
+  await addWorkspaceTool(page, '浏览器');
+  await page.getByLabel('浏览器地址').fill(browserUrl);
+  await page.getByLabel('浏览器地址').press('Enter');
+  await expect.poll(async () => desktop.evaluate(({ webContents }, url) =>
+    webContents.getAllWebContents().find(contents => contents.getURL() === url)?.getTitle(), browserUrl)).toBe('Echora browser fixture');
+  expect(await desktop.evaluate(async ({ webContents }, url) =>
+    webContents.getAllWebContents().find(contents => contents.getURL() === url)!.executeJavaScript('typeof window.echora'), browserUrl)).toBe('undefined');
+  expect(await desktop.evaluate(async ({ session }, url) =>
+    (await session.fromPartition('persist:echora-browser').cookies.get({ url })).some(cookie => cookie.name === 'echora-e2e'), browserUrl)).toBe(true);
+  const childCount = await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.contentView.children.length);
+  await composer.fill('/new');
+  await page.locator('.workspace').getByRole('button', { name: '发送消息', exact: true }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await expect.poll(() => desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.contentView.children.length)).toBe(childCount - 1);
+  await page.getByRole('button', { name: '取消', exact: true }).click();
+  await expect.poll(() => desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.contentView.children.length)).toBe(childCount);
+  await expect(page.getByLabel('浏览器地址')).toHaveValue(browserUrl);
+
+  await addWorkspaceTool(page, '讨论');
+  await expect(page.locator('.side-chat').getByLabel('消息输入', { exact: true })).toBeVisible();
+  model.enqueue({ type: 'text', text: 'Side chat has independent context.' });
+  await page.locator('.side-chat').getByLabel('消息输入').fill('Discuss an alternative implementation');
+  await page.locator('.side-chat').getByRole('button', { name: '发送消息', exact: true }).click();
+  await expect(page.getByLabel('讨论消息')).toContainText('Side chat has independent context.');
+  expect(JSON.stringify(model.requests.at(-1)?.messages)).not.toContain('Read the attached greeting');
+  await page.getByText('将讨论结果交给主会话', { exact: true }).click();
+  await page.getByLabel('讨论交接内容').fill('Use the conclusion from our side discussion.');
+  model.enqueue({ type: 'text', text: 'Main accepted the explicit discussion handoff.' });
+  await page.getByRole('button', { name: '确认交接', exact: true }).click();
+  await expect(page.getByLabel('主会话消息')).toContainText('Main accepted the explicit discussion handoff.');
+  const all = await page.evaluate(() => window.echora.request<SessionRecord[]>('GET', '/sessions'));
+  expect(all.filter(session => session.kind === 'side_chat' && session.parentSessionId === main.id)).toHaveLength(1);
+
+  const originalIdentity = await page.evaluate(() => window.echora.bootstrap());
+  const oldEndpoint = JSON.parse(await readFile(join(originalIdentity.dataDir, 'server.json'), 'utf8')) as { url: string; token: string; pid: number };
+  const requestsBeforeReconnect = model.requests.length;
+  await expect.poll(async () => page.evaluate(async () =>
+    (await window.echora.request<Array<{ status: string }>>('GET', '/tasks'))
+      .filter(task => task.status === 'running' || task.status === 'queued').length)).toBe(0);
+  const tasksBeforeReconnect = await page.evaluate(() => window.echora.request<Array<{ id: string }>>('GET', '/tasks'));
+  await fetch(`${oldEndpoint.url}/shutdown`, { method: 'POST', headers: { authorization: `Bearer ${oldEndpoint.token}` } });
+  await expect.poll(async () => {
+    try { await readFile(join(originalIdentity.dataDir, 'server.json')); return false; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true; throw error; }
+  }).toBe(true);
+  await expect(page.locator('.workspace .stream-error')).toBeVisible();
+  await page.locator('.workspace .stream-error').getByRole('button', { name: '重新连接', exact: true }).click();
+  await expect(page.locator('.workspace .stream-error')).toHaveCount(0);
+  await expect(page.getByLabel('主会话消息')).toContainText('Main accepted the explicit discussion handoff.');
+  const newEndpoint = JSON.parse(await readFile(join(originalIdentity.dataDir, 'server.json'), 'utf8')) as { token: string; pid: number };
+  expect(newEndpoint.pid).not.toBe(oldEndpoint.pid);
+  expect(newEndpoint.token).not.toBe(oldEndpoint.token);
+  expect(model.requests).toHaveLength(requestsBeforeReconnect);
+  expect(await page.evaluate(() => window.echora.request<Array<{ id: string }>>('GET', '/tasks'))).toEqual(tasksBeforeReconnect);
+  expect((await page.evaluate(() => window.echora.bootstrap())).clientId).toBe(originalIdentity.clientId);
+  model.enqueue({ type: 'text', text: 'Resumed after reconnecting with the replacement server.' });
+  await composer.fill('Continue after server restart');
+  await page.locator('.workspace').getByRole('button', { name: '发送消息', exact: true }).click();
+  await expect(page.getByLabel('主会话消息')).toContainText('Resumed after reconnecting with the replacement server.');
+
+  await page.getByRole('button', { name: '打开会话搜索', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Search chats', exact: true }).fill('no-matching-conversation');
+  await expect(page.getByText('No matches', { exact: true })).toBeVisible();
+  await page.getByRole('combobox', { name: 'Search chats', exact: true }).clear();
+  await page.keyboard.press('Escape');
+  await page.reload();
+  await expect(page.getByLabel('主会话消息')).toContainText('Desktop streamed answer with the real file.');
+  await expect(page.getByLabel('主会话消息')).toContainText('Main accepted the explicit discussion handoff.');
+  await expect(page.getByLabel('工作区面板', { exact: true })).toBeVisible();
+  await addWorkspaceTool(page, '终端');
+  const restoredTerminal = page.getByLabel('内置终端', { exact: true });
+  await expect(restoredTerminal).toContainText('terminal-42');
+  await restoredTerminal.locator('.xterm-helper-textarea').focus();
+  await page.keyboard.type("printf 'terminal-resume-%s\\n' \"$((40+3))\"");
+  await page.keyboard.press('Enter');
+  await expect(restoredTerminal.locator('.xterm-rows')).toContainText('terminal-resume-43');
+  await page.getByRole('button', { name: '任务面板', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '任务面板', exact: true })).toBeVisible();
+  await expect(page.locator('.task-list')).toContainText('Read the attached greeting');
+  await page.getByRole('button', { name: 'Custom', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Custom', exact: true })).toBeVisible();
+  await page.locator('.sidebar-footer .settings-button').click();
+  await expect(page.getByRole('heading', { name: '设置', exact: true })).toBeVisible();
+  await page.locator('.reference-settings-navigation').getByRole('button', { name: '外观', exact: true }).click();
+  await page.getByRole('button', { name: '深色主题', exact: true }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await page.getByRole('spinbutton', { name: '界面字号', exact: true }).fill('15');
+  await page.getByRole('spinbutton', { name: '代码字体大小', exact: true }).fill('13');
+  await page.getByRole('button', { name: '返回应用', exact: true }).click();
+
+  const worker = await page.evaluate(async input => window.echora.request<SessionRecord>('POST', '/sessions', {
+    cwd: input.cwd, parentSessionId: input.parentId, kind: 'worker', title: 'Worker inspection',
+    model: { provider: 'echora-test', modelId: 'test' },
+  }), { cwd, parentId: main.id });
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  expect(await page.evaluate(() => ({
+    ui: getComputedStyle(document.documentElement).getPropertyValue('--ui-font-size').trim(),
+    code: getComputedStyle(document.documentElement).getPropertyValue('--code-font-size').trim(),
+  }))).toEqual({ ui: '15px', code: '13px' });
+  await page.evaluate(id => localStorage.setItem('echora.activeSession', id), worker.id);
+  await page.reload();
+  await expect(page.getByText('Worker 详情只读。请在主会话中向 orchestrator 发送指令。', { exact: true })).toBeVisible();
+  await expect(page.locator('.workspace').getByLabel('消息输入')).toHaveCount(0);
+  expect(await page.evaluate(async id => {
+    try { await window.echora.request('POST', `/sessions/${id}/prompts`, { clientId: 'e2e', text: 'Rejected direct instruction' }); return 'accepted'; }
+    catch (error) { return String(error); }
+  }, worker.id)).toContain('read-only');
+}
+
+async function verifySidebarChatPlacement(page: Page, cwd: string, model: Awaited<ReturnType<typeof startLocalModel>>) {
+  const recent = page.locator('.recent-section');
+  const project = page.locator('.project-group').filter({ has: page.getByRole('button', { name: 'Desktop project', exact: true }) });
+  const composer = page.locator('.workspace').getByLabel('消息输入', { exact: true });
+  const send = page.locator('.workspace').getByRole('button', { name: '发送消息', exact: true });
+  const openRecentDraft = () => recent.getByRole('button', { name: '新聊天', exact: true }).click();
+  const openRecentOptions = () => recent.getByRole('button', { name: '聊天侧边栏选项', exact: true }).click();
+
+  await openRecentDraft();
+  await composer.fill('Standalone chat using the project folder');
+  await openRecentOptions();
+  await page.getByRole('menuitem', { name: '选择工作目录…', exact: true }).click();
+  await expect(page.getByRole('button', { name: '选择工作目录', exact: true })).toHaveText('project');
+  await expect(composer).toHaveValue('Standalone chat using the project folder');
+  model.enqueue({ type: 'text', text: 'Standalone chat saved.' });
+  await send.click();
+  await expect(page.getByLabel('主会话消息')).toContainText('Standalone chat saved.');
+
+  await project.locator('.project-row').hover();
+  await project.getByRole('button', { name: '在 Desktop project 中开始新聊天', exact: true }).click();
+  await composer.fill('Chat created through the project');
+  model.enqueue({ type: 'text', text: 'Project chat saved.' });
+  await send.click();
+  await expect(page.getByLabel('主会话消息')).toContainText('Project chat saved.');
+
+  const canonicalCwd = await realpath(cwd);
+  const sessions = await page.evaluate(() => window.echora.request<SessionRecord[]>('GET', '/sessions'));
+  const standalone = sessions.find(session => session.title === 'Standalone chat using the project folder')!;
+  const bound = sessions.find(session => session.title === 'Chat created through the project')!;
+  expect([standalone.cwd, bound.cwd]).toEqual([canonicalCwd, canonicalCwd]);
+
+  await page.reload();
+  const row = (id: string) => `[data-session-id="${id}"]`;
+  await expect(project.locator(row(bound.id))).toBeVisible();
+  await expect(recent.locator(row(bound.id))).toHaveCount(0);
+  await expect(recent.locator(row(standalone.id))).toBeVisible();
+  await expect(project.locator(row(standalone.id))).toHaveCount(0);
+  await openRecentDraft();
+  await expect(page.getByRole('button', { name: '选择工作目录', exact: true })).toHaveText('project');
+  await openRecentOptions();
+  await page.getByRole('menuitem', { name: '使用主目录', exact: true }).click();
+  await expect(page.getByRole('button', { name: '选择工作目录', exact: true })).toHaveText('选择工作目录');
+  await expect(recent.locator(row(standalone.id))).toBeVisible();
+}
+
+async function addWorkspaceTool(page: Page, name: string): Promise<void> {
+  await page.getByRole('button', { name: '新标签页', exact: true }).click();
+  if (name === '浏览器') {
+    await expect(page.getByRole('tab', { name: '新标签页', exact: true })).toHaveAttribute('aria-selected', 'true');
+    return;
+  }
+  const toolName = name === 'Diff' ? '变更' : name;
+  const browserToolName = name === '讨论' ? '侧边聊天' : toolName;
+  await page.getByRole('button', { name: browserToolName, exact: true }).click();
+  if (name === '终端') await expect(page.getByLabel('内置终端', { exact: true })).toBeVisible();
+  else await expect(page.getByRole('tab', { name: name === '讨论' ? '侧边聊天' : toolName, exact: true })).toHaveAttribute('aria-selected', 'true');
+}

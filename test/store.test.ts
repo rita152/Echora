@@ -9,7 +9,9 @@ import { Store } from '../src/store.js';
 
 const createdAt = '2026-11-18T01:00:00.000Z';
 function session(id = 'session-1'): SessionRecord {
-  return { id, cwd: '/workspace', sessionFile: null, model: null, createdAt, updatedAt: createdAt };
+  return { id, title: '新会话', kind: 'orchestrator', parentSessionId: null,
+    cwd: '/workspace', sessionFile: null, model: null, modelOverride: null, thinkingLevel: 'off',
+    createdAt, updatedAt: createdAt };
 }
 function task(id = 'task-1', sessionId = 'session-1'): TaskRecord {
   return { id, sessionId, clientId: 'desktop', kind: 'prompt', text: 'Read README', status: 'queued',
@@ -27,11 +29,77 @@ function fixture() {
   return { dir, path, store };
 }
 
+test('chat search finds titles and conversation text while excluding child sessions and tool payloads', () => {
+  const { dir, store } = fixture();
+  try {
+    store.createSession({ ...session('title'), title: 'Sidebar Layout' });
+    store.createSession({ ...session('body'), title: 'Discuss the work' });
+    store.createSession({ ...session('unicode'), title: 'Ärger Protokoll' });
+    store.createSession({ ...session('child'), title: 'Sidebar child', kind: 'side_chat', parentSessionId: 'body' });
+    store.createTask({ ...task('body-task', 'body'), text: 'Investigate command palette behavior' });
+    store.appendEvent('body', 'body-task', 'pi.message_end', { message: { role: 'assistant', content: [
+      { type: 'text', text: 'The sidebar supports ' }, { type: 'text', text: 'keyboard navigation.' },
+      { type: 'toolCall', id: 'tool', name: 'read', arguments: { path: 'secret-marker' } },
+    ] } });
+    store.appendEvent('body', 'body-task', 'pi.message_end', { message: { role: 'user', content: 'Search plain message content' } });
+    store.appendEvent('body', 'body-task', 'pi.message_end', { message: { role: 'assistant', content: '记录：Ärger 调试内容' } });
+    store.appendEvent('body', 'body-task', 'pi.message_end', { message: { role: 'toolResult', content: [{ type: 'text', text: 'secret-marker' }] } });
+    assert.deepEqual(store.searchSessions('SIDEBAR').map(match => match.session.id).sort(), ['body', 'title']);
+    assert.equal(store.searchSessions('command palette')[0]?.session.id, 'body');
+    assert.match(store.searchSessions('supports keyboard')[0]!.snippet!, /supports keyboard navigation/);
+    assert.equal(store.searchSessions('plain message')[0]?.session.id, 'body');
+    assert.equal(store.searchSessions('ärger protokoll')[0]?.session.id, 'unicode');
+    assert.equal(store.searchSessions('ÄRGER 调试')[0]?.session.id, 'body');
+    assert.equal(store.searchSessions('调试')[0]?.session.id, 'body');
+    assert.deepEqual(store.searchSessions('secret-marker'), []);
+    assert.deepEqual(store.searchSessions('does not exist'), []);
+    assert.ok(store.searchSessions('   ').every(match => match.session.kind === 'orchestrator' && match.snippet === null));
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('rebuilds the FTS index when upgrading a version 6 database', () => {
+  const { dir, path, store } = fixture();
+  try {
+    store.createSession(session());
+    store.createTask({ ...task(), text: '可检索的旧任务' });
+    store.close();
+    const old = new DatabaseSync(path);
+    old.exec('DROP TABLE search_fts; PRAGMA user_version = 6');
+    old.close();
+    const upgraded = new Store(path);
+    try {
+      assert.equal(upgraded.searchSessions('可检索的旧任务')[0]?.session.id, 'session-1');
+    } finally { upgraded.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('deleting a conversation removes child conversations and their records in one commit', () => {
+  const { dir, store } = fixture();
+  try {
+    store.createSession(session());
+    store.createSession({ ...session('child'), kind: 'worker', parentSessionId: 'session-1' });
+    store.createSession(session('unrelated'));
+    store.createTask(task());
+    store.createTask(task('child-task', 'child'));
+    store.appendEvent('child', 'child-task', 'pi.message_end', { message: { role: 'assistant', content: 'remove me' } });
+    store.insertUsage(usage());
+    store.createTerminal({ id: 'terminal', sessionId: 'child', command: 'pwd', status: 'completed',
+      exitCode: 0, error: null, startedAt: createdAt, finishedAt: createdAt });
+    assert.deepEqual(store.deleteSession('session-1'), ['child', 'session-1']);
+    assert.deepEqual(store.listSessions().map(session => session.id), ['unrelated']);
+    assert.deepEqual(store.listAllTasks(), []);
+    assert.deepEqual(store.listEvents('child', 0), []);
+    assert.deepEqual(store.listTerminals('child'), []);
+    assert.deepEqual(store.usageSummary({ clientId: 'desktop' }), []);
+    assert.deepEqual(store.deleteSession('missing'), []);
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('persists Pi session metadata, durable queue order, and terminal state across reopening', () => {
   const { dir, path, store } = fixture();
   try {
     store.createSession(session());
-    store.updateSessionRuntime('session-1', '/sessions/pi.jsonl', { provider: 'test', modelId: 'model-a' });
+    store.updateSessionRuntime('session-1', '/sessions/pi.jsonl', { provider: 'test', modelId: 'model-a' }, 'high');
     store.createTask(task('task-z'));
     store.createTask(task('task-a'));
     assert.equal(store.nextQueuedTask('session-1')?.id, 'task-z');
@@ -45,6 +113,7 @@ test('persists Pi session metadata, durable queue order, and terminal state acro
     try {
       assert.equal(reopened.getSession('session-1')?.sessionFile, '/sessions/pi.jsonl');
       assert.deepEqual(reopened.getSession('session-1')?.model, { provider: 'test', modelId: 'model-a' });
+      assert.equal(reopened.getSession('session-1')?.thinkingLevel, 'high');
       assert.equal(reopened.getTask('task-z')?.status, 'completed');
       assert.ok(reopened.getTask('task-z')?.finishedAt);
       assert.deepEqual(reopened.listTasks('session-1').map(({ id }) => id), ['task-z', 'task-a']);
@@ -130,9 +199,9 @@ test('refuses unknown schema versions instead of overwriting a newer database', 
   try {
     store.close();
     const db = new DatabaseSync(path);
-    db.exec('PRAGMA user_version = 2');
+    db.exec('PRAGMA user_version = 8');
     db.close();
-    assert.throws(() => new Store(path), /Unsupported database schema version: 2/);
+    assert.throws(() => new Store(path), /Unsupported database schema version: 8/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

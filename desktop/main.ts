@@ -1,0 +1,554 @@
+import { app, BrowserWindow, ClipboardItem, clipboard, dialog, ipcMain, nativeTheme, session, shell, WebContentsView, type IpcMainInvokeEvent } from 'electron';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { homedir, hostname } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import originalFs from 'original-fs';
+import { z } from 'zod';
+import { readInstalledBrandFont } from './brand-font.js';
+import type { BrowserBounds, BrowserState, BrowserDownload, DesktopBootstrap, StreamStatus } from './contracts.js';
+import { desktopRequestSchema, followSession, loadConversation, serverRequest, type ServerEndpoint } from './server-client.js';
+import { connectLocalServer } from './server-launcher.js';
+import { prepareProjectSources, prepareProjectSourcesSchema } from './project-directories.js';
+import { projectRepository, projectRepositoryPathSchema } from './project-repository.js';
+import { listPullRequests } from './pull-requests.js';
+import { InteractiveTerminals } from './interactive-terminal.js';
+
+// Reference assets and theme colors use sRGB; keep their values stable across display profiles.
+app.commandLine.appendSwitch('force-color-profile', 'srgb');
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+if (process.env.ECHORA_USER_DATA_DIR) {
+  const userDataDir = resolve(process.env.ECHORA_USER_DATA_DIR);
+  mkdirSync(userDataDir, { recursive: true });
+  app.setPath('userData', userDataDir);
+}
+const rendererPath = join(root, 'dist-renderer/index.html');
+const developmentUrl = process.env.ECHORA_RENDERER_URL;
+if (developmentUrl) {
+  const url = new URL(developmentUrl);
+  if (url.protocol !== 'http:' || !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
+    throw new Error('ECHORA_RENDERER_URL must be a local HTTP URL');
+  }
+}
+const rendererUrl = developmentUrl ? new URL(developmentUrl).href : pathToFileURL(rendererPath).href;
+const configuredDataDir = process.env.ECHORA_DATA_DIR;
+const dataDir = resolve(configuredDataDir?.trim() ? configuredDataDir : join(homedir(), '.echora'));
+const boundsSchema = z.object({
+  x: z.number().int().min(0), y: z.number().int().min(0),
+  width: z.number().int().min(1).max(16_384), height: z.number().int().min(1).max(16_384),
+}).strict();
+const browserTabIdSchema = z.string().min(1).max(128);
+const terminalIdSchema = z.string().min(1).max(128);
+const resourceSessionIdSchema = z.string().min(1).max(32_768);
+const webUrlSchema = z.url().refine(value => {
+  const url = new URL(value);
+  return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password;
+}, 'Only HTTP and HTTPS URLs without embedded credentials are supported');
+
+let window: BrowserWindow | null = null;
+const browserDownloads = new Map<string, BrowserDownload>();
+const removedDownloads = new Set<string>();
+let browserSessionInitialized = false;
+const browsers = new Map<string, { view: WebContentsView; attached: boolean; sessionId: string | null }>();
+const interactiveTerminals = new InteractiveTerminals(event => {
+  if (window && !window.isDestroyed()) window.webContents.send('desktop:terminal:data', event);
+});
+let endpoint: Promise<ServerEndpoint> | null = null;
+let connectionAttempt: Promise<ServerEndpoint> | null = null;
+let identity: Promise<DesktopBootstrap> | null = null;
+const subscriptions = new Map<string, AbortController>();
+
+function connectDesktopServer(): Promise<ServerEndpoint> {
+  if (connectionAttempt) return connectionAttempt;
+  const attempt = connectLocalServer({
+    dataDir, cliPath: join(root, 'dist/cli.js'), executable: process.execPath,
+    agentDir: process.env.ECHORA_AGENT_DIR ? resolve(process.env.ECHORA_AGENT_DIR) : null,
+  });
+  endpoint = attempt;
+  connectionAttempt = attempt;
+  // Only an explicit bootstrap may start another attempt after this one settles.
+  void attempt.then(() => { connectionAttempt = null; }, () => { connectionAttempt = null; });
+  return attempt;
+}
+
+function connectedServer(): Promise<ServerEndpoint> {
+  if (!endpoint) throw new Error('Connect the desktop before requesting server data');
+  return endpoint;
+}
+
+function isRendererDocument(url: string): boolean {
+  try {
+    const current = new URL(url);
+    const expected = new URL(rendererUrl);
+    current.hash = '';
+    expected.hash = '';
+    return current.href === expected.href;
+  } catch {
+    return false;
+  }
+}
+
+function assertSender(event: IpcMainInvokeEvent): BrowserWindow {
+  if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame
+    || !isRendererDocument(event.senderFrame.url)) {
+    throw new Error('Desktop API is only available to the application window');
+  }
+  return window;
+}
+
+function browserState(tabId: string, view: WebContentsView): BrowserState {
+  const contents = view.webContents;
+  return {
+    tabId,
+    url: contents.getURL(), title: contents.getTitle(),
+    canGoBack: contents.navigationHistory.canGoBack(), canGoForward: contents.navigationHistory.canGoForward(),
+  };
+}
+
+function publishBrowserState(tabId: string, error?: string): void {
+  const browser = browsers.get(tabId);
+  if (window && !window.isDestroyed() && browser && !browser.view.webContents.isDestroyed()) {
+    window.webContents.send('desktop:browser:state', {
+      ...browserState(tabId, browser.view),
+      ...(error ? { error } : {}),
+    });
+  }
+}
+
+function ensureBrowser(tabId: string): WebContentsView {
+  const existing = browsers.get(tabId);
+  if (existing) return existing.view;
+  const browserSession = session.fromPartition('persist:echora-browser');
+  browserSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  browserSession.setPermissionCheckHandler(() => false);
+  if (!browserSessionInitialized) {
+    browserSessionInitialized = true;
+    browserSession.on('will-download', (_event, item) => {
+      const id = randomUUID();
+      const publish = (state: BrowserDownload['state']) => {
+        if (removedDownloads.has(id)) return;
+        browserDownloads.set(id, { id, filename: item.getFilename(), url: item.getURL(), path: item.getSavePath(), state,
+          receivedBytes: item.getReceivedBytes(), totalBytes: item.getTotalBytes() });
+        if (window && !window.isDestroyed()) window.webContents.send('desktop:browser:downloads', [...browserDownloads.values()]);
+      };
+      publish('progressing');
+      item.on('updated', (_event, state) => publish(state));
+      item.once('done', (_event, state) => {
+        publish(state);
+        removedDownloads.delete(id);
+      });
+    });
+  }
+  const view = new WebContentsView({
+    webPreferences: {
+      session: browserSession, nodeIntegration: false, contextIsolation: true, sandbox: true,
+      webSecurity: true, allowRunningInsecureContent: false,
+    },
+  });
+  const contents = view.webContents;
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  contents.on('will-navigate', (event, url) => { if (!webUrlSchema.safeParse(url).success) event.preventDefault(); });
+  contents.on('will-redirect', (event, url) => { if (!webUrlSchema.safeParse(url).success) event.preventDefault(); });
+  contents.on('did-navigate', () => publishBrowserState(tabId));
+  contents.on('did-navigate-in-page', () => publishBrowserState(tabId));
+  contents.on('page-title-updated', () => publishBrowserState(tabId));
+  contents.on('did-fail-load', (_event, code, description, _url, mainFrame) => {
+    if (mainFrame && code !== -3) publishBrowserState(tabId, `Browser load failed: ${description} (${code})`);
+  });
+  browsers.set(tabId, { view, attached: false, sessionId: null });
+  return view;
+}
+
+function setBrowserBounds(owner: BrowserWindow, tabId: string, bounds: BrowserBounds | null, sessionId: string | null = null): void {
+  const browser = browsers.get(tabId);
+  if (!bounds) {
+    if (browser?.attached) owner.contentView.removeChildView(browser.view);
+    if (browser) browser.attached = false;
+    return;
+  }
+  const view = ensureBrowser(tabId);
+  const entry = browsers.get(tabId)!;
+  if (sessionId) entry.sessionId = sessionId;
+  const { width, height } = owner.getContentBounds();
+  if (bounds.x >= width || bounds.y >= height) throw new Error('Browser bounds are outside the application window');
+  if (!entry.attached) {
+    owner.contentView.addChildView(view);
+    entry.attached = true;
+    if (view.webContents.getURL()) publishBrowserState(tabId);
+  }
+  view.setBounds({
+    x: bounds.x, y: bounds.y,
+    width: Math.min(bounds.width, width - bounds.x), height: Math.min(bounds.height, height - bounds.y),
+  });
+}
+
+function closeBrowser(tabId: string): void {
+  const browser = browsers.get(tabId);
+  if (!browser) return;
+  if (browser.attached && window && !window.isDestroyed()) window.contentView.removeChildView(browser.view);
+  if (!browser.view.webContents.isDestroyed())
+    browser.view.webContents.close({ waitForBeforeUnload: false });
+  browsers.delete(tabId);
+}
+
+function closeSessionResources(sessionId: string): void {
+  interactiveTerminals.closeSession(sessionId);
+  for (const [tabId, browser] of browsers) {
+    if (browser.sessionId === sessionId) closeBrowser(tabId);
+  }
+}
+
+async function desktopIdentityValue(): Promise<DesktopBootstrap> {
+  const identityDir = app.getPath('userData');
+  await mkdir(identityDir, { recursive: true });
+  const path = join(identityDir, 'client-id');
+  let stored: string | null = null;
+  let clientId: string;
+  try { stored = (await readFile(path, 'utf8')).trim(); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  const parsed = z.uuid().safeParse(stored);
+  if (parsed.success) clientId = parsed.data;
+  else {
+    clientId = randomUUID();
+    const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
+    await writeFile(temporaryPath, `${clientId}\n`, { mode: 0o600, flag: 'wx' });
+    try { await rename(temporaryPath, path); }
+    finally { await unlink(temporaryPath).catch(error => { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }); }
+  }
+  const brandFont = process.platform === 'darwin'
+    ? await readInstalledBrandFont([
+      '/Applications/ChatGPT.app/Contents/Resources/app.asar',
+      join(homedir(), 'Applications/ChatGPT.app/Contents/Resources/app.asar'),
+    ], originalFs.promises.open).catch(() => null)
+    : null;
+  return { clientId, device: { id: 'local', name: hostname(), platform: process.platform }, dataDir,
+    version: app.getVersion(), homeDirectory: homedir(), brandFont };
+}
+
+function desktopIdentity(): Promise<DesktopBootstrap> {
+  if (!identity) {
+    const attempt = desktopIdentityValue();
+    identity = attempt;
+    void attempt.catch(() => { if (identity === attempt) identity = null; });
+  }
+  return identity;
+}
+
+function registerDesktopApi(): void {
+  ipcMain.handle('desktop:bootstrap', async event => {
+    assertSender(event);
+    await connectDesktopServer();
+    return desktopIdentity();
+  });
+  ipcMain.handle('desktop:request', async (event, raw: unknown) => {
+    assertSender(event);
+    const request = desktopRequestSchema.parse(raw);
+    const result = await serverRequest(await connectedServer(), request.method, request.path, request.body);
+    if (request.method === 'POST') {
+      const deleted = z.object({ deletedIds: z.array(z.string()) }).safeParse(result);
+      if (deleted.success) for (const id of deleted.data.deletedIds) closeSessionResources(id);
+    }
+    return result;
+  });
+  ipcMain.handle('desktop:conversation', async (event, raw: unknown) => {
+    assertSender(event);
+    const sessionId = z.uuid().parse(raw);
+    return loadConversation(await connectedServer(), sessionId);
+  });
+  ipcMain.handle('desktop:directory', async event => {
+    const owner = assertSender(event);
+    const result = await dialog.showOpenDialog(owner, { title: '选择工作目录', properties: ['openDirectory'] });
+    return result.canceled ? null : result.filePaths[0]!;
+  });
+  ipcMain.handle('desktop:directories', async event => {
+    const owner = assertSender(event);
+    const result = await dialog.showOpenDialog(owner, {
+      title: '添加源文件夹', buttonLabel: '添加', properties: ['openDirectory', 'multiSelections'],
+    });
+    return result.canceled ? [] : result.filePaths;
+  });
+  ipcMain.handle('desktop:project-sources', async (event, raw: unknown) => {
+    assertSender(event);
+    return prepareProjectSources(prepareProjectSourcesSchema.parse(raw), join(app.getPath('documents'), 'Echora'));
+  });
+  ipcMain.handle('desktop:project-repository', (event, raw: unknown) => {
+    assertSender(event);
+    return projectRepository(projectRepositoryPathSchema.parse(raw));
+  });
+  ipcMain.handle('desktop:pull-requests', (event, raw: unknown) => {
+    assertSender(event);
+    return listPullRequests(projectRepositoryPathSchema.parse(raw));
+  });
+  ipcMain.handle('desktop:external', async (event, raw: unknown) => {
+    assertSender(event);
+    await shell.openExternal(webUrlSchema.parse(raw));
+  });
+  ipcMain.handle('desktop:reveal', (event, raw: unknown) => {
+    assertSender(event);
+    const path = z.string().min(1).max(32_768).refine(value => resolve(value) === value, 'Path must be absolute').parse(raw);
+    shell.showItemInFolder(path);
+  });
+  ipcMain.handle('desktop:open-path', async (event, raw: unknown) => {
+    assertSender(event);
+    const path = projectRepositoryPathSchema.parse(raw);
+    const error = await shell.openPath(path);
+    if (error) throw new Error(error);
+  });
+  ipcMain.handle('desktop:open-terminal', async (event, raw: unknown) => {
+    assertSender(event);
+    const path = projectRepositoryPathSchema.parse(raw);
+    if (process.platform === 'darwin') await promisify(execFile)('open', ['-a', 'Terminal', path]);
+    else throw new Error('Opening the system terminal is supported on macOS');
+  });
+  ipcMain.handle('desktop:browser:zoom', (event, raw: unknown) => {
+    assertSender(event);
+    const input = z.object({ tabId: browserTabIdSchema, factor: z.number().min(0.25).max(5) }).strict().parse(raw);
+    const browser = browsers.get(input.tabId);
+    if (!browser) throw new Error('Open a browser page first');
+    browser.view.webContents.setZoomFactor(input.factor);
+    return browser.view.webContents.getZoomFactor();
+  });
+  ipcMain.handle('desktop:browser:print', async (event, raw: unknown) => {
+    assertSender(event);
+    const browser = browsers.get(browserTabIdSchema.parse(raw));
+    if (!browser) throw new Error('Open a browser page first');
+    await new Promise<void>((resolvePrint, reject) => browser.view.webContents.print({}, (success, reason) => {
+      if (success || reason === 'cancelled') resolvePrint(); else reject(new Error(reason));
+    }));
+  });
+  ipcMain.handle('desktop:browser:capture', async (event, raw: unknown) => {
+    assertSender(event);
+    const browser = browsers.get(browserTabIdSchema.parse(raw));
+    if (!browser) throw new Error('Open a browser page first');
+    const image = await browser.view.webContents.capturePage();
+    await clipboard.write([new ClipboardItem({ 'image/png': new Blob([Uint8Array.from(image.toPNG())], { type: 'image/png' }) })]);
+  });
+  ipcMain.handle('desktop:browser:downloads', event => { assertSender(event); return [...browserDownloads.values()]; });
+  ipcMain.handle('desktop:browser:remove-download', (event, raw: unknown) => {
+    const owner = assertSender(event);
+    const id = z.uuid().parse(raw);
+    removedDownloads.add(id);
+    browserDownloads.delete(id);
+    owner.webContents.send('desktop:browser:downloads', [...browserDownloads.values()]);
+  });
+  ipcMain.handle('desktop:browser:clear-data', async (event, raw: unknown) => {
+    const owner = assertSender(event);
+    const kind = z.enum(['cookies', 'cache', 'downloads']).parse(raw);
+    const browserSession = session.fromPartition('persist:echora-browser');
+    if (kind === 'cookies') await browserSession.clearStorageData({ storages: ['cookies'] });
+    else if (kind === 'cache') await browserSession.clearCache();
+    else { removedDownloads.clear(); browserDownloads.clear(); owner.webContents.send('desktop:browser:downloads', []); }
+  });
+  ipcMain.handle('desktop:browser:get-state', (event, raw: unknown) => {
+    assertSender(event);
+    const tabId = browserTabIdSchema.parse(raw);
+    const browser = browsers.get(tabId);
+    return browser ? browserState(tabId, browser.view) : null;
+  });
+  ipcMain.handle('desktop:theme', (event, raw: unknown) => {
+    const owner = assertSender(event);
+    nativeTheme.themeSource = z.enum(['light', 'dark', 'system']).parse(raw);
+    if (process.platform !== 'darwin') owner.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#181818' : '#ffffff');
+  });
+  ipcMain.handle('desktop:subscribe', async (event, raw: unknown) => {
+    const owner = assertSender(event);
+    const input = z.object({
+      subscriptionId: z.uuid(), sessionId: z.uuid(), after: z.number().int().nonnegative(),
+    }).strict().parse(raw);
+    if (subscriptions.has(input.subscriptionId)) throw new Error('Subscription already exists');
+    const connection = connectedServer();
+    const controller = new AbortController();
+    subscriptions.set(input.subscriptionId, controller);
+    const publishStatus = (status: StreamStatus) => {
+      if (!controller.signal.aborted && !owner.isDestroyed()) owner.webContents.send(`desktop:status:${input.subscriptionId}`, status);
+    };
+    // Keep the subscription registered while server startup is pending so an early unsubscribe cancels it.
+    void connection.then(connection => followSession(connection, input.sessionId, input.after, controller.signal,
+      () => publishStatus({ state: 'connected' }),
+      record => { if (!controller.signal.aborted && !owner.isDestroyed()) owner.webContents.send(`desktop:event:${input.subscriptionId}`, record); },
+    )).catch((error: Error) => {
+      if (!controller.signal.aborted) publishStatus({ state: 'disconnected', error: error.message });
+    }).finally(() => {
+      if (subscriptions.get(input.subscriptionId) === controller) subscriptions.delete(input.subscriptionId);
+    });
+  });
+  ipcMain.on('desktop:unsubscribe', (event, raw: unknown) => {
+    if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame
+      || !isRendererDocument(event.senderFrame.url)) return;
+    const id = z.uuid().safeParse(raw);
+    if (!id.success) return;
+    subscriptions.get(id.data)?.abort();
+    subscriptions.delete(id.data);
+  });
+  ipcMain.handle('desktop:browser:navigate', async (event, raw: unknown) => {
+    const owner = assertSender(event);
+    const input = z.object({
+      tabId: browserTabIdSchema,
+      sessionId: resourceSessionIdSchema,
+      url: webUrlSchema,
+      bounds: boundsSchema,
+    }).strict().parse(raw);
+    const view = ensureBrowser(input.tabId);
+    setBrowserBounds(owner, input.tabId, input.bounds, input.sessionId);
+    try { await view.webContents.loadURL(input.url); }
+    catch (cause) {
+      const failure = cause as { code?: string };
+      if (failure.code !== 'ERR_ABORTED') throw cause;
+    }
+    return browserState(input.tabId, view);
+  });
+  ipcMain.handle('desktop:browser:bounds', (event, raw: unknown) => {
+    const owner = assertSender(event);
+    const input = z.object({
+      tabId: browserTabIdSchema,
+      sessionId: resourceSessionIdSchema,
+      bounds: boundsSchema.nullable(),
+    }).strict().parse(raw);
+    setBrowserBounds(owner, input.tabId, input.bounds, input.sessionId);
+  });
+  ipcMain.handle('desktop:browser:action', (event, raw: unknown) => {
+    assertSender(event);
+    const input = z.object({
+      tabId: browserTabIdSchema,
+      action: z.enum(['back', 'forward', 'reload']),
+    }).strict().parse(raw);
+    const browser = browsers.get(input.tabId);
+    if (!browser) throw new Error('Open a browser page first');
+    const contents = browser.view.webContents;
+    if (input.action === 'back' && contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
+    else if (input.action === 'forward' && contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward();
+    else if (input.action === 'reload') contents.reload();
+    return browserState(input.tabId, browser.view);
+  });
+  ipcMain.handle('desktop:browser:close', (event, raw: unknown) => {
+    assertSender(event);
+    closeBrowser(browserTabIdSchema.parse(raw));
+  });
+  ipcMain.handle('desktop:browser:find', (event, raw: unknown) => {
+    assertSender(event);
+    const input = z.object({ tabId: browserTabIdSchema, text: z.string().max(10_000), forward: z.boolean() }).strict().parse(raw);
+    const browser = browsers.get(input.tabId);
+    if (!browser) throw new Error('Open a browser page first');
+    const contents = browser.view.webContents;
+    if (!input.text) { contents.stopFindInPage('clearSelection'); return { matches: 0, activeMatch: 0 }; }
+    return new Promise<{ matches: number; activeMatch: number }>((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        contents.removeListener('found-in-page', found);
+        reject(new Error('Browser find timed out'));
+      }, 5_000);
+      const found = (_event: Electron.Event, result: Electron.Result) => {
+        if (result.requestId !== requestId || !result.finalUpdate) return;
+        clearTimeout(timeout); contents.removeListener('found-in-page', found);
+        resolve({ matches: result.matches, activeMatch: result.activeMatchOrdinal });
+      };
+      contents.on('found-in-page', found);
+      const requestId = contents.findInPage(input.text, { forward: input.forward, findNext: true });
+    });
+  });
+  ipcMain.handle('desktop:browser:stop-find', (event, raw: unknown) => {
+    assertSender(event);
+    const tabId = browserTabIdSchema.parse(raw);
+    const browser = browsers.get(tabId);
+    if (browser) browser.view.webContents.stopFindInPage('clearSelection');
+  });
+  ipcMain.handle('desktop:terminal:open', async (event, raw: unknown) => {
+    assertSender(event);
+    const input = z.object({
+      id: terminalIdSchema,
+      sessionId: resourceSessionIdSchema,
+      cwd: z.string().min(1),
+      cols: z.number().int().min(1).max(2_000),
+      rows: z.number().int().min(1).max(2_000),
+    }).strict().parse(raw);
+    return interactiveTerminals.open(input);
+  });
+  ipcMain.handle('desktop:terminal:write', (event, raw: unknown) => {
+    assertSender(event);
+    const input = z.object({
+      id: terminalIdSchema,
+      data: z.string().max(1024 * 1024),
+    }).strict().parse(raw);
+    interactiveTerminals.write(input.id, input.data);
+  });
+  ipcMain.handle('desktop:terminal:resize', (event, raw: unknown) => {
+    assertSender(event);
+    const input = z.object({
+      id: terminalIdSchema,
+      cols: z.number().int().min(1).max(2_000),
+      rows: z.number().int().min(1).max(2_000),
+    }).strict().parse(raw);
+    interactiveTerminals.resize(input.id, input.cols, input.rows);
+  });
+  ipcMain.handle('desktop:terminal:close', (event, raw: unknown) => {
+    assertSender(event);
+    interactiveTerminals.close(terminalIdSchema.parse(raw));
+  });
+  ipcMain.handle('desktop:session:close-resources', (event, raw: unknown) => {
+    assertSender(event);
+    closeSessionResources(resourceSessionIdSchema.parse(raw));
+  });
+}
+
+function createWindow(): void {
+  const owner = new BrowserWindow({
+    title: 'Echora', width: 1480, height: 940, minWidth: 980, minHeight: 680,
+    backgroundColor: process.platform === 'darwin' ? '#00000000' : '#181818', autoHideMenuBar: true,
+    ...(process.platform === 'darwin' ? {
+      titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 16, y: 16 }, transparent: true, vibrancy: 'menu' as const,
+    } : {}),
+    webPreferences: {
+      preload: join(dirname(fileURLToPath(import.meta.url)), 'preload.cjs'),
+      contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true,
+    },
+  });
+  window = owner;
+  owner.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  owner.webContents.on('will-navigate', (event, url) => { if (!isRendererDocument(url)) event.preventDefault(); });
+  owner.webContents.on('will-attach-webview', event => event.preventDefault());
+  owner.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
+    if (!mainFrame || inPlace) return;
+    for (const controller of subscriptions.values()) controller.abort();
+    subscriptions.clear();
+    for (const tabId of browsers.keys()) {
+      setBrowserBounds(owner, tabId, null);
+    }
+  });
+  owner.on('closed', () => {
+    for (const controller of subscriptions.values()) controller.abort();
+    subscriptions.clear();
+    for (const browser of browsers.values()) {
+      if (!browser.view.webContents.isDestroyed())
+        browser.view.webContents.close({ waitForBeforeUnload: false });
+    }
+    browsers.clear();
+    interactiveTerminals.dispose();
+    window = null;
+  });
+  void owner.loadURL(rendererUrl).catch(error => {
+    dialog.showErrorBox('Echora 无法打开界面', error.message);
+    app.quit();
+  });
+}
+
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on('second-instance', () => {
+    if (window?.isMinimized()) window.restore();
+    window?.focus();
+  });
+  app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+  app.on('activate', () => { if (!window) createWindow(); });
+  void app.whenReady().then(() => {
+    // bootstrap() retries identity failures when the renderer explicitly reconnects.
+    void desktopIdentity().catch(() => {});
+    registerDesktopApi();
+    createWindow();
+  }).catch((error: Error) => { dialog.showErrorBox('Echora 启动失败', error.message); app.quit(); });
+}

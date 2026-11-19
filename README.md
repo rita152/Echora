@@ -1,8 +1,8 @@
 # Echora
 
-Echora 是本地 AI agent 工作台的服务基础。当前实现路线图第 1 阶段：选择本地工作目录，通过独立 server 运行 Pi Coding Agent，提供终端聊天、流式回复、工具执行、中断与继续、会话恢复和持久化任务队列。
+Echora 是基于 Electron 的本地 AI agent 工作台。当前已实现路线图第 1、2 阶段：通过独立 server 运行 Pi Coding Agent，在三栏桌面界面中管理项目与会话、流式回复、工具执行、终端、文件与图片、Git diff、独立讨论和内置浏览器。
 
-单个会话使用一个 Pi agent，默认提供文件读取、写入、编辑和 bash，复用 Pi 的模型接入、skills、扩展与上下文压缩。Electron 界面从第 2 阶段开始实现。
+单个会话使用一个 Pi agent，默认提供文件读取、写入、编辑和 bash，复用 Pi 的模型接入、skills、扩展与上下文压缩。桌面与 CLI 共用会话、任务和事件，关闭客户端后已提交任务继续运行。
 
 ## 安装与首次运行
 
@@ -42,6 +42,18 @@ npm run local -- --cwd /absolute/project \
 ```
 
 提供 `--prompt` 时完成这一条任务后退出客户端；省略它进入交互聊天。模型 ID 必须是当前 provider 已配置、账户可用的模型；省略模型参数时由 Pi 选择。`local` 自动启动或连接本地独立 server，并输出会话 ID。已启动的 server 保留启动时的环境变量；更换环境变量认证后，先停止 server 再启动。
+
+## Electron 桌面端
+
+完成上述认证后启动：
+
+```sh
+npm run desktop
+```
+
+点击“选择项目目录”开始工作。左侧管理项目与历史，中间聊天并控制运行，右侧通过独立标签打开文件与图片、交互终端、Git 变更、侧边聊天和浏览器；Custom、任务面板与设置各有独立入口。Composer 支持 `/new`、`/continue`、`/compact`、`/side` 和 `@` 文本文件引用。
+
+构建后可用 `npm run desktop:start` 直接启动。npm 禁止安装脚本时，先执行 `node node_modules/electron/install.js` 下载 Electron 运行时，再执行 `node scripts/prepare-native-runtime.mjs` 准备交互终端依赖。完整操作、目录配置与当前能力见 [桌面使用说明](docs/desktop.md)。
 
 ## 聊天与恢复
 
@@ -104,13 +116,17 @@ npm start -- --port 4317
 
 server 只监听本机。连接信息保存在数据目录的 `server.json`，包含 URL、Bearer token 和 PID，文件权限为 `0600`。任务和事件独立于聊天客户端存活：关闭聊天不会停止任务；重启 server 后，原 running 任务标记为 interrupted，不会自动重发，queued 任务继续执行。
 
-当前文件工具、bash 和扩展使用本机用户权限执行。OS sandbox 和权限审批属于第 3 阶段；后台 bash、monitor、定时工具以及完整扩展 GUI 宿主在后续阶段实现。
+当前文件工具、bash 和扩展使用本机用户权限执行。OS sandbox 和权限审批属于第 3 阶段；后台 bash 工具、monitor、定时工具以及完整扩展 GUI 宿主在后续阶段实现。
 
 ```sh
 npm run check
 npm test
+npm run test:visual
+npm run test:desktop
 ```
 
+- [Electron 桌面使用说明](docs/desktop.md)
+- [Electron 架构调研](docs/electron-desktop-research.md)
 - [本地运行与 API 协议](docs/local-server.md)
 - [Pi SDK 调研与集成约束](docs/pi-sdk-research.md)
 - [完整功能路线图](docs/feature-roadmap.md)

@@ -1,0 +1,10 @@
+.sidebar-tooltip { position: fixed; z-index: 70; display: flex; align-items: center; flex: none; white-space: nowrap; pointer-events: none; user-select: none; }
+.sidebar-tooltip-activity {
+  gap: 8px; padding: 5px 12px; border: 1px solid var(--ref-tooltip-border); border-radius: 20px;
+  background: var(--ref-tooltip-surface); color: var(--ref-tooltip-text); box-shadow: 0 8px 36px var(--ref-tooltip-shadow);
+  font-size: 13px; line-height: 18px; letter-spacing: -.15px;
+}
+.sidebar-tooltip-activity kbd { height: 18px; min-width: 16px; margin-right: -6px; padding: 0 6px; display: flex; align-items: center; justify-content: center; border-radius: 999px; background: var(--ref-tooltip-shortcut-surface); color: var(--ref-tooltip-shortcut-text); font: inherit; letter-spacing: normal; }
+.sidebar-tooltip-project { padding: 5px 8px; border-radius: 6px; background: #333; color: #fff; font-size: 12px; line-height: 16px; }
+.sidebar-tooltip-recents { gap: 8px; padding: 5px 12px; border-radius: 20px; background: var(--ref-model-picker-surface); color: var(--ref-text); font-size: 13px; line-height: 18px; }
+.sidebar-tooltip-recents kbd { font: inherit; }

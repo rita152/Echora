@@ -34,7 +34,8 @@ async function fakeDaemon(directory: string, withPending = false) {
   const dataDir = join(directory, 'data');
   await mkdir(dataDir);
   const session: SessionRecord = {
-    id: randomUUID(), cwd: directory, model: null, sessionFile: null,
+    title: '新会话', kind: 'orchestrator', parentSessionId: null,
+    id: randomUUID(), cwd: directory, model: null, modelOverride: null, thinkingLevel: 'off', sessionFile: null,
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   };
   const task = (status: TaskRecord['status']): TaskRecord => ({

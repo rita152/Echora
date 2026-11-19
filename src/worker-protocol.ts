@@ -1,4 +1,4 @@
-import type { ModelSelection, TaskKind } from './domain.js';
+import { thinkingLevelSchema, type ModelSelection, type PiThinkingLevel, type TaskKind } from './domain.js';
 import { z } from 'zod';
 import type { Usage } from '@earendil-works/pi-ai';
 
@@ -22,12 +22,23 @@ export type SessionUsageEvent = Omit<z.infer<typeof sessionUsageSchema>, 'usage'
 export type WorkerEvent = SessionUsageEvent | { type: string; [key: string]: unknown };
 
 const workerMessageSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('ready'), sessionFile: identifier,
-    model: z.object({ provider: identifier, modelId: identifier }).nullable() }),
+  z.object({
+    type: z.literal('ready'),
+    sessionFile: identifier,
+    model: z.object({ provider: identifier, modelId: identifier }).nullable(),
+    thinkingLevel: thinkingLevelSchema.optional(),
+  }),
   z.object({ type: z.literal('event'), event: z.object({ type: identifier }).passthrough() }),
   z.object({ type: z.literal('result'), taskId: identifier,
     status: z.enum(['completed', 'aborted', 'failed']), error: z.string().nullable() }),
   z.object({ type: z.literal('snapshot'), requestId: identifier, data: z.unknown() }),
+  z.object({
+    type: z.literal('model'),
+    requestId: identifier,
+    model: z.object({ provider: identifier, modelId: identifier }).nullable(),
+    thinkingLevel: thinkingLevelSchema.nullable(),
+    error: z.string().nullable(),
+  }),
   z.object({ type: z.literal('fatal'), error: z.string() }),
 ]);
 
@@ -52,6 +63,7 @@ export interface WorkerConfig {
   sessionFile: string | null;
   agentDir: string;
   model: ModelSelection | null;
+  thinkingLevel?: PiThinkingLevel;
 }
 
 export type ParentCommand =
@@ -59,11 +71,30 @@ export type ParentCommand =
   | { type: 'run'; taskId: string; kind: TaskKind; text: string }
   | { type: 'abort' }
   | { type: 'snapshot'; requestId: string }
+  | {
+      type: 'set_model';
+      requestId: string;
+      provider: string;
+      modelId: string;
+      thinkingLevel?: PiThinkingLevel;
+    }
   | { type: 'shutdown' };
 
 export type WorkerMessage =
-  | { type: 'ready'; sessionFile: string; model: ModelSelection | null }
+  | {
+      type: 'ready';
+      sessionFile: string;
+      model: ModelSelection | null;
+      thinkingLevel?: PiThinkingLevel;
+    }
   | { type: 'event'; event: WorkerEvent }
   | { type: 'result'; taskId: string; status: 'completed' | 'aborted' | 'failed'; error: string | null }
   | { type: 'snapshot'; requestId: string; data: unknown }
+  | {
+      type: 'model';
+      requestId: string;
+      model: ModelSelection | null;
+      thinkingLevel: PiThinkingLevel | null;
+      error: string | null;
+    }
   | { type: 'fatal'; error: string };

@@ -13,7 +13,7 @@ import {
   type FileEntry,
   type SessionEntry,
 } from '@earendil-works/pi-coding-agent';
-import { defaultContinuePrompt, type ModelSelection } from './domain.js';
+import { defaultContinuePrompt, type ModelSelection, type PiThinkingLevel } from './domain.js';
 import { errorMessage } from './errors.js';
 import type { ParentCommand, SessionUsageEvent, WorkerConfig, WorkerMessage } from './worker-protocol.js';
 
@@ -122,6 +122,7 @@ async function initialize(config: WorkerConfig): Promise<void> {
     sessionManager: manager,
   });
   session = created.session;
+  if (!hasConversation && config.thinkingLevel !== undefined) session.setThinkingLevel(config.thinkingLevel);
   if (created.modelFallbackMessage) {
     send({ type: 'event', event: { type: 'model_warning', message: created.modelFallbackMessage } });
   }
@@ -138,7 +139,7 @@ async function initialize(config: WorkerConfig): Promise<void> {
   publishNewUsage();
   const sessionFile = manager.getSessionFile();
   if (!sessionFile) throw new Error('Pi did not create a persistent session target');
-  send({ type: 'ready', sessionFile, model: selectedModel() });
+  send({ type: 'ready', sessionFile, model: selectedModel(), thinkingLevel: session.thinkingLevel });
 }
 
 function onSessionEvent(event: AgentSessionEvent): void {
@@ -288,6 +289,31 @@ function snapshot(requestId: string): void {
   } });
 }
 
+async function setModel(
+  requestId: string,
+  provider: string,
+  modelId: string,
+  thinkingLevel: PiThinkingLevel | undefined,
+): Promise<void> {
+  if (!session || !modelRuntime) throw new Error('Pi worker is not initialized');
+  if (session.isStreaming || activeTask) {
+    throw new Error('Cannot change models while a response is running');
+  }
+  const model = modelRuntime.getAvailableSnapshot().find(
+    candidate => candidate.provider === provider && candidate.id === modelId,
+  );
+  if (!model) throw new Error(`Pi model is not available: ${provider}/${modelId}`);
+  await session.setModel(model);
+  if (thinkingLevel) session.setThinkingLevel(thinkingLevel);
+  send({
+    type: 'model',
+    requestId,
+    model: selectedModel(),
+    thinkingLevel: session.thinkingLevel,
+    error: null,
+  });
+}
+
 async function shutdown(exitCode = 0): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
@@ -323,6 +349,24 @@ async function handleCommand(command: ParentCommand): Promise<void> {
       await session?.abort();
       break;
     case 'snapshot': snapshot(command.requestId); break;
+    case 'set_model':
+      try {
+        await setModel(
+          command.requestId,
+          command.provider,
+          command.modelId,
+          command.thinkingLevel,
+        );
+      } catch (error) {
+        send({
+          type: 'model',
+          requestId: command.requestId,
+          model: selectedModel(),
+          thinkingLevel: session?.thinkingLevel ?? null,
+          error: errorMessage(error),
+        });
+      }
+      break;
     case 'shutdown': await shutdown(); break;
   }
 }

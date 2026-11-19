@@ -1,0 +1,121 @@
+.model-power-slider {
+  box-sizing: border-box;
+  display: flex;
+  justify-content: center;
+  height: 32px;
+  margin-inline: 2px;
+  padding: 2px 6px;
+  touch-action: none;
+  user-select: none;
+}
+
+.model-power-slider-inner {
+  position: relative;
+  width: 230px;
+  height: 28px;
+}
+
+.model-power-track {
+  position: absolute;
+  top: 2px;
+  left: 0;
+  box-sizing: border-box;
+  width: 230px;
+  height: 24px;
+  overflow: hidden;
+  border: .5px solid var(--ref-border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--ref-text) 10%, transparent);
+}
+
+.model-power-range {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 12px;
+  background: #339cff;
+}
+
+.model-power-ultra-range {
+  position: absolute;
+  inset: 0 0 0 12px;
+  border-radius: 0 12px 12px 0;
+  background: linear-gradient(90deg, #339cff 0, #ad7bfb 55%, #8b84fb 100%);
+}
+
+.model-power-particles {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.model-power-particles i {
+  position: absolute;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 5px #ffffffb8;
+  animation: model-power-particle 2s linear infinite alternate;
+}
+
+.model-power-tick {
+  position: absolute;
+  top: 10px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  transform: translateX(-2px);
+  background: color-mix(in srgb, var(--ref-text-tertiary) 50%, transparent);
+}
+
+.model-power-tick[data-selected='true'] {
+  background: #ffffff4d;
+}
+
+.model-power-tick[data-hidden='true'] {
+  opacity: 0;
+}
+
+.model-power-thumb {
+  position: absolute;
+  top: 0;
+  width: 28px;
+  height: 28px;
+  box-sizing: border-box;
+  border: .5px solid color-mix(in srgb, var(--ref-text) 12%, transparent);
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 2px #0000001a;
+  pointer-events: none;
+  transform: translateX(-50%);
+  transition: width 100ms ease, height 100ms ease, top 100ms ease;
+}
+
+.model-power-slider[data-dragging='true'] .model-power-thumb {
+  top: -2px;
+  width: 32px;
+  height: 32px;
+}
+
+.model-power-step {
+  position: absolute;
+  top: 0;
+  height: 24px;
+  margin: 2px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+@keyframes model-power-particle {
+  from { translate: -7px 0; scale: .7; }
+  to { translate: 7px 0; scale: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .model-power-particles i { animation: none; }
+}

@@ -1,25 +1,45 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { mkdir, realpath, stat } from 'node:fs/promises';
-import { join, isAbsolute } from 'node:path';
-import type { EventRecord, ModelSelection, SessionRecord, TaskKind, TaskRecord } from './domain.js';
+import { mkdir, readFile, realpath, rm, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { clampThinkingLevel, getSupportedThinkingLevels } from '@earendil-works/pi-ai';
+import { z } from 'zod';
+import {
+  thinkingLevelSchema,
+  type EventRecord,
+  type ModelCatalog,
+  type ModelSelection,
+  type PiThinkingLevel,
+  type SessionRecord,
+  type TaskKind,
+  type TaskRecord,
+} from './domain.js';
 import { HttpError, errorMessage } from './errors.js';
 import { Store } from './store.js';
-import { WorkerClient, WorkerTaskInterruptedError } from './worker-client.js';
+import { WorkerClient, WorkerExitError, WorkerTaskInterruptedError } from './worker-client.js';
 import { isSessionUsageEvent } from './worker-protocol.js';
+
+const defaultThinkingLevel: PiThinkingLevel = 'medium';
 
 export class Runtime {
   readonly events = new EventEmitter();
+  private readonly modelCatalog: Promise<ModelRuntime>;
   private readonly workers = new Map<string, Promise<WorkerClient>>();
   private readonly readyWorkers = new Map<string, WorkerClient>();
-  private readonly processes = new Set<WorkerClient>();
+  private readonly processes = new Map<string, WorkerClient>();
   private readonly drains = new Map<string, Promise<void>>();
   private readonly activeTasks = new Map<string, TaskRecord>();
   private readonly abortRequests = new Set<string>();
+  private readonly deletingSessions = new Set<string>();
   private closing = false;
 
   constructor(readonly store: Store, private readonly dataDir: string, private readonly agentDir: string) {
     this.events.setMaxListeners(0);
+    this.modelCatalog = ModelRuntime.create({
+      authPath: join(agentDir, 'auth.json'),
+      modelsPath: join(agentDir, 'models.json'),
+    });
   }
 
   start(): void {
@@ -30,13 +50,18 @@ export class Runtime {
   }
 
   getSession(id: string): SessionRecord {
+    if (this.deletingSessions.has(id)) throw new HttpError(409, 'Session is being deleted');
     const session = this.store.getSession(id);
     if (!session) throw new HttpError(404, 'Session not found');
     return session;
   }
 
-  async createSession(cwd: string, model: ModelSelection | null): Promise<SessionRecord> {
-    if (!isAbsolute(cwd)) throw new HttpError(400, 'cwd must be an absolute local directory');
+  async createSession(cwd: string, model: ModelSelection | null, details: Pick<SessionRecord, 'title' | 'kind' | 'parentSessionId'> = {
+    title: '新会话', kind: 'orchestrator', parentSessionId: null,
+  }, preferences: {
+    thinkingLevel?: PiThinkingLevel;
+    modelOverride?: ModelSelection | null;
+  } = {}): Promise<SessionRecord> {
     let directory: string;
     try {
       directory = await realpath(cwd);
@@ -47,16 +72,36 @@ export class Runtime {
       if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EACCES') throw new HttpError(400, `Cannot open cwd: ${errorMessage(error)}`);
       throw error;
     }
+    if (details.kind === 'orchestrator' && details.parentSessionId !== null) {
+      throw new HttpError(400, 'An orchestrator cannot have a parent session');
+    }
+    if (details.kind !== 'orchestrator') {
+      if (details.parentSessionId === null) throw new HttpError(400, 'Side chats and workers require a parent orchestrator');
+      const parent = this.getSession(details.parentSessionId);
+      if (parent.kind !== 'orchestrator') throw new HttpError(400, 'Parent session must be an orchestrator');
+      if (parent.cwd !== directory) throw new HttpError(400, 'Child sessions must use the parent working directory');
+      model ??= parent.model;
+      preferences.modelOverride ??= parent.modelOverride;
+      preferences.thinkingLevel ??= parent.thinkingLevel ?? undefined;
+    }
     const timestamp = new Date().toISOString();
     const session = this.store.createSession({
-      id: randomUUID(), cwd: directory, model, sessionFile: null, createdAt: timestamp, updatedAt: timestamp,
+      id: randomUUID(),
+      cwd: directory,
+      model,
+      modelOverride: preferences.modelOverride ?? null,
+      thinkingLevel: preferences.thinkingLevel ?? null,
+      sessionFile: null,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      ...details,
     });
     this.publish(session.id, null, 'session.created', session);
     return session;
   }
 
   submit(sessionId: string, clientId: string, kind: TaskKind, text: string): TaskRecord {
-    this.getSession(sessionId);
+    if (this.getSession(sessionId).kind === 'worker') throw new HttpError(403, 'Worker sessions are read-only');
     if (this.closing) throw new HttpError(503, 'Server is shutting down');
     const task: TaskRecord = {
       id: randomUUID(), sessionId, clientId, kind, text, status: 'queued', error: null,
@@ -68,6 +113,138 @@ export class Runtime {
     });
     this.events.emit(sessionId, event);
     this.schedule(sessionId);
+    return task;
+  }
+
+  renameSession(sessionId: string, title: string): SessionRecord {
+    this.getSession(sessionId);
+    const session = this.store.renameSession(sessionId, title);
+    this.publish(sessionId, null, 'session.updated', session);
+    return session;
+  }
+
+  async listModels(): Promise<ModelCatalog> {
+    const runtime = await this.modelCatalog;
+    this.assertModelCatalogLoaded(runtime);
+    const settings = await this.readModelDefaults();
+    return {
+      models: runtime.getAvailableSnapshot().map(model => ({
+        provider: model.provider,
+        modelId: model.id,
+        name: model.name,
+        reasoning: model.reasoning,
+        thinkingLevels: getSupportedThinkingLevels(model),
+        input: model.input,
+      })),
+      defaultModel: settings.model,
+      defaultThinkingLevel: settings.thinkingLevel,
+    };
+  }
+
+  async setSessionModel(
+    sessionId: string,
+    model: ModelSelection,
+    thinkingLevel?: PiThinkingLevel,
+    explicit = true,
+  ): Promise<{ session: SessionRecord; thinkingLevel: PiThinkingLevel }> {
+    const session = this.getSession(sessionId);
+    if (session.kind === 'worker') throw new HttpError(403, 'Worker sessions are read-only');
+    const catalog = await this.modelCatalog;
+    this.assertModelCatalogLoaded(catalog);
+    const selected = catalog.getAvailableSnapshot().find(candidate => candidate.provider === model.provider && candidate.id === model.modelId);
+    if (!selected) throw new HttpError(400, `Pi model is not available: ${model.provider}/${model.modelId}`);
+    const level = clampThinkingLevel(selected, thinkingLevel ?? session.thinkingLevel ?? (await this.readModelDefaults()).thinkingLevel);
+    this.getSession(sessionId);
+    const updated = this.store.updateSessionModel(
+      sessionId,
+      model,
+      level,
+      explicit ? model : null,
+    );
+    this.publish(sessionId, null, 'session.updated', updated);
+    return { session: updated, thinkingLevel: level };
+  }
+
+  private async readModelDefaults(): Promise<{
+    model: ModelSelection | null;
+    thinkingLevel: PiThinkingLevel;
+  }> {
+    let content: string;
+    try {
+      content = await readFile(join(this.agentDir, 'settings.json'), 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return { model: null, thinkingLevel: defaultThinkingLevel };
+      }
+      throw error;
+    }
+    const settings = z.object({
+      defaultProvider: z.string().min(1).optional(),
+      defaultModel: z.string().min(1).optional(),
+      defaultThinkingLevel: thinkingLevelSchema.optional(),
+    }).passthrough().parse(JSON.parse(content));
+    return {
+      model: settings.defaultProvider && settings.defaultModel
+        ? { provider: settings.defaultProvider, modelId: settings.defaultModel }
+        : null,
+      thinkingLevel: settings.defaultThinkingLevel ?? defaultThinkingLevel,
+    };
+  }
+
+  private assertModelCatalogLoaded(runtime: ModelRuntime): void {
+    const error = runtime.getError();
+    if (error) throw new Error(`Cannot load Pi models: ${error}`);
+  }
+
+  async deleteSession(sessionId: string, stopTerminals: (id: string) => Promise<void>): Promise<string[]> {
+    this.getSession(sessionId);
+    const sessions = this.store.listSessions();
+    const childrenByParent = new Map<string, string[]>();
+    for (const session of sessions) {
+      if (session.parentSessionId === null) continue;
+      const children = childrenByParent.get(session.parentSessionId);
+      if (children) children.push(session.id);
+      else childrenByParent.set(session.parentSessionId, [session.id]);
+    }
+    const ids = new Set<string>();
+    const pendingDescendants = [sessionId];
+    while (pendingDescendants.length) {
+      const id = pendingDescendants.pop()!;
+      if (ids.has(id)) continue;
+      ids.add(id);
+      pendingDescendants.push(...(childrenByParent.get(id) ?? []));
+    }
+    for (const id of ids) this.deletingSessions.add(id);
+    try {
+      for (const id of ids) {
+        const aborting = this.store.listTasks(id)
+          .filter(task => task.status === 'queued' || task.status === 'running')
+          .map(task => this.abort(task.id));
+        const stoppingTerminals = Promise.resolve().then(() => stopTerminals(id));
+        await Promise.allSettled([...aborting, stoppingTerminals]);
+        const loading = this.workers.get(id);
+        await this.processes.get(id)?.close().catch(() => undefined);
+        if (loading) {
+          await loading.catch(() => undefined);
+          this.workers.delete(id);
+          this.readyWorkers.delete(id);
+        }
+        await this.drains.get(id)?.catch(() => undefined);
+      }
+      const deletedIds = this.store.deleteSession(sessionId);
+      await Promise.allSettled(deletedIds.map(id =>
+        rm(join(this.dataDir, 'sessions', id), { recursive: true, force: true })));
+      return deletedIds;
+    } finally {
+      for (const id of ids) this.deletingSessions.delete(id);
+    }
+  }
+
+  handoff(sessionId: string, clientId: string, text: string): TaskRecord {
+    const session = this.getSession(sessionId);
+    if (session.kind !== 'side_chat' || session.parentSessionId === null) throw new HttpError(400, 'Only side chats can hand off a discussion');
+    const task = this.submit(session.parentSessionId, clientId, 'prompt', `来自 side chat「${session.title}」的讨论结果（${session.id}）：\n\n${text}`);
+    this.publish(sessionId, null, 'side_chat.handoff', { targetSessionId: session.parentSessionId, taskId: task.id, text });
     return task;
   }
 
@@ -111,6 +288,17 @@ export class Runtime {
       this.activeTasks.set(sessionId, task);
       try {
         const worker = await this.loadWorker(sessionId);
+        const modelChange = this.store.pendingSessionModel(sessionId);
+        if (modelChange && !this.abortRequests.has(task.id)) {
+          try {
+            await worker.setModel(modelChange.model, modelChange.thinkingLevel ?? undefined);
+            this.store.confirmSessionModel(sessionId, modelChange.model, modelChange.thinkingLevel);
+          } catch (error) {
+            const restored = this.store.cancelSessionModelChange(sessionId, modelChange, worker.modelSelection);
+            if (restored) this.publish(sessionId, null, 'session.updated', restored);
+            throw error;
+          }
+        }
         if (this.abortRequests.has(task.id)) this.transitionTask(task, 'aborted', null);
         else {
           const result = await worker.run(task);
@@ -148,13 +336,18 @@ export class Runtime {
       return this.loadWorker(sessionId);
     }
     const session = this.getSession(sessionId);
+    const pendingModel = this.store.pendingSessionModel(sessionId);
     const loading = (async () => {
       const sessionDir = join(this.dataDir, 'sessions', sessionId);
       await mkdir(sessionDir, { recursive: true, mode: 0o700 });
       if (this.closing) throw new HttpError(503, 'Server is shutting down');
+      if (this.deletingSessions.has(sessionId)) throw new WorkerExitError('Session was deleted during initialization');
       const worker = new WorkerClient({
         sessionId, cwd: session.cwd, sessionDir, sessionFile: session.sessionFile,
-        agentDir: this.agentDir, model: session.model, hasHistory: this.store.hasSessionHistory(sessionId),
+        agentDir: this.agentDir,
+        model: pendingModel ? null : session.model,
+        thinkingLevel: pendingModel ? undefined : session.thinkingLevel ?? undefined,
+        hasHistory: this.store.hasSessionHistory(sessionId),
       }, join(sessionDir, 'runtime.log'), (event) => {
         if (isSessionUsageEvent(event)) {
           const usage = event;
@@ -177,17 +370,24 @@ export class Runtime {
         }
         this.publish(sessionId, this.activeTasks.get(sessionId)?.id ?? null, `pi.${event.type}`, event);
       }, (error) => {
-        this.processes.delete(worker);
+        if (this.processes.get(sessionId) === worker) this.processes.delete(sessionId);
         if (this.workers.get(sessionId) === loading) this.workers.delete(sessionId);
-        if (!this.closing) this.publish(sessionId, null, 'session.process_exited', { error: error.message });
+        if (!this.closing && !this.deletingSessions.has(sessionId) && this.store.getSession(sessionId)) {
+          this.publish(sessionId, null, 'session.process_exited', { error: error.message });
+        }
       }, { onUnavailable: () => {
         if (this.readyWorkers.get(sessionId) === worker) this.readyWorkers.delete(sessionId);
       } });
-      this.processes.add(worker);
+      this.processes.set(sessionId, worker);
       try {
         const ready = await worker.ready;
         if (worker.available) this.readyWorkers.set(sessionId, worker);
-        this.store.updateSessionRuntime(sessionId, ready.sessionFile, ready.model);
+        this.store.updateSessionRuntime(
+          sessionId,
+          ready.sessionFile,
+          ready.model,
+          ready.thinkingLevel ?? session.thinkingLevel,
+        );
         this.publish(sessionId, null, 'session.ready', ready);
         return worker;
       } catch (error) {
@@ -211,9 +411,10 @@ export class Runtime {
 
   async close(): Promise<void> {
     this.closing = true;
-    await Promise.all([...this.processes].map((worker) => worker.close()));
+    await Promise.all([...this.processes.values()].map((worker) => worker.close()));
     await Promise.allSettled(this.workers.values());
     await Promise.all(this.drains.values());
+    await (await this.modelCatalog).settleCredentialWrites();
     this.events.removeAllListeners();
   }
 }

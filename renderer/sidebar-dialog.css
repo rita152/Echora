@@ -1,0 +1,207 @@
+:root {
+  --project-marker-color-0: #1a1c1f99;
+  --project-marker-color-1: #fa423e;
+  --project-marker-color-2: #fb6a22;
+  --project-marker-color-3: #ffc300;
+  --project-marker-color-4: #04b84c;
+  --project-marker-color-5: #0285ff;
+  --project-marker-color-6: #924ff7;
+  --project-marker-color-7: #ff66ad;
+}
+[data-theme='dark'] {
+  --project-marker-color-0: #ffffff99;
+  --project-marker-color-1: #ff6764;
+  --project-marker-color-2: #ff8549;
+  --project-marker-color-3: #ffd240;
+  --project-marker-color-4: #40c977;
+  --project-marker-color-5: #339cff;
+  --project-marker-color-6: #ad7bf9;
+  --project-marker-color-7: #ff8cc1;
+}
+.sidebar-dialog-overlay:has(.sidebar-project-dialog) { background: #00000022; }
+.sidebar-dialog.sidebar-project-dialog {
+  --project-focus-border: #339cff;
+  width: 520px;
+  max-width: 92vw;
+  padding: 20px;
+  border-radius: 25px;
+  background: var(--ref-project-dialog-surface);
+  box-shadow: 0 0 0 0.5px var(--ref-border), 0 4px 16px -2px #0000001a;
+  font-weight: 430;
+  font-size: round(nearest, calc(14px * var(--ui-font-size, 14px) / 14px), 1px);
+  line-height: 21px;
+}
+[data-theme='dark'] .sidebar-dialog.sidebar-project-dialog { --project-focus-border: #83c3ff; }
+.sidebar-dialog.sidebar-project-dialog.project-confirmation-dialog { width: 420px; }
+.sidebar-project-dialog .project-editor h2 {
+  margin: 0;
+  font-size: round(nearest, calc(20px * var(--ui-font-size, 14px) / 14px), 1px);
+  font-weight: 600;
+  line-height: 28px;
+  padding-right: 20px;
+}
+.sidebar-project-dialog .project-name-field {
+  display: flex;
+  align-items: center;
+  height: 40px;
+  margin-top: 12px;
+  padding-right: 12px;
+  gap: 8px;
+  border: 1px solid var(--ref-border);
+  border-radius: 15px;
+  background: var(--ref-control);
+  overflow: hidden;
+}
+.sidebar-project-dialog .project-editor-editing .project-name-field { border-radius: 12px; }
+.sidebar-project-dialog .project-name-field:has(input:focus) { border-color: var(--project-focus-border); }
+.sidebar-project-dialog .project-name-field.has-error { border-color: var(--ref-warning); }
+.sidebar-project-dialog .project-marker-trigger {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 100%;
+  border-radius: 0;
+  border-right: 1px solid var(--ref-border);
+  font-size: 16px;
+}
+.sidebar-project-dialog .project-name-field input,
+.sidebar-project-dialog .project-source-text input {
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  background: transparent;
+  font: inherit;
+}
+.sidebar-project-dialog .project-name-field input { flex: 1; }
+.sidebar-project-dialog .project-name-field input:focus-visible,
+.sidebar-project-dialog .project-source-text input:focus-visible { outline: none; }
+.sidebar-project-dialog .project-sources-section { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.sidebar-project-dialog .project-sources-label {
+  font-size: round(nearest, calc(13px * var(--ui-font-size, 14px) / 14px), 1px);
+  line-height: 18.5625px;
+  font-weight: 500;
+}
+.sidebar-project-dialog .project-sources-list {
+  width: 100%;
+  max-height: 360px;
+  overflow-y: auto;
+  border: 1px solid var(--ref-border);
+  border-radius: 12.5px;
+  background: var(--ref-control);
+  font-size: round(nearest, calc(13px * var(--ui-font-size, 14px) / 14px), 1px);
+  line-height: 18.5625px;
+}
+.sidebar-project-dialog .project-editor-editing .project-sources-list { border-radius: 8px; }
+.sidebar-project-dialog .project-source-row {
+  display: flex;
+  align-items: center;
+  height: 48px;
+  padding: 0 12px;
+  gap: 8px;
+  border-bottom: 1px solid var(--ref-border);
+}
+.sidebar-project-dialog .project-source-row > .reference-icon { color: var(--ref-text-tertiary); }
+.sidebar-project-dialog .project-source-text { position: relative; flex: 1; min-width: 0; height: 18.5625px; overflow: hidden; }
+.sidebar-project-dialog .project-source-text input { text-overflow: ellipsis; }
+.sidebar-project-dialog .project-editor-editing .project-source-text:not(:focus-within) input { color: transparent; }
+.sidebar-project-dialog .project-editor-editing .project-source-text:not(:focus-within)::after {
+  position: absolute;
+  inset: 0;
+  content: attr(data-name);
+  pointer-events: none;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.sidebar-project-dialog .project-remove-source { width: 28px; height: 28px; border-radius: 50%; color: var(--ref-text-tertiary); }
+.sidebar-project-dialog .project-editor-editing .project-remove-source { width: 24px; height: 24px; }
+.sidebar-project-dialog .project-add-source-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  gap: 8px;
+  border-radius: 0;
+  line-height: 18.5625px;
+}
+.sidebar-project-dialog .project-editor-editing .project-add-source-row { height: 48px; }
+.sidebar-project-dialog .project-empty-sources { display: flex; flex-direction: column; align-items: center; height: 102.5625px; padding: 24px; gap: 12px; }
+.sidebar-project-dialog .project-device-trigger { height: 18.5625px; gap: 4px; line-height: 18.5625px; border-radius: 0; color: color-mix(in srgb, var(--ref-text) 65%, transparent); }
+.sidebar-project-dialog .project-device-trigger > .reference-icon { color: var(--ref-text); }
+.sidebar-project-dialog .project-device-trigger:hover { background: transparent; }
+.sidebar-project-dialog .project-empty-add-source {
+  height: 24px;
+  padding: 0 8px;
+  gap: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ref-text) 5%, transparent);
+  line-height: 18px;
+}
+.sidebar-project-dialog .project-empty-add-source:hover { background: color-mix(in srgb, var(--ref-text) 10%, transparent); }
+.sidebar-project-dialog .project-edit-empty-source { display: flex; flex-direction: column; justify-content: center; width: 100%; height: 96px; gap: 4px; border-radius: 0; color: var(--ref-text-tertiary); }
+.sidebar-project-dialog .project-editor-error { margin-top: 12px; color: var(--ref-warning); }
+.sidebar-project-dialog .project-editor-actions { display: flex; align-items: center; margin-top: 32px; padding: 0; gap: 12px; }
+.sidebar-project-dialog .project-editor-editing .project-editor-actions { margin-top: 20px; }
+.sidebar-project-dialog .project-editor-confirmation .project-editor-actions { margin-top: 12px; }
+.sidebar-project-dialog .project-editor-actions button { height: 32px; padding: 0 16px; border-radius: 12.5px; line-height: 18px; background: transparent; color: var(--ref-text-tertiary); }
+.sidebar-project-dialog .project-editor-actions button:hover { background: var(--ref-sidebar-hover); }
+.sidebar-project-dialog .project-editor-actions .primary { background: var(--ref-button); color: var(--ref-button-text); }
+.sidebar-project-dialog .project-editor-actions .project-remove-local,
+.sidebar-project-dialog .project-editor-actions .project-confirm-action { background: #e02e2a1a; color: #e02e2a; }
+.sidebar-project-dialog button:disabled, .sidebar-project-dialog input:disabled { opacity: 0.4; }
+.sidebar-project-dialog .project-device-menu {
+  position: absolute;
+  top: 184.5px;
+  left: 160px;
+  z-index: 3;
+  width: 200px;
+  padding: 4px;
+  border-radius: 20px;
+  background: var(--ref-model-picker-surface);
+  box-shadow: 0 8px 32px -4px #0000001f, 0 0 0 0.5px var(--ref-border);
+}
+.sidebar-project-dialog .project-device-menu button { display: flex; align-items: center; height: 28.5625px; width: 100%; padding: 0 8px; gap: 6px; border-radius: 15px; font-size: 13px; line-height: 18.5625px; }
+.sidebar-project-dialog .project-device-menu button > span:not(.reference-icon) { flex: 1; text-align: left; }
+.sidebar-project-dialog .project-marker-picker {
+  position: absolute;
+  top: 104px;
+  left: -139px;
+  z-index: 4;
+  width: 360px;
+  border-radius: 15px;
+  background: var(--ref-model-picker-surface);
+  box-shadow: 0 0 0 0.5px var(--ref-border), 0 8px 32px -4px #0000001f;
+}
+.sidebar-project-dialog .project-marker-tabs { display: flex; padding: 8px; gap: 4px; }
+.sidebar-project-dialog .project-marker-tabs button { height: 24px; padding: 0 8px; border-radius: 999px; font-size: 12px; line-height: 16px; align-items: flex-start; }
+.sidebar-project-dialog .project-marker-tabs button[data-active='true'],
+.sidebar-project-dialog .project-marker-colors button[data-active='true'] { background: color-mix(in srgb, var(--ref-text) 5%, transparent); }
+.sidebar-project-dialog .project-marker-search { padding: 0 10px 5px; }
+.sidebar-project-dialog .project-marker-search input { height: 28px; margin: 0; padding: 0 8px; border: 1px solid var(--ref-border); border-radius: 6px; background: var(--ref-control); font-size: 13px; line-height: 18.5625px; outline: none; }
+.sidebar-project-dialog .project-marker-search input:focus { border-color: var(--ref-border); }
+.sidebar-project-dialog .project-marker-colors, .sidebar-project-dialog .project-emoji-categories { display: flex; justify-content: space-between; padding: 5px 10px; }
+.sidebar-project-dialog .project-marker-colors button { height: 32px; width: 32px; border-radius: 50%; }
+.sidebar-project-dialog .project-marker-colors button span { width: 24px; height: 24px; border-radius: 50%; background: currentColor; }
+.sidebar-project-dialog .project-emoji-categories button { width: 24px; height: 24px; border-radius: 50%; color: var(--ref-text-tertiary); }
+.sidebar-project-dialog .project-emoji-categories button[data-active='true'],
+.sidebar-project-dialog .project-symbol-grid button[data-active='true'] { background: var(--ref-sidebar-hover); }
+.sidebar-project-dialog .project-symbol-viewport { width: 100%; margin: 5px 0; overflow-y: auto; }
+.sidebar-project-dialog .project-symbol-grid { display: grid; grid-template-columns: repeat(8, 39px); grid-auto-rows: 36px; padding: 0 10px; column-gap: 4px; }
+.sidebar-project-dialog .project-symbol-grid button { width: 39px; height: 32px; border-radius: 12.5px; font-size: 20px; }
+/* Match the native 20px glyph box centered inside its odd-width 39px button. */
+.sidebar-project-dialog .project-symbol-grid button > .reference-icon,
+.sidebar-project-dialog .project-symbol-emoji { position: relative; }
+@media (resolution: 1dppx) {
+  .sidebar-project-dialog .project-symbol-grid button > .reference-icon,
+  .sidebar-project-dialog .project-symbol-emoji { left: -0.5px; }
+}
+.sidebar-project-dialog .project-symbol-emoji { display: flex; align-items: center; justify-content: center; width: 20px; height: 20px; flex: none; font-family: 'Apple Color Emoji'; font-size: 20px; line-height: 20px; top: 1px; }

@@ -3,11 +3,12 @@ import { createWriteStream, type WriteStream } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import type { ParentCommand, WorkerConfig, WorkerMessage } from './worker-protocol.js';
 import { parseWorkerMessage } from './worker-protocol.js';
-import type { TaskRecord } from './domain.js';
+import type { ModelSelection, PiThinkingLevel, TaskRecord } from './domain.js';
 import { errorMessage } from './errors.js';
 
 type ReadyMessage = Extract<WorkerMessage, { type: 'ready' }>;
 type ResultMessage = Extract<WorkerMessage, { type: 'result' }>;
+type ModelMessage = Extract<WorkerMessage, { type: 'model' }>;
 
 /** The Pi process became unavailable; a model/tool failure remains a normal result. */
 export class WorkerExitError extends Error {
@@ -34,11 +35,15 @@ export class WorkerClient {
   private readonly child: ChildProcess;
   private readonly log: WriteStream;
   private readonly snapshots = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
+  private readonly modelChanges = new Map<string, { resolve: (value: ModelMessage) => void; reject: (error: Error) => void }>();
   private pendingRun: { taskId: string; dispatched: boolean; resolve: (result: ResultMessage) => void; reject: (error: Error) => void } | null = null;
   private failure: Error | null = null;
   private exited = false;
   private stopping = false;
   private initialized = false;
+  modelSelection: { model: ModelSelection | null; thinkingLevel: PiThinkingLevel | null } = {
+    model: null, thinkingLevel: null,
+  };
   private readonly exitPromise: Promise<void>;
   private closePromise: Promise<void> | undefined;
   private readonly initializationTimer: NodeJS.Timeout;
@@ -109,6 +114,7 @@ export class WorkerClient {
           case 'ready':
             clearTimeout(this.initializationTimer);
             this.initialized = true;
+            this.modelSelection = { model: message.model, thinkingLevel: message.thinkingLevel ?? null };
             resolveReady(message);
             break;
           case 'event': onEvent(message.event); break;
@@ -121,6 +127,14 @@ export class WorkerClient {
           case 'snapshot':
             this.snapshots.get(message.requestId)?.resolve(message.data);
             this.snapshots.delete(message.requestId);
+            break;
+          case 'model':
+            if (message.error) this.modelChanges.get(message.requestId)?.reject(new Error(message.error));
+            else {
+              this.modelSelection = { model: message.model, thinkingLevel: message.thinkingLevel };
+              this.modelChanges.get(message.requestId)?.resolve(message);
+            }
+            this.modelChanges.delete(message.requestId);
             break;
           case 'fatal':
             this.failAndStop(this.initialized
@@ -150,6 +164,8 @@ export class WorkerClient {
     this.pendingRun = null;
     for (const pending of this.snapshots.values()) pending.reject(error);
     this.snapshots.clear();
+    for (const pending of this.modelChanges.values()) pending.reject(error);
+    this.modelChanges.clear();
   }
 
   private failAndStop(error: Error): void {
@@ -225,6 +241,45 @@ export class WorkerClient {
       });
       try { this.send({ type: 'snapshot', requestId }); }
       catch (error) { this.failAndStop(error as WorkerExitError); }
+    });
+  }
+
+  async setModel(
+    model: ModelSelection,
+    thinkingLevel?: PiThinkingLevel,
+  ): Promise<ModelMessage> {
+    await this.ready;
+    this.requireAvailable();
+    const requestId = randomUUID();
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        this.modelChanges.delete(requestId);
+        reject(new Error('Timed out changing the Pi model'));
+      }, this.snapshotTimeoutMs);
+      this.modelChanges.set(requestId, {
+        resolve: (value) => {
+          clearTimeout(timeout);
+          resolve(value);
+        },
+        reject: (error) => {
+          clearTimeout(timeout);
+          reject(error);
+        },
+      });
+      try {
+        this.send({
+          type: 'set_model',
+          requestId,
+          provider: model.provider,
+          modelId: model.modelId,
+          thinkingLevel,
+        });
+      } catch (error) {
+        this.modelChanges.delete(requestId);
+        clearTimeout(timeout);
+        this.failAndStop(error as WorkerExitError);
+        reject(error);
+      }
     });
   }
 

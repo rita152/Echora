@@ -1,0 +1,108 @@
+import { z } from 'zod';
+import type { EventRecord } from '../src/domain.js';
+import type { ConversationHistory } from '../src/conversation.js';
+import { HttpError } from '../src/errors.js';
+import type { RequestMethod } from './contracts.js';
+
+export const endpointSchema = z.object({
+  url: z.url().refine(value => {
+    const url = new URL(value);
+    return url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+      && url.pathname === '/' && !url.username && !url.password && !url.search && !url.hash;
+  }, 'Server endpoint must be a local HTTP origin'),
+  token: z.string().min(32),
+  pid: z.number().int().positive(),
+});
+
+export type ServerEndpoint = z.infer<typeof endpointSchema>;
+
+export const desktopRequestSchema = z.object({
+  method: z.enum(['GET', 'POST', 'PATCH']),
+  path: z.string().max(40_000).refine(path => {
+    if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\') || path.includes('#')) return false;
+    const url = new URL(path, 'http://localhost');
+    return /^\/(sessions(?:\/[^/]+(?:\/(?:tasks|prompts|continue|compact|handoff|delete|model|terminal(?:\/[^/]+\/stop)?|events|workspace\/(?:tree|file|search|diff)))?)?|workspace\/(?:tree|file|search)|tasks(?:\/[^/]+(?:\/abort)?)?|account(?:\/(?:login(?:\/(?:cancel|respond))?|logout))?|models|usage|health)$/.test(url.pathname);
+  }, 'Unsupported desktop API path'),
+  body: z.unknown().optional(),
+}).strict();
+
+export async function serverRequest<T>(endpoint: ServerEndpoint, method: RequestMethod,
+  path: string, body?: unknown, signal = AbortSignal.timeout(65_000)): Promise<T> {
+  const response = await fetch(`${endpoint.url}${path}`, {
+    method,
+    headers: {
+      authorization: `Bearer ${endpoint.token}`,
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
+  });
+  const result: unknown = await response.json();
+  if (!response.ok) {
+    const error = z.object({ error: z.string() }).parse(result);
+    throw new HttpError(response.status, error.error);
+  }
+  return result as T;
+}
+
+export async function loadConversation(endpoint: ServerEndpoint, sessionId: string): Promise<ConversationHistory> {
+  return serverRequest<ConversationHistory>(endpoint, 'GET', `/sessions/${encodeURIComponent(sessionId)}/conversation`);
+}
+
+const eventSchema = z.object({
+  id: z.number().int().nonnegative(), sessionId: z.string(), taskId: z.string().nullable(),
+  type: z.string(), data: z.unknown(), createdAt: z.string(),
+});
+
+/** A frame may span chunks or share a chunk with later frames. Comments carry no cursor. */
+export class EventStreamDecoder {
+  private buffer = '';
+  private after: number;
+
+  constructor(private readonly sessionId: string, after: number) { this.after = after; }
+
+  push(chunk: string): EventRecord[] {
+    this.buffer += chunk;
+    if (this.buffer.length > 16 * 1024 * 1024) throw new Error('Server event frame exceeds 16 MiB');
+    const events: EventRecord[] = [];
+    let boundary: RegExpExecArray | null;
+    while ((boundary = /\r?\n\r?\n/.exec(this.buffer))) {
+      const frame = this.buffer.slice(0, boundary.index);
+      this.buffer = this.buffer.slice(boundary.index + boundary[0].length);
+      const data = frame.split(/\r?\n/).filter(line => line.startsWith('data:'))
+        .map(line => line.slice(5).trimStart()).join('\n');
+      if (!data) continue;
+      const event = eventSchema.parse(JSON.parse(data));
+      if (event.sessionId !== this.sessionId) throw new Error('Server event belongs to a different session');
+      if (event.id <= this.after) continue;
+      this.after = event.id;
+      events.push(event);
+    }
+    return events;
+  }
+
+  get cursor(): number { return this.after; }
+}
+
+/** Reconnection is explicit in the UI: retain its cursor, then subscribe again. */
+export async function followSession(endpoint: ServerEndpoint, sessionId: string, after: number,
+  signal: AbortSignal, onConnected: () => void, onEvent: (event: EventRecord) => void): Promise<void> {
+  const response = await fetch(`${endpoint.url}/sessions/${encodeURIComponent(sessionId)}/events/stream?after=${after}`, {
+    headers: { authorization: `Bearer ${endpoint.token}` }, signal,
+  });
+  if (!response.ok) {
+    const result = z.object({ error: z.string() }).parse(await response.json());
+    throw new Error(result.error);
+  }
+  if (!response.body) throw new Error('Server returned an empty event stream');
+  if (!response.headers.get('content-type')?.startsWith('text/event-stream')) {
+    throw new Error('Server returned an invalid event stream content type');
+  }
+  onConnected();
+  const decoder = new EventStreamDecoder(sessionId, after);
+  const text = new TextDecoder();
+  for await (const chunk of response.body) {
+    for (const event of decoder.push(text.decode(chunk, { stream: true }))) onEvent(event);
+  }
+  if (!signal.aborted) throw new Error('Server event stream disconnected');
+}

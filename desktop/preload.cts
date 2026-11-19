@@ -1,0 +1,72 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type { DesktopBridge } from './contracts.js';
+
+const bridge: DesktopBridge = {
+  bootstrap: () => ipcRenderer.invoke('desktop:bootstrap'),
+  request: (method, path, body) => ipcRenderer.invoke('desktop:request', { method, path, body }),
+  loadConversation: sessionId => ipcRenderer.invoke('desktop:conversation', sessionId),
+  chooseDirectory: () => ipcRenderer.invoke('desktop:directory'),
+  chooseDirectories: () => ipcRenderer.invoke('desktop:directories'),
+  prepareProjectSources: input => ipcRenderer.invoke('desktop:project-sources', input),
+  projectRepository: path => ipcRenderer.invoke('desktop:project-repository', path),
+  listPullRequests: path => ipcRenderer.invoke('desktop:pull-requests', path),
+  revealPath: (path: string) => ipcRenderer.invoke('desktop:reveal', path),
+  openPath: path => ipcRenderer.invoke('desktop:open-path', path),
+  openInTerminal: path => ipcRenderer.invoke('desktop:open-terminal', path),
+  openExternal: url => ipcRenderer.invoke('desktop:external', url),
+  setTheme: mode => ipcRenderer.invoke('desktop:theme', mode),
+  subscribe(sessionId, after, onEvent, onStatus) {
+    const subscriptionId = globalThis.crypto.randomUUID();
+    const eventChannel = `desktop:event:${subscriptionId}`;
+    const statusChannel = `desktop:status:${subscriptionId}`;
+    const eventListener = (_event: Electron.IpcRendererEvent, value: Parameters<typeof onEvent>[0]) => onEvent(value);
+    const statusListener = (_event: Electron.IpcRendererEvent, value: Parameters<typeof onStatus>[0]) => onStatus(value);
+    let active = true;
+    ipcRenderer.on(eventChannel, eventListener);
+    ipcRenderer.on(statusChannel, statusListener);
+    void ipcRenderer.invoke('desktop:subscribe', { subscriptionId, sessionId, after }).catch((error: Error) => {
+      if (active) onStatus({ state: 'disconnected', error: error.message });
+    });
+    return () => {
+      active = false;
+      ipcRenderer.removeListener(eventChannel, eventListener);
+      ipcRenderer.removeListener(statusChannel, statusListener);
+      ipcRenderer.send('desktop:unsubscribe', subscriptionId);
+    };
+  },
+  browserNavigate: input => ipcRenderer.invoke('desktop:browser:navigate', input),
+  browserAction: (tabId, action) => ipcRenderer.invoke('desktop:browser:action', { tabId, action }),
+  browserSetBounds: (tabId, sessionId, bounds) => ipcRenderer.invoke('desktop:browser:bounds', { tabId, sessionId, bounds }),
+  browserZoom: (tabId, factor) => ipcRenderer.invoke('desktop:browser:zoom', { tabId, factor }),
+  browserPrint: tabId => ipcRenderer.invoke('desktop:browser:print', tabId),
+  browserCapture: tabId => ipcRenderer.invoke('desktop:browser:capture', tabId),
+  browserClearData: kind => ipcRenderer.invoke('desktop:browser:clear-data', kind),
+  browserDownloads: () => ipcRenderer.invoke('desktop:browser:downloads'),
+  browserRemoveDownload: id => ipcRenderer.invoke('desktop:browser:remove-download', id),
+  onBrowserDownloads(callback) {
+    const listener = (_event: Electron.IpcRendererEvent, downloads: Parameters<typeof callback>[0]) => callback(downloads);
+    ipcRenderer.on('desktop:browser:downloads', listener);
+    return () => { ipcRenderer.removeListener('desktop:browser:downloads', listener); };
+  },
+  browserGetState: tabId => ipcRenderer.invoke('desktop:browser:get-state', tabId),
+  browserClose: tabId => ipcRenderer.invoke('desktop:browser:close', tabId),
+  browserFind: (tabId, text, forward) => ipcRenderer.invoke('desktop:browser:find', { tabId, text, forward }),
+  browserStopFind: tabId => ipcRenderer.invoke('desktop:browser:stop-find', tabId),
+  onBrowserState(callback) {
+    const listener = (_event: Electron.IpcRendererEvent, update: Parameters<typeof callback>[0]) => callback(update);
+    ipcRenderer.on('desktop:browser:state', listener);
+    return () => { ipcRenderer.removeListener('desktop:browser:state', listener); };
+  },
+  terminalOpen: input => ipcRenderer.invoke('desktop:terminal:open', input),
+  terminalWrite: (id, data) => ipcRenderer.invoke('desktop:terminal:write', { id, data }),
+  terminalResize: (id, cols, rows) => ipcRenderer.invoke('desktop:terminal:resize', { id, cols, rows }),
+  terminalClose: id => ipcRenderer.invoke('desktop:terminal:close', id),
+  closeSessionResources: sessionId => ipcRenderer.invoke('desktop:session:close-resources', sessionId),
+  onTerminalData(callback) {
+    const listener = (_event: Electron.IpcRendererEvent, value: Parameters<typeof callback>[0]) => callback(value);
+    ipcRenderer.on('desktop:terminal:data', listener);
+    return () => { ipcRenderer.removeListener('desktop:terminal:data', listener); };
+  },
+};
+
+contextBridge.exposeInMainWorld('echora', bridge);

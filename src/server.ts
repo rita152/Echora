@@ -1,14 +1,21 @@
 import Fastify from 'fastify';
 import { timingSafeEqual, randomBytes } from 'node:crypto';
-import { mkdir, readFile } from 'node:fs/promises';
-import { resolve, join, dirname } from 'node:path';
+import { mkdir, readFile, realpath, stat } from 'node:fs/promises';
+import { resolve, join, dirname, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { setImmediate as yieldToServer } from 'node:timers/promises';
 import { z, ZodError } from 'zod';
 import { Store } from './store.js';
 import { Runtime } from './runtime.js';
-import { defaultContinuePrompt, type EventRecord } from './domain.js';
+import { defaultContinuePrompt, thinkingLevelSchema, type EventRecord } from './domain.js';
 import { HttpError, errorMessage } from './errors.js';
 import { acquireServerLock } from './server-lock.js';
+import { workspaceDiff, workspaceFile, workspaceSearch, workspaceTree, workspaceSave } from './workspace.js';
+import { Terminals } from './terminal.js';
+import { Accounts } from './account.js';
+import type { Provider } from '@earendil-works/pi-ai';
+import { ConversationProjector, updatesConversationList, type ConversationHistory } from './conversation.js';
+import { SERVER_API_VERSION } from './server-protocol.js';
 
 async function installedSdkVersion(): Promise<string> {
   const entry = fileURLToPath(import.meta.resolve('@earendil-works/pi-coding-agent'));
@@ -19,9 +26,31 @@ async function installedSdkVersion(): Promise<string> {
 const identifier = z.string().min(1).max(200);
 const client = z.object({ clientId: identifier });
 const cursor = z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const workspaceInput = z.object({ cwd: z.string().min(1).max(32_768)
+  .refine(path => isAbsolute(path) && !path.includes('\0'), 'cwd must be an absolute local directory') });
+async function parseWorkspaceDirectory(cwd: string): Promise<string> {
+  try {
+    const directory = await realpath(cwd);
+    if (!(await stat(directory)).isDirectory()) throw new HttpError(400, 'cwd must be a directory');
+    return directory;
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') throw new HttpError(404, 'Workspace directory not found');
+    if (code === 'ENOTDIR') throw new HttpError(400, 'cwd must be a directory');
+    if (code === 'EACCES' || code === 'EPERM') throw new HttpError(403, 'Cannot read workspace directory');
+    if (code === 'ELOOP') throw new HttpError(400, 'Workspace directory contains a symbolic link loop');
+    if (code === 'ENAMETOOLONG') throw new HttpError(400, 'Workspace directory path is too long');
+    throw cause;
+  }
+}
 const sessionInput = z.object({
-  cwd: z.string().min(1).max(32_768),
+  cwd: z.string().min(1).max(32_768).refine(path => isAbsolute(path) && !path.includes('\0'), 'cwd must be an absolute local directory'),
   model: z.object({ provider: identifier, modelId: identifier }).optional(),
+  thinkingLevel: thinkingLevelSchema.optional(),
+  explicitModel: z.boolean().optional(),
+  title: z.string().trim().min(1).max(200).default('新会话'),
+  kind: z.enum(['orchestrator', 'side_chat', 'worker']).default('orchestrator'),
+  parentSessionId: z.uuid().nullable().default(null),
 }).strict();
 
 export interface ServerOptions {
@@ -29,6 +58,7 @@ export interface ServerOptions {
   agentDir: string;
   token?: string;
   logger?: boolean;
+  accountProvider?: Provider;
 }
 
 export async function createServer(options: ServerOptions) {
@@ -48,6 +78,8 @@ export async function createServer(options: ServerOptions) {
   const runtime = new Runtime(store, dataDir, resolve(options.agentDir));
   const app = Fastify({ logger: options.logger ?? false, bodyLimit: 4 * 1024 * 1024, requestTimeout: 30_000 });
   const streams = new Set<() => void>();
+  const terminals = new Terminals(store, event => { runtime.events.emit(event.sessionId, event); });
+  const accounts = new Accounts(resolve(options.agentDir), { provider: options.accountProvider });
 
   app.addHook('onRequest', async (request) => {
     // Local HTTP is a privileged API: browser origins and arbitrary Host values cannot invoke it.
@@ -73,17 +105,83 @@ export async function createServer(options: ServerOptions) {
   });
   app.setNotFoundHandler((_request, reply) => reply.code(404).send({ error: 'Route not found' }));
 
-  app.get('/health', async () => ({ status: 'ok', mode: 'local', sdk: '@earendil-works/pi-coding-agent', sdkVersion }));
+  app.get('/health', async () => ({
+    status: 'ok', apiVersion: SERVER_API_VERSION, mode: 'local', sdk: '@earendil-works/pi-coding-agent', sdkVersion,
+  }));
+  app.get('/account', async () => accounts.snapshot());
+  app.post('/account/login', async () => accounts.startLogin());
+  app.post('/account/login/cancel', async request => {
+    const input = z.object({ id: z.uuid() }).strict().parse(request.body);
+    return accounts.cancelLogin(input.id);
+  });
+  app.post('/account/login/respond', async request => {
+    const input = z.object({ id: z.uuid(), promptId: z.uuid(), value: z.string().trim().min(1).max(16_384) }).strict().parse(request.body);
+    return accounts.respond(input.id, input.promptId, input.value);
+  });
+  app.post('/account/logout', async () => accounts.logout());
   app.post('/shutdown', async (_request, reply) => {
     reply.send({ status: 'shutting_down' });
     setImmediate(() => { void app.close().catch((error) => app.log.error(error)); });
   });
+  app.get('/models', async () => runtime.listModels());
   app.post('/sessions', async (request, reply) => {
     const input = sessionInput.parse(request.body);
-    const session = await runtime.createSession(input.cwd, input.model ?? null);
+    const session = await runtime.createSession(input.cwd, input.model ?? null, {
+      title: input.title, kind: input.kind, parentSessionId: input.parentSessionId,
+    }, {
+      thinkingLevel: input.thinkingLevel,
+      modelOverride: input.explicitModel === true ? input.model ?? null : null,
+    });
     return reply.code(201).send(session);
   });
   app.get('/sessions', async () => store.listSessions());
+  app.get('/sessions/search', async request => {
+    const input = z.object({ q: z.string().max(1_000).default('') }).strict().parse(request.query);
+    return store.searchSessions(input.q);
+  });
+  app.get('/workspace/search', async request => {
+    const input = workspaceInput.extend({ q: z.string().max(200).default('') }).strict().parse(request.query);
+    return workspaceSearch(await parseWorkspaceDirectory(input.cwd), input.q);
+  });
+  app.get('/workspace/tree', async request => {
+    const input = workspaceInput.extend({ path: z.string().max(32_768).default('') }).strict().parse(request.query);
+    return workspaceTree(await parseWorkspaceDirectory(input.cwd), input.path);
+  });
+  app.get('/workspace/file', async request => {
+    const input = workspaceInput.extend({ path: z.string().min(1).max(32_768) }).strict().parse(request.query);
+    return workspaceFile(await parseWorkspaceDirectory(input.cwd), input.path);
+  });
+  app.patch('/workspace/file', { bodyLimit: 12 * 1024 * 1024 }, async request => {
+    const input = workspaceInput.extend({ path: z.string().min(1).max(32_768), content: z.string().max(2 * 1024 * 1024), expectedContent: z.string().max(2 * 1024 * 1024) }).strict().parse(request.body);
+    return workspaceSave(await parseWorkspaceDirectory(input.cwd), input.path, input.content, input.expectedContent);
+  });
+  app.patch<{ Params: { id: string } }>('/sessions/:id/workspace/file', { bodyLimit: 12 * 1024 * 1024 }, async request => {
+    const session = runtime.getSession(request.params.id);
+    if (session.kind === 'worker') throw new HttpError(403, 'Worker workspace is read-only');
+    const input = z.object({ path: z.string().min(1).max(32_768), content: z.string().max(2 * 1024 * 1024), expectedContent: z.string().max(2 * 1024 * 1024) }).strict().parse(request.body);
+    return workspaceSave(session.cwd, input.path, input.content, input.expectedContent);
+  });
+  app.post<{ Params: { id: string } }>('/sessions/:id/delete', async request => {
+    return { deletedIds: await runtime.deleteSession(request.params.id, sessionId => terminals.stopSession(sessionId)) };
+  });
+  app.patch<{ Params: { id: string } }>('/sessions/:id', async request => {
+    const input = z.object({ title: z.string().trim().min(1).max(200) }).strict().parse(request.body);
+    return runtime.renameSession(request.params.id, input.title);
+  });
+  app.patch<{ Params: { id: string } }>('/sessions/:id/model', async request => {
+    const input = z.object({
+      provider: identifier,
+      modelId: identifier,
+      thinkingLevel: thinkingLevelSchema.optional(),
+      explicit: z.boolean().default(true),
+    }).strict().parse(request.body);
+    return runtime.setSessionModel(
+      request.params.id,
+      { provider: input.provider, modelId: input.modelId },
+      input.thinkingLevel,
+      input.explicit,
+    );
+  });
   app.get<{ Params: { id: string } }>('/sessions/:id', async (request) => {
     const snapshot = await runtime.snapshot(request.params.id);
     return { session: runtime.getSession(request.params.id), runtime: snapshot, lastEventId: store.latestEventId(request.params.id) };
@@ -104,6 +202,48 @@ export async function createServer(options: ServerOptions) {
     runtime.getSession(request.params.id);
     return store.listTasks(request.params.id);
   });
+  app.get('/tasks', async () => store.listTaskSummaries());
+  app.post<{ Params: { id: string } }>('/sessions/:id/handoff', async (request, reply) => {
+    const input = client.extend({ text: z.string().trim().min(1).max(1_000_000) }).strict().parse(request.body);
+    return reply.code(202).send(runtime.handoff(request.params.id, input.clientId, input.text));
+  });
+  app.get<{ Params: { id: string } }>('/sessions/:id/workspace/tree', async request => {
+    const session = runtime.getSession(request.params.id);
+    const input = z.object({ path: z.string().max(32_768).default('') }).strict().parse(request.query);
+    return workspaceTree(session.cwd, input.path);
+  });
+  app.get<{ Params: { id: string } }>('/sessions/:id/workspace/file', async request => {
+    const session = runtime.getSession(request.params.id);
+    const input = z.object({ path: z.string().min(1).max(32_768) }).strict().parse(request.query);
+    return workspaceFile(session.cwd, input.path);
+  });
+  app.get<{ Params: { id: string } }>('/sessions/:id/workspace/search', async request => {
+    const session = runtime.getSession(request.params.id);
+    const input = z.object({ q: z.string().max(200).default('') }).strict().parse(request.query);
+    return workspaceSearch(session.cwd, input.q);
+  });
+  app.get<{ Params: { id: string } }>('/sessions/:id/workspace/diff', async request => {
+    const session = runtime.getSession(request.params.id);
+    const input = z.object({ scope: z.enum(['uncommitted', 'unstaged', 'staged']).default('uncommitted') }).strict().parse(request.query);
+    return workspaceDiff(session.cwd, input.scope);
+  });
+  app.get<{ Params: { id: string } }>('/sessions/:id/terminal', async request => {
+    runtime.getSession(request.params.id);
+    return store.listTerminals(request.params.id);
+  });
+  app.post<{ Params: { id: string } }>('/sessions/:id/terminal', async (request, reply) => {
+    const session = runtime.getSession(request.params.id);
+    if (session.kind === 'worker') throw new HttpError(403, 'Worker sessions are read-only');
+    const input = z.object({
+      command: z.string().trim().min(1).max(16_000).refine(command => !command.includes('\0'), 'command cannot contain null bytes'),
+    }).strict().parse(request.body);
+    return reply.code(202).send(terminals.start(session.id, session.cwd, input.command));
+  });
+  app.post<{ Params: { id: string; terminalId: string } }>('/sessions/:id/terminal/:terminalId/stop', async request => {
+    const session = runtime.getSession(request.params.id);
+    if (session.kind === 'worker') throw new HttpError(403, 'Worker sessions are read-only');
+    return terminals.stop(session.id, request.params.terminalId);
+  });
   app.get<{ Params: { id: string } }>('/tasks/:id', async (request) => {
     const task = store.getTask(request.params.id);
     if (!task) throw new HttpError(404, 'Task not found');
@@ -114,6 +254,31 @@ export async function createServer(options: ServerOptions) {
     runtime.getSession(request.params.id);
     const input = z.object({ after: cursor.default(0), limit: z.coerce.number().int().min(1).max(1000).default(500) }).strict().parse(request.query);
     return store.listEvents(request.params.id, input.after, input.limit);
+  });
+
+  app.get<{ Params: { id: string } }>('/sessions/:id/conversation', async (request): Promise<ConversationHistory> => {
+    const sessionId = request.params.id;
+    runtime.getSession(sessionId);
+    // Replay a fixed prefix so a busy session cannot extend the history request.
+    const cursor = store.latestEventId(sessionId);
+    const checkpoint = store.getConversationCheckpoint(sessionId);
+    if (checkpoint?.cursor === cursor) return checkpoint;
+    const projector = new ConversationProjector(checkpoint);
+    let after = checkpoint?.cursor ?? 0;
+    let lastListUpdateId = checkpoint?.lastListUpdateId ?? null;
+    while (after < cursor) {
+      const batch = store.listConversationEvents(sessionId, after, cursor);
+      for (const event of batch.events) {
+        projector.apply(event);
+        if (updatesConversationList(event)) lastListUpdateId = event.id;
+      }
+      after = batch.cursor;
+      if (after < cursor) await yieldToServer();
+    }
+    runtime.getSession(sessionId);
+    const history = { ...projector.snapshot(), cursor, lastListUpdateId };
+    store.saveConversationCheckpoint(sessionId, history);
+    return history;
   });
 
   app.get<{ Params: { id: string } }>('/sessions/:id/events/stream', async (request, reply) => {
@@ -177,7 +342,7 @@ export async function createServer(options: ServerOptions) {
 
   app.addHook('preClose', async () => {
     for (const close of streams) close();
-    await runtime.close();
+    await Promise.all([accounts.close(), terminals.close(), runtime.close()]);
   });
   app.addHook('onClose', async () => {
     try { store.close(); }

@@ -1,0 +1,70 @@
+.project-list > .sidebar-activity-list { padding: 0 8px; }
+.sidebar-activity-list { display: flex; flex-direction: column; flex: none; }
+.activity-group { position: relative; flex: none; }
+.activity-group + .activity-group { margin-top: 16px; }
+.activity-heading {
+  position: sticky; top: 6px; z-index: 2; height: 30px;
+  display: flex; align-items: flex-start; gap: 8px;
+  padding: 0 2px 0 8px;
+  color: var(--ref-sidebar-text-muted);
+  background: transparent;
+}
+.project-list.scrolled .activity-heading { top: 10px; }
+.activity-heading > span {
+  flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  font-size: round(nearest, calc(14px * var(--ui-font-size, 14px) / 14px), 1px);
+  font-weight: 500; line-height: 21px; opacity: .75;
+}
+.activity-heading.wrapped > span { padding: 2px 0; }
+.activity-heading-actions { display: flex; gap: 4px; position: relative; top: 1px; }
+.activity-heading .sidebar-icon-button {
+  width: 24px; height: 24px; border-radius: 9.375px; color: var(--ref-sidebar-icon-muted);
+}
+.activity-heading .sidebar-icon-button:hover,
+.activity-heading .sidebar-icon-button[aria-expanded='true'] { color: var(--ref-sidebar-text); background: transparent; }
+.activity-group-rows { display: flex; flex-direction: column; gap: 1px; }
+.activity-empty-state { padding: 8px; font-size: 14px; line-height: 21px; color: var(--ref-sidebar-text-muted); opacity: .5; }
+.recent-item.sidebar-activity-row { height: 54px; padding: 6px 5px 8px 8px; align-items: flex-start; }
+.sidebar-activity-row .session-open {
+  height: 40px; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 2px;
+}
+.sidebar-activity-row .session-title { flex: none; width: 100%; height: 20px; }
+.sidebar-activity-row .activity-row-source {
+  height: 18px; display: flex; align-items: flex-start; gap: 4px; text-align: left;
+  font-size: round(nearest, calc(12px * var(--ui-font-size, 14px) / 14px), 1px);
+  font-weight: 400; line-height: 16px; color: var(--ref-sidebar-text-muted);
+}
+.activity-row-source > .reference-icon { margin-top: 2px; flex: none; }
+.activity-row-source > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sidebar-activity-row .row-actions { top: 6px; right: 5px; }
+.sidebar-activity-row .session-status { top: 6px; right: 5px; }
+.sidebar-activity-row .session-status .spin { animation-duration: 2s; }
+.sidebar-activity-row:hover .session-open,
+.sidebar-activity-row:focus-within .session-open { margin-right: 0; }
+.sidebar-activity-row:hover .session-title,
+.sidebar-activity-row:focus-within .session-title { width: calc(100% - 56px); }
+.sidebar-unread-dot { display: block; width: 8px; height: 8px; border-radius: 50%; background: var(--ref-activity-badge); }
+.recent-item[data-pending], .session-item[data-pending] { opacity: .4; cursor: default; }
+.sidebar-menu-caption > button { margin-left: auto; height: 16px; width: 16px; padding: 2px; border-radius: 4px; color: var(--ref-text-tertiary); }
+.sidebar-menu-caption > button:hover { color: var(--ref-text); background: transparent; }
+.sidebar-activity-archive-dialog { min-height: 0; }
+.sidebar-activity-archive-dialog h2 { padding-right: 28px; }
+.sidebar-activity-archive-dialog .sidebar-dialog-actions button,
+.sidebar-section-dialog .sidebar-dialog-actions button { width: auto; }
+.sidebar-activity-archive-dialog .project-confirm-action { color: #e02e2a; background: #e02e2a1a; }
+.sidebar-activity-archive-dialog .project-confirm-action:hover { background: #e02e2a33; }
+.sidebar-brand button[aria-pressed='true'] { color: var(--ref-activity-info); background: var(--ref-activity-info-soft); border-radius: 9.375px; }
+.sidebar-brand button[aria-pressed='true']:hover { color: var(--ref-activity-info); background: var(--ref-activity-info-soft-hover); }
+.sidebar-menu[aria-label='活动视图选项'] .sidebar-menu-separator { margin: 0 8px; }
+.sidebar-menu[aria-label='活动视图选项'] .sidebar-menu-caption { height: 26.5625px; padding-top: 5px; align-items: flex-start; font-size: inherit; }
+.sidebar-menu[aria-label='活动视图选项'] .sidebar-menu-row[aria-disabled='true'] { opacity: .5; }
+.sidebar-menu[aria-label='活动视图选项'] .sidebar-menu-row > .reference-icon { opacity: 1; }
+@media (resolution: 1dppx) {
+  /* The native menu snaps each fractional row edge through AccountMenuRhythm. */
+  .sidebar-menu[aria-label='活动视图选项'] .sidebar-menu-caption { height: 27px; }
+  .sidebar-menu[aria-label='活动视图选项'] > div:nth-child(2) .sidebar-menu-row,
+  .sidebar-menu[aria-label='活动视图选项'] > div:nth-child(4) .sidebar-menu-row,
+  .sidebar-menu[aria-label='活动视图选项'] > div:nth-child(6) .sidebar-menu-row { height: 28px; }
+  .sidebar-menu[aria-label='活动视图选项'] > div:nth-child(3) .sidebar-menu-row,
+  .sidebar-menu[aria-label='活动视图选项'] > div:nth-child(5) .sidebar-menu-row { height: 29px; }
+}

@@ -2,7 +2,7 @@
   "name": "echora",
   "version": "0.1.0",
   "private": true,
-  "description": "Echora local server and Pi agent runtime",
+  "description": "Echora Electron agent desktop and local Pi runtime",
   "engines": {
     "node": ">=24.12.0"
   },
@@ -10,12 +10,29 @@
     "echora": "dist/cli.js"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "check": "tsc -p tsconfig.check.json",
+    "build": "tsc -p tsconfig.json && tsc -p tsconfig.desktop.json && vite build",
+    "check": "tsc -p tsconfig.check.json && tsc -p tsconfig.desktop.json --noEmit && tsc -p tsconfig.renderer.json",
     "test": "tsx --test test/*.test.ts",
+    "test:visual": "python3 test/visual-compare.test.py",
     "start": "node dist/cli.js serve",
     "dev": "tsx src/cli.ts serve",
-    "local": "tsx src/cli.ts local"
+    "local": "tsx src/cli.ts local",
+    "desktop": "npm run build && electron .",
+    "desktop:start": "electron .",
+    "test:desktop": "npm run build && playwright test",
+    "postinstall": "node scripts/prepare-native-runtime.mjs",
+    "visual:reference": "python3 scripts/visual-native-capture.py",
+    "visual:capture": "npm run build && tsx scripts/visual-electron-capture.ts --compare --workspace && python3 scripts/visual-report.py",
+    "visual:report": "python3 scripts/visual-report.py",
+    "visual:check": "python3 scripts/visual-report.py --strict",
+    "sidebar:reference": "python3 scripts/sidebar-native-capture.py",
+    "sidebar:capture": "npm run build && tsx scripts/sidebar-electron-capture.ts && python3 scripts/sidebar-report.py",
+    "sidebar:cdp": "npm run build && tsx scripts/sidebar-cdp-check.ts && tsx scripts/sidebar-search-cdp-check.ts",
+    "sidebar:check": "python3 scripts/sidebar-report.py --strict",
+    "panel:reference": "python3 scripts/panel-native-capture.py",
+    "panel:cdp": "npm run build && tsx scripts/panel-cdp-check.ts",
+    "panel:report": "python3 scripts/panel-report.py",
+    "panel:check": "python3 scripts/panel-report.py --strict"
   },
   "keywords": [],
   "author": "",
@@ -23,14 +40,40 @@
   "dependencies": {
     "@earendil-works/pi-ai": "1.5.2",
     "@earendil-works/pi-coding-agent": "1.5.2",
+    "@lezer/highlight": "1.2.5",
+    "@lezer/javascript": "1.5.6",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
     "fastify": "5.12.8",
+    "katex": "0.16.45",
+    "lowlight": "3.3.0",
+    "lucide-react": "1.74.0",
+    "mdast-util-from-markdown": "2.1.0",
+    "node-pty": "^1.1.0",
     "proper-lockfile": "4.1.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-markdown": "10.1.0",
+    "rehype-katex": "7.0.1",
+    "remark-gfm": "4.0.1",
+    "remark-math": "6.0.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@playwright/test": "1.65.1",
     "@types/node": "24.19.2",
     "@types/proper-lockfile": "4.1.4",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "electron": "45.3.4",
     "tsx": "4.23.15",
-    "typescript": "5.9.3"
-  }
+    "typescript": "5.9.3",
+    "vite": "8.3.8"
+  },
+  "main": "dist-desktop/desktop/main.js",
+  "directories": {
+    "doc": "docs",
+    "test": "test"
+  },
+  "license": "ISC"
 }

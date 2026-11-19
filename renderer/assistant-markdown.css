@@ -1,0 +1,498 @@
+/* Match Chromium's platform fallback for Han text at the reference weights. */
+@font-face {
+  font-family: "Assistant Han";
+  src: local("PingFangSC-Regular");
+  font-weight: 100 429;
+  unicode-range: U+2E80-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF00-FFEF;
+}
+
+@font-face {
+  font-family: "Assistant Han";
+  src: local("PingFangSC-Medium");
+  font-weight: 430 599;
+  unicode-range: U+2E80-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF00-FFEF;
+}
+
+@font-face {
+  font-family: "Assistant Han";
+  src: local("PingFangSC-Semibold");
+  font-weight: 600 900;
+  unicode-range: U+2E80-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF00-FFEF;
+}
+
+.markdown {
+  --markdown-font-size: var(--ui-font-size, 14px);
+  --markdown-line-height: calc(var(--markdown-font-size) * 1.625);
+  --markdown-small-font-size: max(var(--code-font-size, 12px), calc(var(--markdown-font-size) * .875));
+  --markdown-space: calc(var(--markdown-font-size) / 4);
+  --markdown-mono-font: ui-monospace, SFMono-Regular, "SF Mono", menlo, consolas, "Liberation Mono", monospace;
+  --markdown-ink: #1a1c1f;
+  --markdown-link: #0169cc;
+  --markdown-inline-code: color(srgb .101961 .109804 .121569 / .0929412);
+  --markdown-divider: rgb(26 28 31 / .117);
+  --markdown-subtle-border: rgb(26 28 31 / .047);
+  --markdown-code-overlay: rgb(26 28 31 / .055);
+  --markdown-task-checked: rgb(255 255 255 / .96);
+  color: var(--markdown-ink);
+  font-family: "Assistant Han", -apple-system, system-ui, "Segoe UI", sans-serif;
+  font-size: var(--markdown-font-size);
+  font-weight: 430;
+  font-synthesis: style small-caps;
+  line-height: var(--markdown-line-height);
+  overflow-wrap: anywhere;
+}
+
+[data-theme="dark"] .markdown {
+  --markdown-ink: #dfdfdf;
+  --markdown-link: #339cff;
+  --markdown-inline-code: color(srgb .92967 .92967 .92967 / .107059);
+  --markdown-divider: rgb(255 255 255 / .156);
+  --markdown-subtle-border: rgb(255 255 255 / .043);
+  --markdown-code-overlay: rgb(255 255 255 / .08);
+  --markdown-task-checked: rgb(45 45 45 / .96);
+}
+
+.markdown :is(p, ul, ol, li) {
+  font-size: var(--markdown-font-size);
+  line-height: var(--markdown-line-height);
+}
+
+.markdown p {
+  margin: 0 0 var(--markdown-space);
+}
+
+.markdown > p:where(:not(:first-child)) {
+  margin-block-start: calc(var(--markdown-space) * 2);
+}
+
+.markdown > p + p {
+  margin-block: calc(var(--markdown-space) * 4);
+}
+
+.markdown > p[data-han-text]:has(+ p[data-han-text]) {
+  margin-block-end: 4px;
+}
+
+.markdown :is(h1, h2, h3, h4, h5, h6, strong) {
+  font-weight: 600;
+}
+
+.markdown :is(h1, h2, h3, h4) {
+  margin: calc(var(--markdown-space) * 4) 0 var(--markdown-space);
+}
+
+.markdown h1 {
+  font-size: calc(var(--markdown-font-size) * 1.5);
+  line-height: calc(var(--markdown-space) * 8);
+  margin-block-end: calc(var(--markdown-space) * 2);
+}
+
+.markdown h2 {
+  font-size: calc(var(--markdown-font-size) * 1.25);
+  line-height: calc(var(--markdown-space) * 7);
+}
+
+.markdown h3 {
+  font-size: calc(var(--markdown-font-size) * 1.125);
+  line-height: calc(var(--markdown-space) * 7);
+}
+
+.markdown h4 {
+  font-size: var(--markdown-font-size);
+  line-height: calc(var(--markdown-space) * 6);
+  margin-block-end: 0;
+}
+
+.markdown :is(h5, h6) {
+  font-size: var(--markdown-font-size);
+  line-height: var(--markdown-line-height);
+  margin: 0;
+}
+
+.markdown > :is(h1, h2, h3, h4) + p,
+.markdown > hr + *,
+.markdown > :first-child {
+  margin-block-start: 0;
+}
+
+.markdown > :last-child {
+  margin-block-end: 0;
+}
+
+.markdown :is(ul, ol) {
+  margin: 0;
+  padding-inline-start: var(--markdown-line-height);
+  list-style-position: outside;
+}
+
+.markdown ul {
+  list-style-type: disc;
+}
+
+.markdown :is(ul, ol) ul {
+  list-style-type: circle;
+}
+
+.markdown :is(ul, ol) :is(ul, ol) ul {
+  list-style-type: square;
+}
+
+.markdown li {
+  padding-inline-start: calc(var(--markdown-space) * 1.5);
+}
+
+.markdown li::marker {
+  font-weight: 600;
+}
+
+.markdown li > p {
+  margin: 0;
+}
+
+.markdown li > p + p {
+  margin-block-start: calc(var(--markdown-space) * 4);
+}
+
+.markdown li > :first-child {
+  margin-block-start: 0;
+}
+
+.markdown li > :last-child {
+  margin-block-end: 0;
+}
+
+.markdown :is(.contains-task-list, .task-list-item) {
+  list-style-type: none;
+  padding-inline-start: 0;
+}
+
+.assistant-task-marker {
+  display: inline-flex;
+  margin-inline-end: 6px;
+  vertical-align: -2px;
+}
+
+.assistant-task-checkbox {
+  display: block;
+  width: 14px;
+  height: 14px;
+  background: transparent;
+  border: 1px solid var(--markdown-divider);
+  border-radius: 5px;
+  box-shadow: 0 1px 2px -1px rgb(0 0 0 / .08);
+  user-select: none;
+}
+
+.assistant-task-checkbox svg {
+  display: block;
+}
+
+.assistant-task-checkbox[aria-checked="true"] {
+  background: var(--markdown-task-checked);
+}
+
+.markdown blockquote {
+  position: relative;
+  margin: 0 0 calc(var(--markdown-space) * 2);
+  padding-block: calc(var(--markdown-space) * 2);
+  padding-inline-start: calc(var(--markdown-space) * 6);
+  line-height: calc(var(--markdown-space) * 6);
+}
+
+.markdown blockquote::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block: calc(var(--markdown-space) * 2);
+  width: var(--markdown-space);
+  border-radius: calc(var(--markdown-space) / 2);
+  background: var(--markdown-divider);
+}
+
+.markdown blockquote > p {
+  margin: 0;
+  font-weight: 400;
+}
+
+.markdown blockquote > :last-child {
+  margin-block-end: 0;
+}
+
+.markdown hr {
+  clear: both;
+  height: 0;
+  margin: calc(var(--markdown-space) * 7) 0;
+  border: 0;
+  border-block-start: 1px solid var(--markdown-divider);
+  color: inherit;
+}
+
+.markdown a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.assistant-link {
+  color: var(--markdown-link);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.assistant-link-label {
+  white-space: normal;
+}
+
+.markdown a:hover .assistant-link-label {
+  text-decoration: underline dashed .5px;
+  text-underline-offset: 2px;
+}
+
+.markdown .assistant-inline-code {
+  box-decoration-break: clone;
+  unicode-bidi: isolate;
+  background: var(--markdown-inline-code);
+  border-radius: 6px;
+  padding: 1px 6px;
+  font-family: var(--markdown-mono-font);
+  font-size: .92em;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.assistant-code-block {
+  box-sizing: border-box;
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  margin-block: calc(var(--markdown-space) * 5);
+  overflow: clip;
+  color: var(--markdown-ink);
+  background-color: var(--ref-surface);
+  background-image: linear-gradient(var(--markdown-code-overlay), var(--markdown-code-overlay));
+  border: 1px solid var(--markdown-subtle-border);
+  border-radius: 20px;
+}
+
+.assistant-code-header {
+  box-sizing: border-box;
+  position: sticky;
+  z-index: 10;
+  top: 0;
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  gap: 8px;
+  padding: 6px 6px 6px 20px;
+  background-color: var(--ref-surface);
+  background-image: linear-gradient(var(--markdown-code-overlay), var(--markdown-code-overlay));
+  font-family: -apple-system, system-ui, "Segoe UI", sans-serif;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18.5714px;
+}
+
+.assistant-code-language {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assistant-code-actions {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.assistant-code-actions button {
+  box-sizing: border-box;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  color: var(--markdown-ink);
+}
+
+.assistant-code-actions button:hover {
+  background: var(--ref-markdown-action-hover);
+}
+
+.assistant-code-source {
+  overflow: auto;
+  padding: 0 20px 12px;
+  white-space: pre;
+}
+
+.assistant-code-source pre,
+.assistant-code-source code {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+  margin: 0;
+  padding: 0;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  font-family: var(--markdown-mono-font);
+  font-size: var(--code-font-size, 12px);
+  font-weight: 430;
+  line-height: 20px;
+  white-space: pre;
+}
+
+.assistant-code-source[data-wrapped] {
+  white-space: pre-wrap;
+}
+
+.assistant-code-source[data-wrapped] pre,
+.assistant-code-source[data-wrapped] code {
+  width: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.assistant-code-source .hljs-comment {
+  color: var(--ref-markdown-syntax-comment);
+  font-style: italic;
+}
+
+.assistant-code-source :is(.hljs-keyword, .hljs-operator, .hljs-selector-tag) {
+  color: var(--ref-markdown-syntax-keyword);
+}
+
+.assistant-code-source :is(.hljs-literal, .hljs-number, .hljs-regexp) {
+  color: var(--ref-markdown-syntax-literal);
+}
+
+.assistant-code-source :is(.hljs-string, .hljs-doctag) {
+  color: var(--ref-markdown-syntax-string);
+}
+
+.assistant-code-source :is(.hljs-variable, .hljs-title, .hljs-type, .hljs-built_in) {
+  color: var(--ref-markdown-syntax-variable);
+}
+
+.assistant-code-source :is(.hljs-attr, .hljs-attribute) {
+  color: var(--ref-markdown-syntax-attribute);
+}
+
+.assistant-code-source :is(.hljs-name, .hljs-symbol) {
+  color: var(--ref-markdown-syntax-name);
+}
+
+.assistant-table-container {
+  position: relative;
+  width: 100%;
+  min-width: 100%;
+  margin-top: calc(var(--markdown-space) * 4);
+}
+
+.assistant-table-scroller {
+  overflow-x: auto;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.assistant-table-wrapper {
+  width: fit-content;
+  min-width: 100%;
+}
+
+.assistant-table {
+  width: fit-content;
+  min-width: 100%;
+  margin: 0;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  color: var(--markdown-ink);
+  font-family: -apple-system, system-ui, "Segoe UI", sans-serif;
+  font-size: var(--markdown-small-font-size);
+  line-height: var(--markdown-line-height);
+  text-align: start;
+}
+
+.assistant-table th,
+.assistant-table td {
+  min-width: 128px;
+  max-width: 192px;
+  padding-inline-end: calc(var(--markdown-space) * 6);
+  overflow-wrap: break-word;
+  vertical-align: top;
+  white-space: normal;
+  word-break: normal;
+}
+
+.assistant-table th:first-child,
+.assistant-table td:first-child {
+  padding-inline-start: 0;
+}
+
+.assistant-table th:last-child {
+  padding-inline-end: calc(var(--markdown-space) * 10);
+}
+
+.assistant-table th {
+  padding-block: calc(var(--markdown-space) * 2);
+  color: var(--markdown-ink);
+  border-bottom: 1px solid var(--markdown-divider);
+  font-weight: 600;
+  line-height: calc(var(--markdown-space) * 4);
+  text-align: start;
+}
+
+.assistant-table td {
+  padding-block: calc(var(--markdown-space) * 2.5);
+}
+
+.assistant-table tbody tr:not(:last-child) td {
+  border-bottom: 1px solid var(--markdown-subtle-border);
+}
+
+.assistant-table tbody tr:last-child td {
+  padding-bottom: calc(var(--markdown-space) * 6);
+}
+
+.assistant-table [align="left"] {
+  text-align: left;
+}
+
+.assistant-table [align="center"] {
+  text-align: center;
+}
+
+.assistant-table [align="right"] {
+  text-align: right;
+}
+
+.markdown > .assistant-code-block:first-child,
+.markdown > .assistant-table-container:first-child {
+  margin-block-start: 0;
+}
+
+.markdown > .assistant-code-block:last-child,
+.markdown > .assistant-table-container:last-child {
+  margin-block-end: 0;
+}
+
+.markdown img {
+  max-width: 100%;
+  height: auto;
+}
+
+.markdown .assistant-math-display {
+  display: flow-root;
+  padding-block: 16px;
+  font-size: var(--markdown-font-size);
+  line-height: var(--markdown-line-height);
+}
+
+.markdown .assistant-math-display .katex-display {
+  max-width: 100%;
+  margin-block: 0;
+  overflow: auto hidden;
+}
