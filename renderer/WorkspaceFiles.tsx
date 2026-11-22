@@ -43,6 +43,10 @@ function serializeEditorText(text: string, baseline: string): string {
   return bom + text.replaceAll('\n', lineEnding);
 }
 
+function markdownPath(path: string | null | undefined): boolean {
+  return /\.(md|markdown)$/i.test(path ?? '');
+}
+
 function parentDirectories(path: string, kind: WorkspaceEntry['kind']): string[] {
   const parts = path.split('/').filter(Boolean);
   if (kind === 'file') parts.pop();
@@ -108,7 +112,7 @@ export function FilePanel({
   const [file, setFile] = useState<TextFile | null>(null);
   const [text, setText] = useState('');
   const [image, setImage] = useState<Extract<WorkspaceFile, { kind: 'image' }> | null>(null);
-  const [preview, setPreview] = useState(() => /\.(md|markdown)$/i.test(documentPath ?? ''));
+  const [preview, setPreview] = useState(() => markdownPath(documentPath));
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const lastSaveError = useRef<string | null>(null);
@@ -133,7 +137,6 @@ export function FilePanel({
   const handledRequest = useRef<number | null>(null);
   const mounted = useRef(true);
   const saveChain = useRef<Promise<boolean>>(Promise.resolve(true));
-  const pendingSaves = useRef(0);
   const currentSaveState = useRef({
     sessionId,
     cwd,
@@ -283,7 +286,7 @@ export function FilePanel({
           if (!cancelled) {
             setMatches(result.map((entry) => ({
               ...entry,
-              name: entry.path.split('/').at(-1) ?? entry.path,
+              name: entry.path.split('/').at(-1)!,
             })));
           }
         })
@@ -344,7 +347,6 @@ export function FilePanel({
     const path = saveState.file.path;
     const session = saveState.sessionId;
     const directory = saveState.cwd;
-    pendingSaves.current += 1;
     lastSaveError.current = null;
     if (mounted.current) {
       setSaving(true);
@@ -372,8 +374,7 @@ export function FilePanel({
         return false;
       })
       .finally(() => {
-        pendingSaves.current -= 1;
-        if (mounted.current) setSaving(pendingSaves.current > 0);
+        if (mounted.current) setSaving(false);
       });
   }
 
@@ -421,7 +422,7 @@ export function FilePanel({
     const timer = setTimeout(() => { void save(); }, 400);
     return () => clearTimeout(timer);
   }, [text, dirty, readOnly, saving, saveError]);
-  useEffect(() => { setPreview(/\.(md|markdown)$/i.test(currentPath ?? '')); }, [currentPath]);
+  useEffect(() => { setPreview(markdownPath(currentPath)); }, [currentPath]);
   useEffect(() => {
     if (!active || !currentPath || dirty || saving) return;
     let cancelled = false;
@@ -504,7 +505,7 @@ export function FilePanel({
         </nav>
         {file && <span className="file-save-status" role="status">{saving ? '保存中…' : dirty ? '未保存' : ''}</span>}
         <div className="file-header-spacer" />
-        {file && /\.(md|markdown)$/i.test(file.path) && <button className="file-preview-toggle" aria-label={preview ? '查看源代码' : '预览'} onClick={() => setPreview(value => !value)}>{preview ? '查看源代码' : '预览'}</button>}
+        {file && markdownPath(file.path) && <button className="file-preview-toggle" aria-label={preview ? '查看源代码' : '预览'} onClick={() => setPreview(value => !value)}>{preview ? '查看源代码' : '预览'}</button>}
         <button
           className="file-tree-toggle"
           aria-label="切换文件树"

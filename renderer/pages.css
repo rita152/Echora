@@ -281,6 +281,10 @@
   gap: 4px;
   align-items: center;
 }
+.app.page-custom .reference-directory-toolbar {
+  /* This toolbar occupies the native titlebar and must clear the macOS window controls. */
+  padding-left: 36px;
+}
 .reference-directory-toolbar > button[role='tab'] {
   height: 36px;
   padding: 0 14px;

@@ -3,7 +3,6 @@ const fileIcons: {
   colors: Record<string, [string, string]>;
   byFileName: Record<string, string>;
   byExtension: Record<string, string>;
-  completeExtension: Record<string, string>;
 } = {
   colors: {
     bash: ['#199f43', '#5ecc71'],
@@ -40,7 +39,6 @@ const fileIcons: {
     eslint: ['#693acf', '#9d6afb'],
     graphql: ['#d32a61', '#ff678d'],
     nextjs: ['#84848a', '#adadb1'],
-    npm: ['#d52c36', '#ff6762'],
     oxc: ['#1ca1c7', '#68cdf2'],
     postcss: ['#d52c36', '#ff6762'],
     prettier: ['#17a5af', '#64d1db'],
@@ -169,7 +167,6 @@ const fileIcons: {
   byExtension: {
     '7z': 'zip',
     astro: 'astro',
-    AUTHORS: 'text',
     avif: 'image',
     bash: 'bash',
     bmp: 'image',
@@ -177,11 +174,9 @@ const fileIcons: {
     c: 'c',
     cc: 'cpp',
     cfg: 'text',
-    CHANGELOG: 'text',
     cjs: 'javascript',
     'code-workspace': 'vscode',
     conf: 'text',
-    CONTRIBUTORS: 'text',
     cpp: 'cpp',
     csh: 'bash',
     css: 'css',
@@ -221,10 +216,9 @@ const fileIcons: {
     json5: 'json',
     jsonc: 'json',
     jsonl: 'json',
-    jsx: 'javascript',
+    jsx: 'react',
     ksh: 'bash',
     less: 'css',
-    LICENSE: 'text',
     log: 'text',
     markdown: 'markdown',
     mcp: 'mcp',
@@ -248,8 +242,8 @@ const fileIcons: {
     rs: 'rust',
     rst: 'text',
     rtf: 'text',
-    sass: 'css',
-    scss: 'css',
+    sass: 'sass',
+    scss: 'sass',
     sh: 'bash',
     sql: 'database',
     sqlite: 'database',
@@ -267,7 +261,7 @@ const fileIcons: {
     tiff: 'image',
     ts: 'typescript',
     tsv: 'table',
-    tsx: 'typescript',
+    tsx: 'react',
     ttf: 'font',
     txt: 'text',
     vue: 'vue',
@@ -288,12 +282,6 @@ const fileIcons: {
     zip: 'zip',
     zsh: 'bash',
   },
-  completeExtension: {
-    jsx: 'react',
-    sass: 'sass',
-    scss: 'sass',
-    tsx: 'react',
-  },
 };
 
 export function resolveFileGlyph(path: string): {
@@ -306,11 +294,19 @@ export function resolveFileGlyph(path: string): {
   if (!token) {
     for (let dot = name.indexOf('.'); dot !== -1; dot = name.indexOf('.', dot + 1)) {
       const suffix = name.slice(dot + 1);
-      token = fileIcons.completeExtension[suffix] ?? fileIcons.byExtension[suffix];
+      token = fileIcons.byExtension[suffix];
       if (token) break;
     }
   }
   token ??= 'default';
   const [light, dark] = fileIcons.colors[token] ?? ['#84848a', '#adadb1'];
   return { icon: `pr-file-${token}`, light, dark };
+}
+
+const mentionFileIcons = new Set(['typescript', 'react', 'json', 'markdown', 'css', 'html', 'image', 'text']);
+
+export function resolveMentionFileIcon(path: string): string {
+  const token = resolveFileGlyph(path).icon.slice('pr-file-'.length);
+  if (token === 'default') return 'mention-file-text';
+  return mentionFileIcons.has(token) ? `mention-file-${token}` : `pr-file-${token}`;
 }

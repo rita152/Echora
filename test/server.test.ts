@@ -79,6 +79,15 @@ test('validates local working directories and request boundaries without startin
     const response = await app.inject({ method: 'POST', url: `/sessions/${session.id}/prompts`, headers, payload });
     assert.equal(response.statusCode, 400, response.body);
   }
+  const invalidImage = await app.inject({
+    method: 'POST', url: `/sessions/${session.id}/prompts`, headers,
+    payload: {
+      text: 'Inspect this image',
+      clientId: 'desktop',
+      images: [{ type: 'image', data: 'aGVsbG8=', mimeType: 'image/svg+xml' }],
+    },
+  });
+  assert.equal(invalidImage.statusCode, 400, invalidImage.body);
   assert.equal((await app.inject({ method: 'GET', url: '/sessions/missing', headers })).statusCode, 404);
   assert.equal((await app.inject({ method: 'POST', url: '/tasks/missing/abort', headers })).statusCode, 404);
   assert.equal((await app.inject({ method: 'GET', url: `/sessions/${session.id}/events?after=-1`, headers })).statusCode, 400);
@@ -94,7 +103,11 @@ test('records real Pi startup failures and cancels queued work with replayable t
   assert.equal(created.statusCode, 201, created.body);
   const session = created.json<SessionRecord>();
   const first = await app.inject({ method: 'POST', url: `/sessions/${session.id}/prompts`, headers,
-    payload: { text: 'This request must fail before any model connection.', clientId: 'desktop' } });
+    payload: {
+      text: 'This request must fail before any model connection.',
+      clientId: 'desktop',
+      images: [{ type: 'image', data: 'aGVsbG8=', mimeType: 'image/png' }],
+    } });
   assert.equal(first.statusCode, 202, first.body);
   const firstTask = first.json<TaskRecord>();
   const second = await app.inject({ method: 'POST', url: `/sessions/${session.id}/prompts`, headers,

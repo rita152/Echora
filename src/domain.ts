@@ -64,6 +64,12 @@ export interface TaskRecord {
   finishedAt: string | null;
 }
 
+export interface TaskImage {
+  type: 'image';
+  data: string;
+  mimeType: string;
+}
+
 export type TaskSummary = Pick<TaskRecord,
   'id' | 'sessionId' | 'kind' | 'status' | 'error' | 'createdAt' | 'finishedAt'
 > & { title: string };
@@ -77,19 +83,22 @@ export interface EventRecord {
   createdAt: string;
 }
 
-export interface UsageRecord {
-  requestId: string;
-  sessionId: string;
-  taskId: string;
-  clientId: string;
-  provider: string;
-  model: string;
+interface UsageTotals {
   input: number;
   output: number;
   cacheRead: number;
   cacheWrite: number;
   totalTokens: number;
   cost: number;
+}
+
+export interface UsageRecord extends UsageTotals {
+  requestId: string;
+  sessionId: string;
+  taskId: string;
+  clientId: string;
+  provider: string;
+  model: string;
   createdAt: string;
 }
 
@@ -99,14 +108,8 @@ export interface UsageQuery {
   to?: string;
 }
 
-export interface UsageSummary {
+export interface UsageSummary extends UsageTotals {
   provider: string;
   model: string;
   requests: number;
-  input: number;
-  output: number;
-  cacheRead: number;
-  cacheWrite: number;
-  totalTokens: number;
-  cost: number;
 }

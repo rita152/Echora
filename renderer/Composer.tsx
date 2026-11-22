@@ -1,11 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
-import { FileText, LoaderCircle, Square, X } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { ArrowLeft, FileText, LoaderCircle, Square, X } from 'lucide-react';
 import { checkedPromptWithReferences, commands, type FileReference } from './model';
 import { Icon } from './Icon';
 import { composerDrafts, useComposerDraft } from './composer-drafts';
 import { ModelPicker } from './ModelPicker';
 import { useComposerModel, type ComposerModelPreference } from './composer-model';
+import { resolveMentionFileIcon } from './file-icons';
+import { mentionIconSvg } from './mention-icons';
 import type { SessionRecord } from '../src/domain.js';
+import type { WorkspaceEntry, WorkspaceFile } from '../src/workspace.js';
 import { workspaceRequest } from './workspace-request';
 
 interface Props {
@@ -18,11 +21,24 @@ interface Props {
   onSubmit(text: string, references: FileReference[], preference?: ComposerModelPreference): Promise<void>;
   onStop(): Promise<void>;
 }
-interface Suggestion {
-  name: string;
-  description: string;
-  path?: string;
+type MentionEntry = Pick<WorkspaceEntry, 'path' | 'kind'>;
+type MentionResults = { request: string; entries: MentionEntry[] } | { request: string; error: string };
+const mentionResultLimit = 8;
+
+function splitWorkspacePath(path: string) {
+  const lastSlash = path.lastIndexOf('/');
+  return { name: path.slice(lastSlash + 1), parent: path.slice(0, Math.max(lastSlash, 0)) };
 }
+
+function MentionGlyph({ entry }: { entry: MentionEntry }) {
+  const icon = entry.kind === 'directory' ? 'mention-folder' : resolveMentionFileIcon(entry.path);
+  const svg = mentionIconSvg(icon);
+  const className = entry.kind === 'directory' ? 'workspace-picker-folder-icon' : 'workspace-picker-file-icon';
+  return svg
+    ? <span className={className} aria-hidden="true" dangerouslySetInnerHTML={{ __html: svg }} />
+    : <Icon className={className} name={icon} />;
+}
+
 export function Composer(props: Props) {
   const draftKey = props.draftKey ?? props.sessionId;
   return <ComposerEditor key={draftKey} {...props} draftKey={draftKey} />;
@@ -30,81 +46,104 @@ export function Composer(props: Props) {
 
 function ComposerEditor({ sessionId, workspaceCwd = '', draftKey, busy, readOnly = false, session, onSubmit, onStop }: Props & { draftKey: string }) {
   const { text, references, pending, setText, setReferences } = useComposerDraft(draftKey);
-  const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
   const [selected, setSelected] = useState(0);
+  const [dismissed, setDismissed] = useState(false);
+  const [directory, setDirectory] = useState('');
+  const [mentionResults, setMentionResults] = useState<MentionResults | null>(null);
   const [addMenu, setAddMenu] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const model = useComposerModel(session, setError);
   const input = useRef<HTMLTextAreaElement>(null);
-  const mention = /(?:^|\s)@([^\s]*)$/.exec(text);
-  const mentionQuery = mention?.[1];
+  const activeMentionOption = useRef<HTMLButtonElement>(null);
+  const mentionSelection = useRef(0);
+  const pickerId = useId();
+  const mentionQuery = /(?:^|\s)@([^\s]*)$/.exec(text)?.[1];
+  const workspaceSession = sessionId || null;
+  const showMention = !dismissed && !readOnly && !pending && mentionQuery !== undefined && !!(workspaceSession || workspaceCwd);
+  const mentionRequest = !showMention ? null : directory
+    ? workspaceRequest(workspaceSession, workspaceCwd, 'tree', { path: directory })
+    : workspaceRequest(workspaceSession, workspaceCwd, 'search', { q: mentionQuery });
+  const currentResults = mentionResults?.request === mentionRequest ? mentionResults : null;
+  const entries = currentResults && 'entries' in currentResults ? currentResults.entries : [];
+  const folderFilter = directory ? mentionQuery?.toLocaleLowerCase() : undefined;
+  const visibleEntries = folderFilter
+    ? entries.filter(entry => splitWorkspacePath(entry.path).name.toLocaleLowerCase().includes(folderFilter))
+    : entries;
+  const limitedEntries = visibleEntries.slice(0, mentionResultLimit);
+  const showMentionHeading = !directory && mentionQuery === '';
+  const commandSuggestions = !dismissed && /^\/[^\s]*$/.test(text)
+    ? commands.filter(command => command.name.includes(text)) : [];
+  const optionCount = showMention ? limitedEntries.length : commandSuggestions.length;
+  const activeIndex = Math.min(selected, optionCount - 1);
+
   useEffect(() => {
+    if (!mentionRequest) return;
+    setMentionResults(null);
     let disposed = false;
-    setSelected(0);
-    if (/^\/[^\s]*$/.test(text)) {
-      setSuggestions(
-        commands
-          .filter((command) => command.name.includes(text))
-          .map((command) => ({ ...command })),
-      );
-      return;
-    }
-    if (mentionQuery === undefined) {
-      setSuggestions([]);
-      return;
-    }
-    const timer = setTimeout(() => {
-      void window.echora
-        .request<Array<{ path: string; kind: string }>>(
-          'GET',
-          workspaceRequest(sessionId, workspaceCwd, 'search', { q: mentionQuery }),
-        )
-        .then((files) => {
-          if (!disposed)
-            setSuggestions(
-              files
-                .filter((file) => file.kind === 'file')
-                .slice(0, 8)
-                .map((file) => ({
-                  name: file.path,
-                  description: '项目文件',
-                  path: file.path,
-                })),
-            );
-        })
-        .catch((cause) => {
-          if (!disposed) setError(String(cause));
-        });
-    }, 150);
+    const timer = setTimeout(async () => {
+      try {
+        const results = directory
+          ? (await window.echora.request<{ entries: WorkspaceEntry[] }>('GET', mentionRequest)).entries
+          : await window.echora.request<MentionEntry[]>('GET', mentionRequest);
+        if (!disposed) setMentionResults({ request: mentionRequest, entries: results });
+      } catch (cause) {
+        if (!disposed) setMentionResults({ request: mentionRequest, error: String(cause) });
+      }
+    }, directory ? 0 : 150);
     return () => {
       disposed = true;
       clearTimeout(timer);
     };
-  }, [text, mentionQuery, sessionId, workspaceCwd]);
+  }, [directory, mentionRequest]);
 
-  async function selectSuggestion(suggestion: Suggestion) {
+  useEffect(() => {
+    activeMentionOption.current?.scrollIntoView({ block: 'nearest' });
+  }, [activeIndex, currentResults]);
+
+  function closeSuggestions() {
+    mentionSelection.current++;
+    setDismissed(true);
+    setDirectory('');
+  }
+
+  function editText(value: string) {
+    mentionSelection.current++;
+    setText(value);
+    setDismissed(false);
+    setSelected(0);
+    if (!/(?:^|\s)@[^\s]*$/.test(value)) setDirectory('');
+  }
+
+  function browseDirectory(path: string) {
+    editText(text.replace(/@[^\s]*$/, '@'));
+    setDirectory(path);
+    input.current?.focus();
+  }
+
+  async function selectMention(entry: MentionEntry) {
     setError(null);
-    if (!suggestion.path) {
-      setText(`${suggestion.name} `);
-      setSuggestions([]);
-      input.current?.focus();
+    if (entry.kind === 'directory') {
+      browseDirectory(entry.path);
       return;
     }
+    const selection = ++mentionSelection.current;
     try {
-      const file = await window.echora.request<
-        { kind: 'text'; content: string } | { kind: 'image' }
-      >('GET', workspaceRequest(sessionId, workspaceCwd, 'file', { path: suggestion.path }));
+      const file = await window.echora.request<WorkspaceFile>(
+        'GET', workspaceRequest(workspaceSession, workspaceCwd, 'file', { path: entry.path }),
+      );
+      if (selection !== mentionSelection.current) return;
       if (file.kind !== 'text') throw new Error('图片可在右侧预览；当前引用支持文本文件。');
-      const nextReferences = references.some((item) => item.path === suggestion.path)
-        ? references
-        : [...references, { path: suggestion.path, content: file.content }];
-      checkedPromptWithReferences(text.replace(/@[^\s]*$/, ''), nextReferences);
-      setReferences(() => nextReferences);
-      setText((current) => current.replace(/@[^\s]*$/, ''));
-      setSuggestions([]);
-      input.current?.focus();
+      const draft = composerDrafts.get(draftKey);
+      if (draft.pending || draft.text !== text) return;
+      const nextText = text.replace(/@[^\s]*$/, '');
+      const nextReferences = draft.references.some(item => item.path === entry.path)
+        ? draft.references
+        : [...draft.references, { path: entry.path, content: file.content }];
+      checkedPromptWithReferences(nextText, nextReferences);
+      composerDrafts.update(draftKey, () => ({ text: nextText, references: nextReferences }));
+      closeSuggestions();
     } catch (cause) {
-      setError(String(cause));
+      if (selection === mentionSelection.current) setError(String(cause));
     }
   }
   async function submit() {
@@ -135,19 +174,61 @@ function ComposerEditor({ sessionId, workspaceCwd = '', draftKey, busy, readOnly
         </div>
       )}
       <div className="composer">
-        {suggestions.length > 0 && (
+        {showMention && (
+          <div className="workspace-picker">
+            <div className="workspace-picker-scroll">
+              {showMentionHeading && <div className="workspace-picker-heading">文件和文件夹</div>}
+              {directory && (
+                <button className="workspace-picker-parent" title={directory} type="button"
+                  tabIndex={-1} aria-label={`返回上一级目录（当前为 ${directory}）`}
+                  onMouseDown={event => event.preventDefault()}
+                  onClick={() => browseDirectory(splitWorkspacePath(directory).parent)}>
+                  <ArrowLeft size={14} aria-hidden="true" />
+                  <span className="truncate">{directory}</span>
+                </button>
+              )}
+              <div className="workspace-picker-list" id={pickerId} role="listbox" aria-label="工作区文件与目录"
+                aria-busy={!currentResults}>
+                {limitedEntries.map((entry, index) => {
+                  const { name, parent } = splitWorkspacePath(entry.path);
+                  const active = index === activeIndex;
+                  const isDirectory = entry.kind === 'directory';
+                  return (
+                    <button type="button" role="option" tabIndex={-1} id={`${pickerId}-${index}`} key={entry.path}
+                      ref={active ? activeMentionOption : null} aria-selected={active} title={entry.path}
+                      aria-label={`${entry.path} ${isDirectory ? '文件夹' : '项目文件'}`}
+                      onMouseDown={event => event.preventDefault()}
+                      onMouseMove={() => setSelected(index)} onClick={() => void selectMention(entry)}>
+                      <MentionGlyph entry={entry} />
+                      <span className="workspace-picker-entry">
+                        <span className="workspace-picker-name truncate">{name}</span>
+                        {parent && parent !== directory && <small className="truncate">{parent}</small>}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              {!limitedEntries.length && (
+                <div className="workspace-picker-status" role="status">
+                  {!currentResults ? '正在查找…' : 'error' in currentResults ? currentResults.error : '没有匹配的文件或目录'}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+        {commandSuggestions.length > 0 && (
           <div className="suggestions" role="listbox" aria-label="输入候选">
-            {suggestions.map((suggestion, index) => (
+            {commandSuggestions.map((suggestion, index) => (
               <button
                 key={suggestion.name}
                 role="option"
-                aria-selected={index === selected}
-                className={index === selected ? 'selected' : ''}
+                aria-selected={index === activeIndex}
+                className={index === activeIndex ? 'selected' : ''}
                 onMouseDown={(event) => event.preventDefault()}
-                onClick={() => void selectSuggestion(suggestion)}
+                onClick={() => editText(`${suggestion.name} `)}
               >
                 <span>
-                  {suggestion.path ? <FileText size={14} /> : <span className="slash-icon">/</span>}
+                  <span className="slash-icon">/</span>
                   {suggestion.name}
                 </span>
                 <small>{suggestion.description}</small>
@@ -178,30 +259,39 @@ function ComposerEditor({ sessionId, workspaceCwd = '', draftKey, busy, readOnly
         <textarea
           ref={input}
           aria-label="消息输入"
+          aria-controls={showMention ? pickerId : undefined}
+          aria-activedescendant={showMention && activeIndex >= 0 ? `${pickerId}-${activeIndex}` : undefined}
           placeholder="随心输入"
           value={text}
           rows={2}
           disabled={pending}
-          onChange={(event) => setText(event.target.value)}
+          onChange={(event) => editText(event.target.value)}
+          onBlur={() => { if (showMention) closeSuggestions(); }}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing) return;
-            if (event.key === 'Escape') {
-              setSuggestions([]);
+            if (event.key === 'Escape' && (showMention || commandSuggestions.length)) {
+              event.preventDefault();
+              closeSuggestions();
               return;
             }
-            if (suggestions.length && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
+            if (showMention && directory && !mentionQuery && event.key === 'ArrowLeft' &&
+                event.currentTarget.selectionStart === text.length) {
               event.preventDefault();
-              setSelected(
-                (value) =>
-                  (value + (event.key === 'ArrowDown' ? 1 : -1) + suggestions.length) %
-                  suggestions.length,
-              );
+              browseDirectory(splitWorkspacePath(directory).parent);
+              return;
+            }
+            if (optionCount && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
+              event.preventDefault();
+              setSelected((activeIndex + (event.key === 'ArrowDown' ? 1 : -1) + optionCount) % optionCount);
               return;
             }
             if (event.key === 'Enter' && !event.shiftKey) {
               event.preventDefault();
-              const suggestion = suggestions[selected];
-              if (suggestion) void selectSuggestion(suggestion);
+              const entry = limitedEntries[activeIndex];
+              const command = commandSuggestions[activeIndex];
+              if (showMention) {
+                if (entry) void selectMention(entry);
+              } else if (command) editText(`${command.name} `);
               else void submit();
             }
           }}
@@ -265,7 +355,7 @@ function ComposerEditor({ sessionId, workspaceCwd = '', draftKey, busy, readOnly
             <button
               aria-label="引用文件"
               onClick={() => {
-                setText((current) => `${current}${current && !current.endsWith(' ') ? ' ' : ''}@`);
+                editText(`${text}${text && !/\s$/.test(text) ? ' ' : ''}@`);
                 setAddMenu(false);
                 input.current?.focus();
               }}
@@ -276,7 +366,7 @@ function ComposerEditor({ sessionId, workspaceCwd = '', draftKey, busy, readOnly
             <button
               aria-label="会话命令"
               onClick={() => {
-                setText('/');
+                editText('/');
                 setAddMenu(false);
                 input.current?.focus();
               }}

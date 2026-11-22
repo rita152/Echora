@@ -5,6 +5,7 @@ coverage/
 *.log
 dist-desktop/
 dist-renderer/
+*.tsbuildinfo
 playwright-report/
 test-results/
 artifacts/**/codex-home/

@@ -10,6 +10,27 @@ const bridge: DesktopBridge = {
   prepareProjectSources: input => ipcRenderer.invoke('desktop:project-sources', input),
   projectRepository: path => ipcRenderer.invoke('desktop:project-repository', path),
   listPullRequests: path => ipcRenderer.invoke('desktop:pull-requests', path),
+  listGitHubInbox: path => ipcRenderer.invoke('desktop:github-inbox', path),
+  prepareTaskWorkspace: (path, environment) =>
+    ipcRenderer.invoke('desktop:task-workspace', { path, environment }),
+  getPullRequest: (path, number) =>
+    ipcRenderer.invoke('desktop:github-pull-request', { path, number }),
+  getPullRequestDiff: (path, number) =>
+    ipcRenderer.invoke('desktop:github-pull-request-diff', { path, number }),
+  getGitHubIssue: (path, number) =>
+    ipcRenderer.invoke('desktop:github-issue', { path, number }),
+  applyPullRequestAction: (path, number, action, method) =>
+    ipcRenderer.invoke('desktop:github-pull-request-action', { path, number, action, method }),
+  addGitHubItemComment: (path, kind, number, body) =>
+    ipcRenderer.invoke('desktop:github-comment', { path, kind, number, body }),
+  submitPullRequestReview: (path, number, event, body) =>
+    ipcRenderer.invoke('desktop:github-review-submit', { path, number, event, body }),
+  replyToGitHubReviewComment: (path, number, commentId, body) =>
+    ipcRenderer.invoke('desktop:github-review-reply', { path, number, commentId, body }),
+  setPullRequestReviewThreadResolved: (path, threadId, resolved) =>
+    ipcRenderer.invoke('desktop:github-review-thread', { path, threadId, resolved }),
+  requestGitHubReviewers: (path, number, reviewers) =>
+    ipcRenderer.invoke('desktop:github-review-request', { path, number, reviewers }),
   revealPath: (path: string) => ipcRenderer.invoke('desktop:reveal', path),
   openPath: path => ipcRenderer.invoke('desktop:open-path', path),
   openInTerminal: path => ipcRenderer.invoke('desktop:open-terminal', path),

@@ -40,13 +40,17 @@ function parseOptions() {
 
 type CliOptions = ReturnType<typeof parseOptions>;
 
-async function readEndpoint(endpointPath: string): Promise<Endpoint | null> {
-  let contents: string;
-  try { contents = await readFile(endpointPath, 'utf8'); }
+async function readFileOrNull(path: string): Promise<string | null> {
+  try { return await readFile(path, 'utf8'); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
   }
+}
+
+async function readEndpoint(endpointPath: string): Promise<Endpoint | null> {
+  const contents = await readFileOrNull(endpointPath);
+  if (contents === null) return null;
   let data: unknown;
   try { data = JSON.parse(contents); }
   catch (cause) { throw new Error(`Invalid server connection file at ${endpointPath}: expected JSON`, { cause }); }
@@ -176,12 +180,8 @@ async function clientId(options: CliOptions): Promise<string> {
   if (options.values['client-id'] !== undefined) return options.values['client-id'];
   const path = join(options.dataDir, 'client-id');
   const readId = async (): Promise<string | null> => {
-    let value: string;
-    try { value = await readFile(path, 'utf8'); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-      throw error;
-    }
+    const value = await readFileOrNull(path);
+    if (value === null) return null;
     const parsed = z.uuid().safeParse(value.trim());
     return parsed.success ? parsed.data : null;
   };

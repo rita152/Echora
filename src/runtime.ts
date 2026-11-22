@@ -12,6 +12,7 @@ import {
   type ModelSelection,
   type PiThinkingLevel,
   type SessionRecord,
+  type TaskImage,
   type TaskKind,
   type TaskRecord,
 } from './domain.js';
@@ -30,6 +31,7 @@ export class Runtime {
   private readonly processes = new Map<string, WorkerClient>();
   private readonly drains = new Map<string, Promise<void>>();
   private readonly activeTasks = new Map<string, TaskRecord>();
+  private readonly taskImages = new Map<string, TaskImage[]>();
   private readonly abortRequests = new Set<string>();
   private readonly deletingSessions = new Set<string>();
   private closing = false;
@@ -67,7 +69,6 @@ export class Runtime {
       directory = await realpath(cwd);
       if (!(await stat(directory)).isDirectory()) throw new HttpError(400, 'cwd must be a directory');
     } catch (error) {
-      if (error instanceof HttpError) throw error;
       const code = (error as NodeJS.ErrnoException).code;
       if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EACCES') throw new HttpError(400, `Cannot open cwd: ${errorMessage(error)}`);
       throw error;
@@ -100,7 +101,7 @@ export class Runtime {
     return session;
   }
 
-  submit(sessionId: string, clientId: string, kind: TaskKind, text: string): TaskRecord {
+  submit(sessionId: string, clientId: string, kind: TaskKind, text: string, images: TaskImage[] = []): TaskRecord {
     if (this.getSession(sessionId).kind === 'worker') throw new HttpError(403, 'Worker sessions are read-only');
     if (this.closing) throw new HttpError(503, 'Server is shutting down');
     const task: TaskRecord = {
@@ -111,6 +112,7 @@ export class Runtime {
       this.store.createTask(task);
       return this.store.appendEvent(sessionId, task.id, 'task.queued', task);
     });
+    if (images.length) this.taskImages.set(task.id, images);
     this.events.emit(sessionId, event);
     this.schedule(sessionId);
     return task;
@@ -260,7 +262,7 @@ export class Runtime {
       // block this HTTP request, and has no Pi run to interrupt yet.
       this.readyWorkers.get(task.sessionId)?.abort();
     }
-    return this.store.getTask(taskId)!;
+    return task;
   }
 
   async snapshot(sessionId: string): Promise<unknown> {
@@ -301,14 +303,13 @@ export class Runtime {
         }
         if (this.abortRequests.has(task.id)) this.transitionTask(task, 'aborted', null);
         else {
-          const result = await worker.run(task);
+          const result = await worker.run(task, this.taskImages.get(task.id) ?? []);
           this.transitionTask(task, result.status, result.error);
         }
       } catch (error) {
         this.transitionTask(task, this.closing || error instanceof WorkerTaskInterruptedError ? 'interrupted' : 'failed', errorMessage(error));
       }
       this.activeTasks.delete(sessionId);
-      this.abortRequests.delete(task.id);
     }
   }
 
@@ -319,6 +320,10 @@ export class Runtime {
       const updated = this.store.getTask(task.id)!;
       return this.store.appendEvent(task.sessionId, task.id, `task.${status === 'running' ? 'started' : status}`, updated);
     });
+    if (status !== 'running') {
+      this.taskImages.delete(task.id);
+      this.abortRequests.delete(task.id);
+    }
     this.events.emit(task.sessionId, event);
     return event.data as TaskRecord;
   }

@@ -33,7 +33,15 @@ export default function(pi) {
   });
 }
 `);
-  t.after(async () => { await model.close(); await rm(dir, { recursive: true, force: true }); });
+  t.after(async () => {
+    await model.close();
+    await rm(dir, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 100,
+    });
+  });
   return { dir, cwd, agentDir, dataDir, model };
 }
 

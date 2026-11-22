@@ -1,14 +1,16 @@
 import { realpath, stat } from 'node:fs/promises';
 import { spawn, type IPty } from 'node-pty';
+import type { TerminalViewEvent } from './contracts.js';
 
-export type TerminalViewEvent = { id: string; data: string } | { id: string; exitCode: number };
 export interface OpenTerminalInput { id: string; sessionId: string; cwd: string; cols: number; rows: number }
 interface TerminalProcess { process: IPty; output: string[]; outputLength: number; running: boolean; sessionId: string }
 
 export class InteractiveTerminals {
   private readonly terminals = new Map<string, TerminalProcess>();
-  private readonly openings = new Map<string, Promise<{ output: string; running: boolean }>>();
-  private readonly openingSessions = new Map<string, string>();
+  private readonly openings = new Map<string, {
+    promise: Promise<{ output: string; running: boolean }>;
+    sessionId: string;
+  }>();
   private readonly closeRequested = new Set<string>();
   private disposed = false;
   constructor(
@@ -20,16 +22,14 @@ export class InteractiveTerminals {
     const existing = this.terminals.get(input.id);
     if (existing) return { output: existing.output.join(''), running: existing.running };
     const opening = this.openings.get(input.id);
-    if (opening) return opening;
+    if (opening) return opening.promise;
     const promise = this.start(input);
-    this.openings.set(input.id, promise);
-    this.openingSessions.set(input.id, input.sessionId);
+    this.openings.set(input.id, { promise, sessionId: input.sessionId });
     try {
       return await promise;
     } finally {
-      if (this.openings.get(input.id) === promise) {
+      if (this.openings.get(input.id)?.promise === promise) {
         this.openings.delete(input.id);
-        this.openingSessions.delete(input.id);
         this.closeRequested.delete(input.id);
       }
     }
@@ -92,8 +92,8 @@ export class InteractiveTerminals {
     for (const [id, terminal] of this.terminals) {
       if (terminal.sessionId === sessionId) this.close(id);
     }
-    for (const [id, openingSession] of this.openingSessions) {
-      if (openingSession === sessionId) this.close(id);
+    for (const [id, opening] of this.openings) {
+      if (opening.sessionId === sessionId) this.close(id);
     }
   }
   dispose(): void {

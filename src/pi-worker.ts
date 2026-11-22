@@ -251,7 +251,10 @@ async function run(command: Extract<ParentCommand, { type: 'run' }>): Promise<vo
       const text = command.kind === 'continue'
         ? command.text || defaultContinuePrompt
         : command.text;
-      await session.prompt(text, { source: 'rpc' });
+      await session.prompt(text, {
+        source: 'rpc',
+        ...(command.images?.length ? { images: command.images } : {}),
+      });
     }
     // agent_end can be followed by automatic compaction, retries, or extension
     // continuations. prompt() plus waitForIdle() covers that complete lifecycle.

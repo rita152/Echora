@@ -3,7 +3,7 @@ import { createWriteStream, type WriteStream } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import type { ParentCommand, WorkerConfig, WorkerMessage } from './worker-protocol.js';
 import { parseWorkerMessage } from './worker-protocol.js';
-import type { ModelSelection, PiThinkingLevel, TaskRecord } from './domain.js';
+import type { ModelSelection, PiThinkingLevel, TaskImage, TaskRecord } from './domain.js';
 import { errorMessage } from './errors.js';
 
 type ReadyMessage = Extract<WorkerMessage, { type: 'ready' }>;
@@ -202,7 +202,7 @@ export class WorkerClient {
     if (this.exited || this.stopping) throw new WorkerExitError(`Pi process is closing. See ${this.logPath}`);
   }
 
-  async run(task: TaskRecord): Promise<ResultMessage> {
+  async run(task: TaskRecord, images: readonly TaskImage[] = []): Promise<ResultMessage> {
     await this.ready;
     this.requireAvailable();
     if (this.pendingRun) throw new Error('Pi process already has an active task');
@@ -210,7 +210,13 @@ export class WorkerClient {
       const pending = { taskId: task.id, dispatched: false, resolve, reject };
       this.pendingRun = pending;
       try {
-        this.send({ type: 'run', taskId: task.id, kind: task.kind, text: task.text });
+        this.send({
+          type: 'run',
+          taskId: task.id,
+          kind: task.kind,
+          text: task.text,
+          ...(images.length ? { images: [...images] } : {}),
+        });
         pending.dispatched = true;
       }
       catch (error) { this.failAndStop(error as WorkerExitError); }
@@ -226,61 +232,39 @@ export class WorkerClient {
     }
   }
 
-  async snapshot(): Promise<unknown> {
+  private async request<T>(
+    pending: Map<string, { resolve: (value: T) => void; reject: (error: Error) => void }>,
+    timeoutMessage: string,
+    command: (requestId: string) => ParentCommand,
+  ): Promise<T> {
     await this.ready;
     this.requireAvailable();
     const requestId = randomUUID();
-    return new Promise((resolve, reject) => {
+    return new Promise<T>((resolve, reject) => {
       const timeout = setTimeout(() => {
-        this.snapshots.delete(requestId);
-        reject(new Error('Timed out reading Pi session state'));
+        pending.delete(requestId);
+        reject(new Error(timeoutMessage));
       }, this.snapshotTimeoutMs);
-      this.snapshots.set(requestId, {
-        resolve: (data) => { clearTimeout(timeout); resolve(data); },
+      pending.set(requestId, {
+        resolve: (value) => { clearTimeout(timeout); resolve(value); },
         reject: (error) => { clearTimeout(timeout); reject(error); },
       });
-      try { this.send({ type: 'snapshot', requestId }); }
+      try { this.send(command(requestId)); }
       catch (error) { this.failAndStop(error as WorkerExitError); }
     });
+  }
+
+  async snapshot(): Promise<unknown> {
+    return this.request(this.snapshots, 'Timed out reading Pi session state',
+      requestId => ({ type: 'snapshot', requestId }));
   }
 
   async setModel(
     model: ModelSelection,
     thinkingLevel?: PiThinkingLevel,
   ): Promise<ModelMessage> {
-    await this.ready;
-    this.requireAvailable();
-    const requestId = randomUUID();
-    return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        this.modelChanges.delete(requestId);
-        reject(new Error('Timed out changing the Pi model'));
-      }, this.snapshotTimeoutMs);
-      this.modelChanges.set(requestId, {
-        resolve: (value) => {
-          clearTimeout(timeout);
-          resolve(value);
-        },
-        reject: (error) => {
-          clearTimeout(timeout);
-          reject(error);
-        },
-      });
-      try {
-        this.send({
-          type: 'set_model',
-          requestId,
-          provider: model.provider,
-          modelId: model.modelId,
-          thinkingLevel,
-        });
-      } catch (error) {
-        this.modelChanges.delete(requestId);
-        clearTimeout(timeout);
-        this.failAndStop(error as WorkerExitError);
-        reject(error);
-      }
-    });
+    return this.request(this.modelChanges, 'Timed out changing the Pi model',
+      requestId => ({ type: 'set_model', requestId, provider: model.provider, modelId: model.modelId, thinkingLevel }));
   }
 
   private async killProcessTree(): Promise<void> {

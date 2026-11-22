@@ -6,212 +6,11 @@ import {
   type ReactNode,
 } from 'react';
 import { z } from 'zod';
-import type { SessionRecord, TaskSummary } from '../src/domain.js';
+import type { SessionRecord } from '../src/domain.js';
 import type { DesktopBootstrap } from '../desktop/contracts.js';
-import { isPending, taskLabels } from './model';
-import { fontSizeRanges, readFontSize } from './theme';
+import { fontSizeRanges, readFontSize, type ThemeMode } from './theme';
 import { Icon } from './Icon';
 import './pages.css';
-
-export type ThemePreference = 'light' | 'dark' | 'system';
-
-export function TasksPage({
-  sessions,
-  tasks,
-  onRefresh,
-  onOpen,
-  onNew,
-}: {
-  sessions: SessionRecord[];
-  tasks: TaskSummary[];
-  onRefresh(): Promise<void>;
-  onOpen(id: string): void;
-  onNew?(): void;
-}) {
-  const [view, setView] = useState<'list' | 'kanban'>('kanban');
-  const [mode, setMode] = useState<'attention' | 'classic'>('attention');
-  const [needsReview, setNeedsReview] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  async function refresh() {
-    try {
-      await onRefresh();
-      setError(null);
-    } catch (cause) {
-      setError(String(cause));
-    }
-  }
-  const needsReviewActive = view === 'kanban' && mode === 'attention' && needsReview;
-  const visible = tasks.filter(
-    (task) =>
-      !needsReviewActive || task.status === 'failed' || task.status === 'interrupted',
-  );
-  const sessionDirectories = new Map(sessions.map((session) => [session.id, session.cwd]));
-  const projects = [
-    ...new Set(visible.map((task) => sessionDirectories.get(task.sessionId) ?? '')),
-  ];
-  const columns = [
-    { label: 'Draft', icon: 'task-draft', statuses: ['queued'] },
-    { label: 'In Progress', icon: 'task-progress', statuses: ['running'] },
-    {
-      label: 'Awaiting you',
-      icon: 'task-attention',
-      statuses: ['failed', 'interrupted'],
-    },
-    { label: 'Done', icon: 'task-done', statuses: ['completed', 'aborted'] },
-  ];
-  function taskCard(task: TaskSummary) {
-    return (
-      <article className="reference-task-card" key={task.id}>
-        <button className="reference-task-title" onClick={() => onOpen(task.sessionId)}>
-          {task.title}
-        </button>
-        {task.error && <p className="reference-page-error">{task.error}</p>}
-        <div className="reference-task-meta">
-          <span>{taskLabels[task.status]}</span>
-          <span>{new Date(task.createdAt).toLocaleString('zh-CN')}</span>
-          {isPending(task) && (
-            <button
-              aria-label={`停止任务 ${task.id}`}
-              title="停止任务"
-              onClick={() => {
-                void window.echora
-                  .request('POST', `/tasks/${task.id}/abort`)
-                  .then(refresh)
-                  .catch((cause) => setError(String(cause)));
-              }}
-            >
-              <Icon name="dictation-stop" size={13} />
-            </button>
-          )}
-          <button aria-label={`打开任务会话 ${task.id}`} onClick={() => onOpen(task.sessionId)}>
-            <Icon name="settings-external" size={13} />
-          </button>
-        </div>
-      </article>
-    );
-  }
-  return (
-    <main className="reference-tasks-page" aria-label="任务面板">
-      <header className="reference-tasks-toolbar">
-        {view === 'kanban' && <h1 aria-label="任务面板">Kanban</h1>}
-        {view === 'kanban' && (
-          <span className="reference-task-count">
-            {tasks.length} {tasks.length === 1 ? 'task' : 'tasks'}
-          </span>
-        )}
-        <div className={`reference-tasks-view ${view === 'list' ? 'push-right' : ''}`}>
-          {(['list', 'kanban'] as const).map((item) => (
-            <button
-              key={item}
-              aria-pressed={view === item}
-              className={view === item ? 'selected' : ''}
-              onClick={() => setView(item)}
-            >
-              <span className="reference-task-control-label">
-                {item === 'list' ? 'List' : 'Kanban'}
-              </span>
-            </button>
-          ))}
-        </div>
-        {view === 'kanban' && (
-          <>
-            <div className="reference-tasks-view">
-              {(['attention', 'classic'] as const).map((item) => (
-                <button
-                  key={item}
-                  aria-pressed={mode === item}
-                  className={mode === item ? 'selected' : ''}
-                  onClick={() => setMode(item)}
-                >
-                  <span className="reference-task-control-label">
-                    {item === 'attention' ? 'Attention' : 'Classic'}
-                  </span>
-                </button>
-              ))}
-            </div>
-            <span className="reference-toolbar-spacer" />
-            <button
-              className="reference-task-new"
-              onClick={onNew}
-              disabled={!onNew || !sessions.length}
-            >
-              <span className="reference-task-control-label">+ New task</span>
-            </button>
-          </>
-        )}
-      </header>
-      {error && (
-        <div className="reference-page-error" role="alert">
-          {error}
-          <button onClick={() => void refresh()}>Try again</button>
-        </div>
-      )}
-      {view === 'kanban' && mode === 'attention' && (
-        <div className="reference-task-filter">
-          <label>
-            <input
-              type="checkbox"
-              checked={needsReview}
-              onChange={(event) => setNeedsReview(event.target.checked)}
-            />
-            Needs review
-          </label>
-        </div>
-      )}
-      {!visible.length ? (
-        <div className="reference-task-empty">
-          <div>{needsReviewActive ? 'No tasks need review' : 'Nothing on the board yet'}</div>
-          <p>
-            {needsReviewActive
-              ? 'Clear Needs review to see all tasks.'
-              : 'Drafted prompts, running turns, and completed chats will show up here automatically.'}
-          </p>
-          {!sessions.length && <span>Add a local project from the sidebar to create tasks.</span>}
-        </div>
-      ) : view === 'list' ? (
-        <div className="reference-task-list task-list">{visible.map(taskCard)}</div>
-      ) : (
-        <div className="reference-task-boards task-list">
-          {projects.map((cwd) => (
-            <section className="reference-project-board" key={cwd}>
-              <header>
-                <Icon name="folder" size={15} />
-                <h2>{cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? 'No project'}</h2>
-                <span>
-                  {
-                    visible.filter((task) => (sessionDirectories.get(task.sessionId) ?? '') === cwd)
-                      .length
-                  }
-                </span>
-              </header>
-              {columns
-                .filter((column) => mode === 'attention' || column.label !== 'Awaiting you')
-                .map((column) => {
-                  const matches = visible.filter(
-                    (task) =>
-                      (sessionDirectories.get(task.sessionId) ?? '') === cwd &&
-                      column.statuses.includes(task.status),
-                  );
-                  return (
-                    matches.length > 0 && (
-                      <div className="reference-board-column" key={column.label}>
-                        <h3>
-                          <Icon name={column.icon} size={14} />
-                          {column.label}
-                          <span>{matches.length}</span>
-                        </h3>
-                        {matches.map(taskCard)}
-                      </div>
-                    )
-                  );
-                })}
-            </section>
-          ))}
-        </div>
-      )}
-    </main>
-  );
-}
 
 const resourcesSchema = z.object({
   runtime: z.object({
@@ -240,14 +39,12 @@ type ResourceTab = 'extensions' | 'skills' | 'mcp' | 'templates';
 
 export function CustomPage({
   session,
-  initialTab = 'extensions',
   embedded = false,
 }: {
   session: SessionRecord | null;
-  initialTab?: ResourceTab;
   embedded?: boolean;
 }) {
-  const [tab, setTab] = useState<ResourceTab>(initialTab);
+  const [tab, setTab] = useState<ResourceTab>('extensions');
   const [resources, setResources] = useState<Resources | null>(null);
   const [query, setQuery] = useState('');
   const [scope, setScope] = useState<'all' | 'installed'>('all');
@@ -480,8 +277,8 @@ export function CustomPage({
 
 interface SettingsProps {
   bootstrap: DesktopBootstrap;
-  theme: ThemePreference;
-  onThemeChange(theme: ThemePreference): void;
+  theme: ThemeMode;
+  onThemeChange(theme: ThemeMode): void;
   onClose(): void;
   session: SessionRecord | null;
   environmentDefaultOpen: boolean;

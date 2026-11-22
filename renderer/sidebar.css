@@ -32,7 +32,8 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 1px 0 8px;
+  scrollbar-gutter: stable;
+  padding: 12px 0 8px;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -50,16 +51,16 @@
 .project-list::-webkit-scrollbar-track { margin: 3px 0 6px; background: transparent; }
 .sidebar { position: relative; }
 .sidebar:has(.project-list.scrolled)::after {
-  content: ''; position: absolute; top: 120px; left: 0; right: 0; height: 1px;
+  content: ''; position: absolute; top: 130px; left: 0; right: 0; height: 1px;
   background: color-mix(in srgb, var(--ref-sidebar-text) 10%, transparent);
   z-index: 2; pointer-events: none;
 }
 .project-list.scrolled { clip-path: inset(4px 0 0); }
 
-.project-heading { height: 25px; display: flex; align-items: center; justify-content: space-between; padding: 0 6px 0 8px; gap: 8px; }
-.recent-section > .project-heading, .combined-section > .project-heading { height: 25.78125px; }
+.project-heading { height: 30px; display: flex; align-items: center; justify-content: space-between; padding: 0 6px 0 8px; gap: 8px; }
+.recent-section > .project-heading, .combined-section > .project-heading { height: 30px; }
 .project-heading .section-toggle {
-  display: flex; flex: 1; min-width: 0; height: 25px;
+  display: flex; flex: 1; min-width: 0; height: 30px;
   justify-content: flex-start; gap: 4px; margin-left: -4px; padding: 2px 4px;
   font-size: round(nearest, calc(14px * var(--ui-font-size, 14px) / 14px), 1px);
   line-height: 21px; font-weight: 500; color: var(--ref-sidebar-text-muted);
@@ -75,6 +76,17 @@
 .project-heading .section-actions { display: flex; flex: none; gap: 4px; }
 .project-heading button { opacity: 1; }
 .sidebar-icon-button { position: relative; }
+.sidebar-brand-actions > button,
+.project-heading .sidebar-icon-button,
+.row-actions button {
+  transition: color 120ms ease, opacity 120ms ease;
+}
+.sidebar-brand-actions > button:hover,
+.project-heading .sidebar-icon-button:hover,
+.row-actions button:hover {
+  background: transparent;
+  color: var(--ref-sidebar-title-text);
+}
 .project-heading .sidebar-icon-button {
   display: flex; width: 24px; height: 24px; padding: 0;
   border-radius: 9.375px; color: var(--ref-sidebar-icon-muted); opacity: 0;
@@ -94,12 +106,13 @@
 }
 
 .project-group { padding: 0; }
-.project-row { display: flex; position: relative; height: 30px; border-radius: 12.5px; align-items: center; }
+.project-row { display: flex; position: relative; height: 30px; border-radius: 10px; align-items: center; }
 .project-row:hover, .project-row.active { background: var(--ref-sidebar-hover); }
 .project-toggle {
   flex: 1; min-width: 0; height: 30px; padding: 0; gap: 0;
-  color: var(--ref-sidebar-text); overflow: hidden; border-radius: 12.5px;
+  color: var(--ref-sidebar-text); overflow: hidden; border-radius: 10px;
 }
+.project-row.active .project-toggle { color: var(--ref-sidebar-title-text); }
 .project-toggle:hover { background: transparent; }
 .project-marker { color: var(--ref-text-tertiary); }
 .project-toggle .project-marker { width: 32px; height: 30px; display: flex; align-items: center; justify-content: center; flex: none; }
@@ -114,7 +127,7 @@
 .project-sessions { display: flex; flex-direction: column; gap: 1px; padding: 1px 0 8px; }
 .session-item, .recent-item {
   display: flex; align-items: center; position: relative; height: 30px; width: 100%;
-  border-radius: 12.5px; padding: 0 5px 0 8px; margin: 0; color: var(--ref-sidebar-text);
+  border-radius: 10px; padding: 0 5px 0 8px; margin: 0; color: var(--ref-sidebar-text);
   font-size: round(nearest, calc(14px * var(--ui-font-size, 14px) / 14px), 1px);
   line-height: 20px; font-weight: 430; gap: 0; white-space: nowrap;
 }
@@ -128,6 +141,12 @@
 .session-item .session-open { padding-left: 24px; }
 .session-title { display: block; flex: 1; min-width: 0; height: 20px; overflow: hidden; text-overflow: clip; mask-image: linear-gradient(to right, #000 calc(100% - 12px), transparent); }
 .session-title > span { display: inline-block; min-width: 100%; }
+.session-item:hover .session-title,
+.recent-item:hover .session-title,
+.session-item:focus-within .session-title,
+.recent-item:focus-within .session-title {
+  mask-image: linear-gradient(to right, transparent, #000 12px, #000 calc(100% - 12px), transparent);
+}
 .session-item .row-actions, .recent-item .row-actions { position: absolute; top: 5px; right: 8px; margin: 0; }
 .session-item:hover .session-open, .recent-item:hover .session-open,
 .session-item:focus-within .session-open, .recent-item:focus-within .session-open { margin-right: 51px; }

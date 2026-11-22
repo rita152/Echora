@@ -4,6 +4,8 @@ import { FileGlyph } from './WorkspaceFiles';
 import { changedFiles, diffHunkHeader } from './workspace-diff';
 import './workspace-changes.css';
 
+const scopeLabels = { uncommitted: '未提交', unstaged: '未暂存', staged: '已暂存' } as const;
+
 export function WorkspaceChanges({ sessionId, onOpenFile }: { sessionId: string; onOpenFile(path: string): void }) {
   const [scope, setScope] = useState<'uncommitted' | 'unstaged' | 'staged'>('uncommitted');
   const [patch, setPatch] = useState<string | null>(null);
@@ -39,7 +41,7 @@ export function WorkspaceChanges({ sessionId, onOpenFile }: { sessionId: string;
   const control = (label: string, icon: string, action: () => void, pressed = false) => <button aria-label={label} title={label} aria-pressed={pressed} onClick={action}><Icon name={icon} /></button>;
   return <div className="workspace-changes" ref={root}>
     <div className="changes-header">
-      <div className="changes-capsule changes-source"><button className="changes-menu-trigger" aria-label="比较来源" aria-haspopup="menu" aria-expanded={menu === 'scope'} onClick={() => setMenu(value => value === 'scope' ? null : 'scope')}>{scope === 'staged' ? '已暂存' : scope === 'unstaged' ? '未暂存' : '未提交'}<Icon name="chevron-down" size={12} /></button>{adds + dels > 0 && <span className="changes-counts"><b>+{adds}</b><i>-{dels}</i></span>}</div>
+      <div className="changes-capsule changes-source"><button className="changes-menu-trigger" aria-label="比较来源" aria-haspopup="menu" aria-expanded={menu === 'scope'} onClick={() => setMenu(value => value === 'scope' ? null : 'scope')}>{scopeLabels[scope]}<Icon name="chevron-down" size={12} /></button>{adds + dels > 0 && <span className="changes-counts"><b>+{adds}</b><i>-{dels}</i></span>}</div>
       <div className="changes-spacer" />
       <div className="changes-capsule">
         <button className="changes-menu-trigger" aria-label="“变更”选项" title="“变更”选项" aria-haspopup="menu" aria-expanded={menu === 'options'} onClick={() => setMenu(value => value === 'options' ? null : 'options')}><Icon name="review-options" /></button>
@@ -54,7 +56,7 @@ export function WorkspaceChanges({ sessionId, onOpenFile }: { sessionId: string;
       </div>
     </div>
     {menu && <div className="changes-popup" role="menu" aria-label={menu === 'options' ? '变更选项' : '跳转到文件'}>
-      {menu === 'scope' ? <>{(['uncommitted', 'unstaged', 'staged'] as const).map(value => <button key={value} role="menuitemradio" aria-checked={scope === value} onClick={() => { setScope(value); setMenu(null); }}>{value === 'staged' ? '已暂存' : value === 'unstaged' ? '未暂存' : '未提交'}{scope === value && <Icon name="check" />}</button>)}</> : menu === 'options' ? <>
+      {menu === 'scope' ? <>{(['uncommitted', 'unstaged', 'staged'] as const).map(value => <button key={value} role="menuitemradio" aria-checked={scope === value} onClick={() => { setScope(value); setMenu(null); }}>{scopeLabels[value]}{scope === value && <Icon name="check" />}</button>)}</> : menu === 'options' ? <>
         <div className="changes-compact-controls">
           <button role="menuitem" onClick={() => { setGeneration(value => value + 1); setMenu(null); }}><Icon name="review-refresh" />刷新</button>
           <button role="menuitemcheckbox" aria-checked={wrap} onClick={() => { setWrap(value => !value); setMenu(null); }}><Icon name="review-word-wrap" />自动换行{wrap && <Icon name="check" />}</button>
@@ -101,7 +103,7 @@ const DiffLines = memo(function DiffLines({ lines, split }: { lines: string[]; s
     block.push(<div key={index} className={`changes-line ${addition ? 'added' : deletion ? 'deleted' : ''}`}>
       <span className="old-line">{previous}</span><span className="new-line">{next}</span>
       <code>{line || ' '}</code>
-      {split && <code className="split-copy">{addition ? line : deletion ? '' : line}</code>}
+      {split && <code className="split-copy">{deletion ? '' : line}</code>}
     </div>);
   }
   return <div className="changes-code">{blocks.map((block, index) => (

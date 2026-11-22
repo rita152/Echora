@@ -1,4 +1,10 @@
-import { thinkingLevelSchema, type ModelSelection, type PiThinkingLevel, type TaskKind } from './domain.js';
+import {
+  thinkingLevelSchema,
+  type ModelSelection,
+  type PiThinkingLevel,
+  type TaskImage,
+  type TaskKind,
+} from './domain.js';
 import { z } from 'zod';
 import type { Usage } from '@earendil-works/pi-ai';
 
@@ -68,7 +74,7 @@ export interface WorkerConfig {
 
 export type ParentCommand =
   | { type: 'initialize'; config: WorkerConfig }
-  | { type: 'run'; taskId: string; kind: TaskKind; text: string }
+  | { type: 'run'; taskId: string; kind: TaskKind; text: string; images?: TaskImage[] }
   | { type: 'abort' }
   | { type: 'snapshot'; requestId: string }
   | {

@@ -4,6 +4,15 @@ import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import './workspace-terminal.css';
 
+function terminalTheme() {
+  const dark = document.documentElement.dataset.theme === 'dark';
+  return {
+    background: dark ? '#181818' : '#ffffff',
+    foreground: dark ? '#dfdfdf' : '#1a1c1f',
+    cursor: dark ? '#dfdfdf' : '#1a1c1f',
+  };
+}
+
 export function WorkspaceTerminal({ id, sessionId, cwd, active, readOnly, onTitle }: {
   id: string; sessionId: string; cwd: string; active: boolean; readOnly: boolean; onTitle(title: string): void;
 }) {
@@ -17,10 +26,9 @@ export function WorkspaceTerminal({ id, sessionId, cwd, active, readOnly, onTitl
     const element = host.current!;
     setReady(false);
     setError(null);
-    const dark = document.documentElement.dataset.theme === 'dark';
     const terminal = new Terminal({ fontFamily: 'Menlo, monospace', fontSize: 12, lineHeight: 1.3758167,
       cursorBlink: true, scrollback: 10_000,
-      theme: { background: dark ? '#181818' : '#ffffff', foreground: dark ? '#dfdfdf' : '#1a1c1f', cursor: dark ? '#dfdfdf' : '#1a1c1f' },
+      theme: terminalTheme(),
       allowProposedApi: false });
     const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(element);
     view.current = { terminal, fit };
@@ -84,7 +92,7 @@ export function WorkspaceTerminal({ id, sessionId, cwd, active, readOnly, onTitl
     };
     const observer = new ResizeObserver(fitWhenStable);
     observer.observe(element);
-    const theme = new MutationObserver(() => { const dark = document.documentElement.dataset.theme === 'dark'; terminal.options.theme = { background: dark ? '#181818' : '#ffffff', foreground: dark ? '#dfdfdf' : '#1a1c1f', cursor: dark ? '#dfdfdf' : '#1a1c1f' }; });
+    const theme = new MutationObserver(() => { terminal.options.theme = terminalTheme(); });
     theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     terminal.attachCustomKeyEventHandler(event => {
       if (event.type !== 'keydown') return true;

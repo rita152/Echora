@@ -37,29 +37,6 @@
   background: #339cff;
 }
 
-.model-power-ultra-range {
-  position: absolute;
-  inset: 0 0 0 12px;
-  border-radius: 0 12px 12px 0;
-  background: linear-gradient(90deg, #339cff 0, #ad7bfb 55%, #8b84fb 100%);
-}
-
-.model-power-particles {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-}
-
-.model-power-particles i {
-  position: absolute;
-  width: 3px;
-  height: 3px;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 0 5px #ffffffb8;
-  animation: model-power-particle 2s linear infinite alternate;
-}
-
 .model-power-tick {
   position: absolute;
   top: 10px;
@@ -72,10 +49,6 @@
 
 .model-power-tick[data-selected='true'] {
   background: #ffffff4d;
-}
-
-.model-power-tick[data-hidden='true'] {
-  opacity: 0;
 }
 
 .model-power-thumb {
@@ -109,13 +82,4 @@
   border-radius: 0;
   background: transparent;
   cursor: pointer;
-}
-
-@keyframes model-power-particle {
-  from { translate: -7px 0; scale: .7; }
-  to { translate: 7px 0; scale: 1; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .model-power-particles i { animation: none; }
 }

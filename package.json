@@ -10,7 +10,7 @@
     "echora": "dist/cli.js"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && tsc -p tsconfig.desktop.json && vite build",
+    "build": "tsc -b tsconfig.json tsconfig.desktop.json && vite build",
     "check": "tsc -p tsconfig.check.json && tsc -p tsconfig.desktop.json --noEmit && tsc -p tsconfig.renderer.json",
     "test": "tsx --test test/*.test.ts",
     "test:visual": "python3 test/visual-compare.test.py",
@@ -65,7 +65,7 @@
     "@types/proper-lockfile": "4.1.4",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
-    "electron": "45.3.4",
+    "electron": "43.8.12",
     "tsx": "4.23.15",
     "typescript": "5.9.3",
     "vite": "8.3.8"

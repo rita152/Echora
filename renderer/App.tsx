@@ -9,22 +9,24 @@ import {
   X,
 } from 'lucide-react';
 import type { DesktopBootstrap } from '../desktop/contracts.js';
-import type { SessionRecord, TaskSummary } from '../src/domain.js';
+import type { SessionRecord, TaskRecord, TaskSummary } from '../src/domain.js';
 import { Composer } from './Composer';
 import { ComposerModels, type ComposerModelPreference } from './composer-model';
+import { composerDrafts } from './composer-drafts';
 import { Conversation } from './Conversation';
 import { abortPendingTasks, checkedPromptWithReferences, isPending, submitSessionCommand, type FileReference } from './model';
-import { CustomPage, SettingsPage, TasksPage } from './Pages';
+import { CustomPage, SettingsPage } from './Pages';
+import { TasksPage, type CreateTaskInput, type CreateTaskResult } from './TasksPage';
 import { SidePanel, type PanelTab } from './SidePanel';
 import { useSession } from './use-session';
 import { Icon } from './Icon';
 import type { ThemeMode } from './theme';
 import { SidebarProjects } from './SidebarProjects';
 import { ChatSearch, type ChatSearchMode } from './ChatSearch';
-import { SidebarSettings } from './SidebarSettings';
+import { NavigationRail } from './NavigationRail';
 import { SidebarTooltipLayer } from './SidebarTooltip';
 import { PullRequestsPage } from './PullRequestsPage';
-import { assignSidebarSession, deriveSidebar, defaultSidebarPreferences, loadSidebarPreferences, moveSidebarItem, reconcileSidebarProjects, saveSidebarPreferences, sidebarProjectName, type SidebarPreferences, type SidebarProject } from './sidebar-state';
+import { assignSidebarSession, deriveSidebar, defaultSidebarPreferences, loadSidebarPreferences, moveSidebarItem, reconcileSidebarProjects, saveSidebarPreferences, sidebarProjectForPath, sidebarProjectName, SIDEBAR_STORAGE_KEY, type SidebarPreferences, type SidebarProject } from './sidebar-state';
 
 type Page = 'chat' | 'tasks' | 'custom' | 'pullRequests' | 'settings';
 type NavigationLocation = { page: 'chat'; sessionId: string }
@@ -37,10 +39,21 @@ function sameNavigationLocation(left: NavigationLocation | undefined, right: Nav
   if (left.sessionId !== null || right.sessionId !== null) return left.sessionId === right.sessionId;
   return left.projectId === right.projectId && left.sectionId === right.sectionId && left.cwd === right.cwd;
 }
+
+const promptImages = (images: ReadonlyArray<{ dataUrl: string }>) => images.flatMap(image => {
+  const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,(.+)$/.exec(image.dataUrl);
+  return match ? [{ type: 'image' as const, mimeType: match[1]!, data: match[2]! }] : [];
+});
+
+const LAUNCH_ID_STORAGE_KEY = 'echora.launchId';
+const LAST_WORKING_DIRECTORY_STORAGE_KEY = 'echora.lastWorkingDirectory.v1';
+const LAST_WORKING_PROJECT_STORAGE_KEY = 'echora.lastWorkingProject.v1';
+
 export function App() {
   const [bootstrap, setBootstrap] = useState<DesktopBootstrap | null>(null);
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
   const knownSessionIds = useRef(new Set<string>());
+  const startupPersistenceReady = useRef(false);
   const sessionRefreshSequence = useRef(0);
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
   const [sidebarPreferences, setSidebarPreferences] = useState(defaultSidebarPreferences);
@@ -57,6 +70,7 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(true);
   const [sidebar, setSidebar] = useState(true);
+  const sidebarVisible = sidebar && page === 'chat';
   const [environmentDefaultOpen, setEnvironmentDefaultOpen] = useState(
     () => localStorage.getItem('echora.environmentDefaultOpen') === 'true',
   );
@@ -101,6 +115,8 @@ export function App() {
   const draftProject = sidebarPreferences.projects.find(project => project.id === draftProjectId);
   const draftDirectory = draftProject ? projectDraftCwd : sidebarPreferences.recentDirectory ?? '';
   const workspaceCwd = draftDirectory || bootstrap?.homeDirectory || '';
+  const currentWorkingProject = selected ? sidebarView.projectBySession.get(selected.id) ?? null : draftProject ?? null;
+  const currentWorkingDirectory = selected?.cwd ?? workspaceCwd;
   const draftWorkspaceName = draftProject?.name ?? sidebarProjectName(draftDirectory);
   const searchSessions = useMemo(() => [...sidebarView.pinned, ...sessions
     .filter(session => session.kind === 'orchestrator' && !sidebarPreferences.pinned.includes(session.id) && !sidebarPreferences.archived.includes(session.id))
@@ -167,59 +183,106 @@ export function App() {
     setSelectedId(current => current && !saved.some(session => session.id === current) ? null : current);
   }, []);
   const start = useCallback(async () => {
-    ++sessionRefreshSequence.current;
+    const sequence = ++sessionRefreshSequence.current;
     setStarting(true);
     setError(null);
     try {
-      if (!window.echora) throw new Error('请使用 npm run desktop 启动 Electron 桌面工作台。');
-      const info = await window.echora.bootstrap();
-      if (info.brandFont && ![...document.fonts].some((face) => face.family === 'Echora Brand')) {
-        const brand = new FontFace(
-          'Echora Brand',
-          `url(data:font/woff2;base64,${info.brandFont})`,
-          { weight: '600' },
-        );
-        try { document.fonts.add(await brand.load()); }
-        catch (cause) { console.warn('Cannot load Echora Brand font', cause); }
-      }
       let preferences: SidebarPreferences;
       try {
         preferences = loadSidebarPreferences(localStorage);
       } catch (cause) {
-        const invalid = localStorage.getItem('echora.sidebar.v1');
-        if (invalid !== null) localStorage.setItem('echora.sidebar.v1.invalid', invalid);
+        const invalid = localStorage.getItem(SIDEBAR_STORAGE_KEY);
+        if (invalid !== null) localStorage.setItem(`${SIDEBAR_STORAGE_KEY}.invalid`, invalid);
         preferences = defaultSidebarPreferences();
         saveSidebarPreferences(localStorage, preferences);
         setError(`侧栏设置已重置：${String(cause)}`);
       }
       latestSidebar.current = preferences;
       setSidebarPreferences(preferences);
-      setBootstrap(info);
-      const [saved, savedTasks] = await Promise.all([
-        window.echora.request<SessionRecord[]>('GET', '/sessions'),
-        window.echora.request<TaskSummary[]>('GET', '/tasks'),
-      ]);
+      if (!window.echora) throw new Error('请使用 npm run desktop 启动 Electron 桌面工作台。');
+      const info = await window.echora.bootstrap();
+      if (sequence !== sessionRefreshSequence.current) return;
+      if (info.brandFont && ![...document.fonts].some((face) => face.family === 'Echora Brand')) {
+        const brand = new FontFace(
+          'Echora Brand',
+          `url(data:font/woff2;base64,${info.brandFont})`,
+          { weight: '600' },
+        );
+        void brand.load().then(face => document.fonts.add(face))
+          .catch(cause => console.warn('Cannot load Echora Brand font', cause));
+      }
+      const sessionRequest = window.echora.request<SessionRecord[]>('GET', '/sessions');
+      void window.echora.request<TaskSummary[]>('GET', '/tasks').then(
+        savedTasks => { if (sequence === sessionRefreshSequence.current) setTasks(savedTasks); },
+        cause => { if (sequence === sessionRefreshSequence.current) setError(String(cause)); },
+      );
+      const saved = await sessionRequest;
+      if (sequence !== sessionRefreshSequence.current) return;
       knownSessionIds.current = new Set(saved.map(session => session.id));
       setSessions(saved);
-      setTasks(savedTasks);
-      const remembered = localStorage.getItem('echora.activeSession');
-      const active = saved.find(session => session.id === remembered) ?? null;
-      const project = active ? deriveSidebar(saved, preferences).projectBySession.get(active.id) : null;
-      setSelectedId(active?.id ?? null);
-      setDraftProjectId(project?.id ?? null);
-      setProjectDraftCwd(project?.hasSources ? project.path : '');
+      setBootstrap(info);
+      preferences = reconcileSidebarProjects(preferences, saved);
+      latestSidebar.current = preferences;
+      setSidebarPreferences(preferences);
+      const applicationLaunch = sessionStorage.getItem(LAUNCH_ID_STORAGE_KEY) !== info.launchId;
+      sessionStorage.setItem(LAUNCH_ID_STORAGE_KEY, info.launchId);
+      if (applicationLaunch) {
+        localStorage.removeItem('echora.activeSession');
+        const lastDirectory = localStorage.getItem(LAST_WORKING_DIRECTORY_STORAGE_KEY)?.trim() ?? '';
+        const rememberedProjectId = localStorage.getItem(LAST_WORKING_PROJECT_STORAGE_KEY);
+        const project = preferences.projects.find(candidate => candidate.id === rememberedProjectId)
+          ?? (lastDirectory ? sidebarProjectForPath(preferences.projects, lastDirectory) : null);
+        setRequestedFile(null);
+        setDraftFile(null);
+        setDraftSectionId(null);
+        setSelectedId(null);
+        setPage('chat');
+        if (lastDirectory) {
+          if (project) {
+            setDraftProjectId(project.id);
+            setProjectDraftCwd(lastDirectory);
+          } else {
+            setDraftProjectId(null);
+            setProjectDraftCwd('');
+            if (preferences.recentDirectory !== lastDirectory) {
+              preferences = { ...preferences, recentDirectory: lastDirectory };
+              latestSidebar.current = preferences;
+              saveSidebarPreferences(localStorage, preferences);
+              setSidebarPreferences(preferences);
+            }
+          }
+        }
+      } else {
+        const remembered = localStorage.getItem('echora.activeSession');
+        const active = saved.find(session => session.id === remembered) ?? null;
+        const project = active ? deriveSidebar(saved, latestSidebar.current).projectBySession.get(active.id) : null;
+        setSelectedId(active?.id ?? null);
+        if (active) {
+          setDraftProjectId(project?.id ?? null);
+          setProjectDraftCwd(project?.hasSources ? project.path : '');
+        }
+      }
+      startupPersistenceReady.current = true;
     } catch (cause) {
-      setError(String(cause));
+      if (sequence === sessionRefreshSequence.current) setError(String(cause));
     } finally {
-      setStarting(false);
+      if (sequence === sessionRefreshSequence.current) setStarting(false);
     }
   }, []);
   useEffect(() => {
     void start();
   }, [start]);
   useEffect(() => {
+    if (!startupPersistenceReady.current) return;
     if (selectedId) localStorage.setItem('echora.activeSession', selectedId);
+    else localStorage.removeItem('echora.activeSession');
   }, [selectedId]);
+  useEffect(() => {
+    if (!startupPersistenceReady.current || !bootstrap || !currentWorkingDirectory) return;
+    localStorage.setItem(LAST_WORKING_DIRECTORY_STORAGE_KEY, currentWorkingDirectory);
+    if (currentWorkingProject) localStorage.setItem(LAST_WORKING_PROJECT_STORAGE_KEY, currentWorkingProject.id);
+    else localStorage.removeItem(LAST_WORKING_PROJECT_STORAGE_KEY);
+  }, [bootstrap, currentWorkingDirectory, currentWorkingProject?.id]);
   useEffect(() => {
     if (!tasks.some(isPending)) return;
     let cancelled = false;
@@ -287,13 +350,16 @@ export function App() {
     setDraftProjectId(project?.id ?? null);
     setProjectDraftCwd(project?.hasSources ? project.path : '');
   }
-  function startDraft(project: SidebarProject | null) {
+  function resetDraftTarget(project: SidebarProject | null) {
     setRequestedFile(null);
     setDraftFile(null);
     setDraftSectionId(null);
     selectProject(project);
     setSelectedId(null);
     setPage('chat');
+  }
+  function startDraft(project: SidebarProject | null) {
+    resetDraftTarget(project);
     setRenaming(false);
   }
   function openSession(id: string, project = sidebarView.projectBySession.get(id)) {
@@ -305,6 +371,68 @@ export function App() {
     setSelectedId(id);
     setPage('chat');
     setRenaming(false);
+  }
+  function openChatDraft(input: { projectId: string | null; text: string }) {
+    const project = input.projectId
+      ? latestSidebar.current.projects.find(candidate => candidate.id === input.projectId) ?? null
+      : null;
+    resetDraftTarget(project);
+    const cwd = project?.hasSources ? project.path : '';
+    const key = JSON.stringify(['home', project?.id ?? null, null, cwd]);
+    composerDrafts.update(key, current => ({ ...current, text: input.text, references: [] }));
+  }
+  async function createPanelTask(input: CreateTaskInput): Promise<CreateTaskResult> {
+    if (!bootstrap) throw new Error('Desktop runtime is not ready');
+    const project = input.projectId
+      ? latestSidebar.current.projects.find(candidate => candidate.id === input.projectId) ?? null
+      : null;
+    const projectCwd = project?.hasSources ? project.path : workspaceCwd;
+    if (!projectCwd) throw new Error('Choose a project before creating a task');
+    const requestedPrompt = input.prompt.trim()
+      || (input.images.length > 0 ? `Inspect the attached image: ${input.images[0]!.name}` : '');
+    if (!requestedPrompt) throw new Error('Describe the task before creating it');
+    const modeInstruction = input.mode === 'plan'
+      ? 'Plan first. Inspect the workspace and propose a concrete implementation plan before editing files.'
+      : input.mode === 'debug'
+        ? 'Debug this systematically: reproduce the issue, identify the root cause, make the smallest safe fix, and verify it.'
+        : '';
+    const permissionInstruction = input.permission === 'read-only'
+      ? 'Do not modify files. Inspect the workspace and report findings only.'
+      : input.permission === 'workspace'
+        ? `Only read or modify files inside ${projectCwd}.`
+        : '';
+    const goalInstruction = input.sendAsGoal
+      ? 'Treat this as a durable goal and continue until it is complete or you need user input.'
+      : '';
+    const prompt = [modeInstruction, permissionInstruction, goalInstruction, requestedPrompt]
+      .filter(Boolean).join('\n\n');
+    const separator = input.model?.indexOf('/') ?? -1;
+    const model = separator > 0 && input.model
+      ? {
+          provider: input.model.slice(0, separator),
+          modelId: input.model.slice(separator + 1),
+        }
+      : null;
+    const workspace = await window.echora.prepareTaskWorkspace(projectCwd, input.environment);
+    const session = await window.echora.request<SessionRecord>('POST', '/sessions', {
+      cwd: workspace.cwd,
+      title: prompt.slice(0, 60),
+      ...(model ? { model, explicitModel: true } : {}),
+      ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
+    });
+    placeNewSession(session, input.projectId);
+    if (input.sendAsDraft) {
+      composerDrafts.update(session.id, current => ({ ...current, text: prompt, references: [] }));
+      try { await refreshSessions(); } catch (cause) { setError(String(cause)); }
+      return { sessionId: session.id, branch: workspace.branch };
+    }
+    const task = await window.echora.request<TaskRecord>('POST', `/sessions/${session.id}/prompts`, {
+      clientId: bootstrap.clientId,
+      text: prompt,
+      images: promptImages(input.images),
+    });
+    try { await refreshSessions(); } catch (cause) { setError(String(cause)); }
+    return { sessionId: session.id, taskId: task.id, branch: workspace.branch };
   }
   function setPanelOpen(open: boolean) {
     setRightPanel(open);
@@ -365,10 +493,11 @@ export function App() {
     const sidebarWidth = sidebar ? app.querySelector('.sidebar')!.getBoundingClientRect().width : 0;
     const initialWidth = draggingSidebar ? sidebarWidth : app.querySelector('.side-panel')!.getBoundingClientRect().width;
     const appWidth = app.clientWidth;
-    const minWidth = draggingSidebar ? 240 : 320;
+    const minWidth = draggingSidebar ? 288 : 320;
+    const navigationRailWidth = 52;
     const maxWidth = Math.max(minWidth, draggingSidebar
-      ? Math.min(480, appWidth - (rightPanel ? 320 : 0) - 384)
-      : appWidth - sidebarWidth - 384);
+      ? Math.min(480, appWidth - navigationRailWidth - (rightPanel ? 320 : 0) - 384)
+      : appWidth - navigationRailWidth - sidebarWidth - 384);
     const widthProperty = draggingSidebar ? '--sidebar-width' : '--panel-width';
     const startX = event.clientX;
     const listeners = new AbortController();
@@ -444,77 +573,56 @@ export function App() {
     }
     openSession(session.id, project);
   }
-  const sidebarNavigation = (
-            <nav className="main-nav">
-              <button
-                className={page === 'pullRequests' ? 'active' : ''}
-                aria-label="拉取请求"
-                onClick={() => setPage('pullRequests')}
-              >
-                <Icon name="pull-request" />
-                <span>拉取请求</span>
-              </button>
-              <button
-                aria-label="任务面板"
-                className={page === 'tasks' ? 'active' : ''}
-                onClick={() => setPage('tasks')}
-              >
-                <Icon name="scheduled" />
-                <span>Automations</span>
-              </button>
-              <button
-                aria-label="Custom"
-                className={page === 'custom' ? 'active' : ''}
-                onClick={() => setPage('custom')}
-              >
-                <Icon name="plugins" />
-                <span>插件</span>
-              </button>
-            </nav>
-  );
   return (
     <ComposerModels ready={!!bootstrap}><div
       ref={root}
-      className={`app ${sidebar ? '' : 'sidebar-hidden'} ${rightPanel && page === 'chat' ? 'panel-open' : ''} ${page === 'settings' ? 'settings-open' : ''}`}
+      className={`app page-${page} ${sidebarVisible ? '' : 'sidebar-hidden'} ${rightPanel && page === 'chat' ? 'panel-open' : ''} ${page === 'settings' ? 'settings-open' : ''}`}
     >
       <div className="titlebar" aria-label="窗口工具栏">
         <div className="titlebar-leading">
-          <button
-            title="返回"
-            aria-label="返回"
-            disabled={backIndex === -1}
-            onClick={() => navigate(backIndex)}
-          >
-            <Icon name="back" />
-          </button>
-          <button
-            title="前进"
-            aria-label="前进"
-            disabled={forwardIndex === -1}
-            onClick={() => navigate(forwardIndex)}
-          >
-            <Icon name="forward" />
-          </button>
-          <button
-            aria-label="切换侧边栏"
-            title="切换侧边栏"
-            onClick={() => setSidebar((value) => !value)}
-          >
-            <Icon name={sidebar ? 'sidebar-toggle' : 'sidebar-toggle-closed'} />
-          </button>
+          {page === 'chat' && (
+            <button
+              className="titlebar-sidebar-toggle"
+              aria-label="切换侧边栏"
+              title="切换侧边栏"
+              onClick={() => setSidebar((value) => !value)}
+            >
+              <Icon name={sidebar ? 'sidebar-toggle' : 'sidebar-toggle-closed'} />
+            </button>
+          )}
+          <div className="titlebar-history">
+            <button
+              title="返回"
+              aria-label="返回"
+              disabled={backIndex === -1}
+              onClick={() => navigate(backIndex)}
+            >
+              <Icon name="back" />
+            </button>
+            <button
+              title="前进"
+              aria-label="前进"
+              disabled={forwardIndex === -1}
+              onClick={() => navigate(forwardIndex)}
+            >
+              <Icon name="forward" />
+            </button>
+          </div>
         </div>
         {page === 'chat' && (
           <div className="titlebar-actions">
-            <button
-              aria-label="会话详情"
-              title="会话详情"
-              onClick={() => {
-                if (rightPanel && panelTab === 'diff') setPanelOpen(false);
-                else openPanelTab('diff');
-              }}
-            >
-              <Icon name="environment-panel" />
-            </button>
+            {selected && (
+              <button
+                aria-label="会话详情"
+                title="会话详情"
+                onClick={() => {
+                  if (rightPanel && panelTab === 'diff') setPanelOpen(false);
+                  else openPanelTab('diff');
+                }}
+              >
+                <Icon name="environment-panel" />
+              </button>
+            )}
             <button
               aria-label={rightPanel ? '收起工作区' : '展开工作区'}
               aria-expanded={rightPanel}
@@ -526,10 +634,28 @@ export function App() {
           </div>
         )}
       </div>
+      <NavigationRail
+        page={page}
+        onHome={() => startDraft(draftProject ?? null)}
+        onTasks={() => setPage('tasks')}
+        onPlugins={() => setPage('custom')}
+        onPullRequests={() => setPage('pullRequests')}
+        onSettings={() => setPage('settings')}
+      />
         <>
-          <aside className={`sidebar ${archivedSidebarOpen ? 'sidebar-archived' : ''}`} aria-label="主导航" aria-hidden={!sidebar} inert={!sidebar}>
+          <aside className={`sidebar ${archivedSidebarOpen ? 'sidebar-archived' : ''}`} aria-label="主导航" aria-hidden={!sidebarVisible} inert={!sidebarVisible}>
             <div className="sidebar-brand">
-              <strong>Echora</strong>
+              <button className="sidebar-brand-mode" aria-label="当前模式：Echora" title="Echora">
+                <strong>Echora</strong>
+                <Icon name="chevron-down" size={12} />
+              </button>
+              <div className="sidebar-brand-actions">
+              <button
+                data-sidebar-tooltip={activityOpen ? '关闭活动视图' : '查看活动'} data-sidebar-tooltip-shortcut="⌥⌘U"
+                aria-label="任务动态" aria-pressed={activityOpen} onClick={() => setActivityOpen(value => !value)}
+              >
+                <Icon name="activity" />
+              </button>
               <button
                 title="搜索会话"
                 aria-label="打开会话搜索"
@@ -537,10 +663,7 @@ export function App() {
               >
                 <Icon name="search" />
               </button>
-              <button data-sidebar-tooltip={activityOpen ? '关闭活动视图' : '查看活动'} data-sidebar-tooltip-shortcut="⌥⌘U"
-                aria-label="任务动态" aria-pressed={activityOpen} onClick={() => setActivityOpen(value => !value)}>
-                <Icon name="activity" />
-              </button>
+              </div>
             </div>
             <button
               className="new-chat"
@@ -550,25 +673,24 @@ export function App() {
               }}
               disabled={!bootstrap}
             >
-              <Icon name="sidebar-new-chat" />
-              <span>新对话</span>
+              <Icon name="sidebar-new-chat" size={16} />
+              <span>新聊天</span>
             </button>
 
             <SidebarProjects
-              homeDirectory={bootstrap?.homeDirectory ?? ''} navigation={sidebarNavigation} sessions={sessions} tasks={tasks} preferences={sidebarPreferences}
+              homeDirectory={bootstrap?.homeDirectory ?? ''} sessions={sessions} tasks={tasks} preferences={sidebarPreferences}
               view={sidebarView} onChange={updateSidebar} selectedId={page === 'chat' ? selectedId : null}
               onChooseRecentDirectory={() => void chooseWorkingDirectory('recent')} onResetRecentDirectory={() => setRecentDirectory(null)}
               draftProjectId={page === 'chat' ? draftProjectId : null}
               onNewInSection={id => { startDraft(null); setDraftSectionId(id); }}
               activityOpen={activityOpen}
               createProjectRequest={createProjectRequest}
-              transientBlocked={searchOpen || !sidebar}
+              transientBlocked={searchOpen || !sidebarVisible}
               onProjectSelect={project => { setDraftSectionId(null); selectProject(project); }}
               onOpen={openSession} onNew={startDraft} refreshSessions={refreshSessions}
               archivedOpen={archivedSidebarOpen} onCloseArchived={() => setArchivedSidebarOpen(false)}
               onError={setError} onTransientChange={setSidebarOverlayOpen} ready={!!bootstrap}
             />
-            <SidebarSettings onOpen={() => setPage('settings')} />
           </aside>
           <div
             className="resize-handle left-handle"
@@ -591,19 +713,45 @@ export function App() {
             <Icon name="home-mark" size={56} />
           </div>
         ) : page === 'pullRequests' ? (
-          <PullRequestsPage projects={sidebarPreferences.projects} selectedProjectId={draftProjectId}
+          <PullRequestsPage projects={sidebarPreferences.projects} sessions={sessions} clientId={bootstrap?.clientId ?? ''} selectedProjectId={draftProjectId}
             onProjectChange={id => {
               setDraftSectionId(null);
               selectProject(sidebarPreferences.projects.find(project => project.id === id));
-            }} />
+            }}
+            onOpenInChat={openChatDraft} />
         ) : page === 'tasks' ? (
           <TasksPage
-            sessions={sessions}
+            projects={sidebarPreferences.projects}
+            sessions={sessions.filter(session => !sidebarPreferences.archived.includes(session.id))}
             tasks={tasks}
+            initialProjectId={draftProjectId}
             onRefresh={refreshSessions}
             onOpen={openSession}
-            onNew={() => setNewSession({ cwd: selected?.cwd ?? workspaceCwd,
-              projectId: selected ? sidebarView.projectBySession.get(selected.id)?.id ?? null : draftProjectId })}
+            onCreateTask={createPanelTask}
+            onOpenDraft={openChatDraft}
+            onSendToSession={async (sessionId, text, images) => {
+              if (!bootstrap) throw new Error('Desktop runtime is not ready');
+              await window.echora.request('POST', `/sessions/${sessionId}/prompts`, {
+                clientId: bootstrap.clientId,
+                text,
+                images: promptImages(images),
+              });
+            }}
+            onStopTask={taskId => window.echora.request('POST', `/tasks/${taskId}/abort`).then(() => undefined)}
+            onRenameSession={async (sessionId, title) => {
+              await window.echora.request('PATCH', `/sessions/${sessionId}`, { title });
+              await refreshSessions();
+            }}
+            onArchiveSession={async sessionId => {
+              const current = latestSidebar.current;
+              updateSidebar({
+                ...current,
+                archived: current.archived.includes(sessionId)
+                  ? current.archived
+                  : [...current.archived, sessionId],
+                unread: current.unread.filter(id => id !== sessionId),
+              });
+            }}
           />
         ) : page === 'custom' ? (
           <CustomPage session={selected} />
@@ -628,14 +776,14 @@ export function App() {
               <h1>
                 {draftProject || draftDirectory ? (
                   <>
-                    我们应该在{' '}
+                    你想让我们在{' '}
                     <button title={draftDirectory} onClick={() => void chooseWorkingDirectory(draftProject ? 'project' : 'recent')}>
                       {draftWorkspaceName}
                     </button>{' '}
-                    中做些什么？
+                    中构建什么？
                   </>
                 ) : (
-                  '我们要构建什么？'
+                  '你想让我们构建什么？'
                 )}
               </h1>
             </div>
@@ -649,17 +797,28 @@ export function App() {
             />
             <div className="home-utilities">
               <button
+                aria-label="当前设备：此计算机"
+                title={bootstrap?.device.name}
+                onClick={() => void chooseWorkingDirectory('recent')}
+              >
+                <Icon name="local" />
+                <span>此计算机</span>
+              </button>
+              <button
                 aria-label={draftProject ? '选择项目目录' : '选择工作目录'}
                 title={draftDirectory}
                 onClick={() => void chooseWorkingDirectory(draftProject ? 'project' : 'recent')}
               >
-                <Icon name="utility-folder" />
-                {draftProject || draftDirectory ? draftWorkspaceName : '选择工作目录'}
+                <Icon name="folder" />
+                <span>{draftProject || draftDirectory ? draftWorkspaceName : '选择项目'}</span>
               </button>
-              <button aria-label="执行设备" title={bootstrap?.device.name}>
-                <Icon name="local" />
-                本地
-                <Icon name="chevron-down" size={12} />
+              <button
+                className="home-context-more"
+                aria-label="更多工作目录操作"
+                title="更多工作目录操作"
+                onClick={() => void chooseWorkingDirectory(draftProject ? 'project' : 'recent')}
+              >
+                <Icon name="more-horizontal" />
               </button>
             </div>
           </div>

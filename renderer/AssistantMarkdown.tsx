@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type HTMLAttributes, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useState, type HTMLAttributes, type ReactNode } from 'react';
 import Markdown, { type Components, type ExtraProps } from 'react-markdown';
 import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
@@ -142,7 +142,7 @@ const components: Components = {
   ),
 };
 
-export function AssistantMarkdown({ text }: { text: string }) {
+export const AssistantMarkdown = memo(function AssistantMarkdown({ text }: { text: string }) {
   const [linkError, setLinkError] = useState<string | null>(null);
   const markdownComponents = useMemo<Components>(() => ({
     ...components,
@@ -174,4 +174,4 @@ export function AssistantMarkdown({ text }: { text: string }) {
       {linkError && <div className="inline-error" role="alert">{linkError}</div>}
     </div>
   );
-}
+});

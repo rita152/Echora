@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { CircleAlert, FileText, LoaderCircle, Sparkles } from 'lucide-react';
 import type { TranscriptEntry } from './model';
 import { AssistantMarkdown } from './AssistantMarkdown';
@@ -59,7 +59,7 @@ function ShellToolPanel({ command, output, status }: {
   );
 }
 
-function ToolItem({ tool }: { tool: ToolEntry }) {
+const ToolItem = memo(function ToolItem({ tool }: { tool: ToolEntry }) {
   const description = describeTool(tool);
   const file = tool.name === 'read' || tool.name === 'write' || tool.name === 'edit';
   const output = tool.result.replace(/\r?\n$/, '');
@@ -99,10 +99,11 @@ function ToolItem({ tool }: { tool: ToolEntry }) {
       </div>
     </details>
   );
-}
+});
 
 function ToolGroup({ group }: { group: ToolGroupBlock }) {
-  const [open, setOpen] = useState(false);
+  const [disclosure, setDisclosure] = useState<'unopened' | 'open' | 'closed'>('unopened');
+  const open = disclosure === 'open';
   const summary = describeActivity(group);
   if (!summary) return null;
   return (
@@ -115,7 +116,7 @@ function ToolGroup({ group }: { group: ToolGroupBlock }) {
         className="tool-group-toggle"
         aria-expanded={open}
         disabled={group.tools.length === 0}
-        onClick={() => setOpen(!open)}
+        onClick={() => setDisclosure(open ? 'closed' : 'open')}
       >
         {summary.icon && <Icon name={summary.icon} />}
         <span className="truncate">{summary.text}</span>
@@ -124,14 +125,14 @@ function ToolGroup({ group }: { group: ToolGroupBlock }) {
         )}
       </button>
       <div className="tool-group-body" hidden={!open}>
-        {group.tools.map((tool) => <ToolItem key={tool.id} tool={tool} />)}
+        {disclosure !== 'unopened' && group.tools.map((tool) => <ToolItem key={tool.id} tool={tool} />)}
       </div>
       {summary.duration && <div className="tool-group-duration">用时 {summary.duration}</div>}
     </section>
   );
 }
 
-export function Conversation({
+export const Conversation = memo(function Conversation({
   entries,
   loading,
   runningTaskId,
@@ -234,4 +235,4 @@ export function Conversation({
       )}
     </div>
   );
-}
+});

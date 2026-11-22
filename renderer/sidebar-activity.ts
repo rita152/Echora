@@ -1,4 +1,4 @@
-import type { SessionRecord, TaskSummary } from '../src/domain.js';
+import type { SessionRecord } from '../src/domain.js';
 import type { SidebarPreferences } from './sidebar-state.js';
 
 type Attention = 'unread' | 'active' | 'idle';
@@ -19,8 +19,8 @@ const rank: Record<Attention, number> = { unread: 0, active: 1, idle: 2 };
 const unique = (ids: string[]) => [...new Set(ids)];
 const startOfDay = (time: number) => { const date = new Date(time); date.setHours(0, 0, 0, 0); return date.getTime(); };
 
-export function sidebarActivityCandidates(sessions: SessionRecord[], tasks: TaskSummary[], preferences: SidebarPreferences,
-  activeSessionIds = new Set(tasks.filter(task => task.status === 'running' || task.status === 'queued').map(task => task.sessionId))): ActivityCandidate[] {
+export function sidebarActivityCandidates(sessions: SessionRecord[], preferences: SidebarPreferences,
+  activeSessionIds: ReadonlySet<string>): ActivityCandidate[] {
   return sessions.filter(session => session.kind === 'orchestrator' && !preferences.archived.includes(session.id)).map(session => ({
     id: session.id,
     attention: preferences.unread.includes(session.id) ? 'unread' as const

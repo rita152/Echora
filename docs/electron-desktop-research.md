@@ -43,7 +43,7 @@ React renderer
 
 ## 原版页面与主题
 
-前端参考 `/Volumes/ExternalSSD/Echora` 的当前 Rust / GPUI 源码：`theme.rs` 提供颜色，`typography.rs` 提供字体规则，sidebar、home、composer、panel_tabs、tasks 和 settings 模块提供布局。保留 240px 侧栏、46px 标题栏、736px 输入框和动态右侧标签页；浅色、深色与跟随系统共用这套布局。
+前端参考 `/Volumes/ExternalSSD/Echora` 的 Rust / GPUI 源码，并对照 ChatGPT 桌面版 26.1117 的启动页与侧栏。左侧由 52px 图标轨道和 288px 会话侧栏组成，工作区从 340px 开始；标题栏保持 46px，输入框最大宽度 736px。浅色、深色与跟随系统共用这套布局。
 
 图标直接使用原项目 SVG。品牌字体只在本机已安装的 ChatGPT 应用含对应资源时读取，与原项目一致，不在仓库分发字体。macOS 下 Chromium 可访问的 PingFang 字体与原生系统界面字体字宽不同，使用本机字体和 `size-adjust` 对齐字宽；关闭描边加粗，并按原生绘制顺序调整阴影。
 

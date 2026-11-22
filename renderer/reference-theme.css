@@ -6,7 +6,8 @@
   --ref-ui-font-weight: 430;
   --ref-brand-font-size: 17px;
   --ref-brand-line-height: 24px;
-  --ref-sidebar-width: 240px;
+  --ref-sidebar-width: 288px;
+  --ref-navigation-rail-width: 52px;
   --ref-titlebar-height: 46px;
   --ref-chat-gutter: 24px;
   --ref-composer-radius: 24px;
@@ -23,7 +24,7 @@
   color-scheme: light;
   --ref-surface: #ffffffff;
   --ref-file-editor-surface: #ffffffff;
-  --ref-surface-under: #f6f6f6ff;
+  --ref-surface-under: #f5f5f5ff;
   --ref-elevated: #ffffffff;
   --ref-model-picker-surface: #fafafaff;
   --ref-project-dialog-surface: #fdfcfcff;
@@ -31,13 +32,13 @@
   --ref-control-soft: #ffffffff;
   --ref-sidebar-hover: #1a1c1f0e;
   --ref-sidebar-hairline: #1a1c1f14;
-  --ref-sidebar-icon-muted: #1a1c1f7f;
-  --ref-sidebar-title-text: #1a1c1fd9;
+  --ref-sidebar-icon-muted: #1a1c1f80;
+  --ref-sidebar-title-text: #1a1c1fff;
   --ref-sidebar-text-muted: #1a1c1f7f;
   --ref-text: #1a1c1fff;
   --ref-user-message-text: #ffffffff;
   --ref-user-message-surface: #000000ff;
-  --ref-sidebar-text: #1a1c1fd9;
+  --ref-sidebar-text: #1a1c1fcc;
   --ref-text-secondary: #5d5d5dff;
   --ref-text-tertiary: #1a1c1f7e;
   --ref-markdown-text: #1a1c1fff;
@@ -94,6 +95,9 @@
   --ref-edit-button-surface: #fffffff5;
   --ref-navigation-rail-marker: #1a1c1f7e;
   --ref-navigation-rail-surface: #ffffffff;
+  --ref-navigation-rail-selected: #edeff0ff;
+  --ref-composer-surface: #ffffffff;
+  --ref-composer-context-surface: #f5f5f5ff;
   --ref-account-menu-shortcut: #1a1c1f7e;
   --ref-settings-search: #f2f2f2ff;
   --ref-settings-accent: #539af8ff;
@@ -112,8 +116,12 @@
   --ref-tooltip-shortcut-surface: #ffffff40;
   --ref-tooltip-shortcut-text: #cdcdcdff;
   --ref-tooltip-shadow: #0f172a33;
+  --ref-picker-surface: #ffffffff;
+  --ref-picker-border: #1a1c1f14;
+  --ref-picker-row-hover: #1a1c1f0e;
+  --ref-picker-description: #1a1c1f7e;
   /* Sampled from the ChatGPT desktop conversation sidebar after window compositing. */
-  --ref-sidebar-surface: #fcfcfc;
+  --ref-sidebar-surface: #fbfcfc;
   /* Sampled from the ChatGPT desktop workspace tab strip after window compositing. */
   --ref-side-panel-tab-strip: #f1f1f1;
   --ref-user-message-surface-composite: #000000;
@@ -126,7 +134,7 @@
   color-scheme: dark;
   --ref-surface: #181818ff;
   --ref-file-editor-surface: #111111ff;
-  --ref-surface-under: #222222ff;
+  --ref-surface-under: #282828ff;
   --ref-elevated: #363636ff;
   --ref-model-picker-surface: #2c2c2cff;
   --ref-project-dialog-surface: #2b2a2aff;
@@ -134,13 +142,13 @@
   --ref-control-soft: #2d2d2dff;
   --ref-sidebar-hover: #ffffff14;
   --ref-sidebar-hairline: #ffffff15;
-  --ref-sidebar-icon-muted: #ffffff7f;
-  --ref-sidebar-title-text: #dfdfdfd9;
+  --ref-sidebar-icon-muted: #ffffff80;
+  --ref-sidebar-title-text: #dfdfdfff;
   --ref-sidebar-text-muted: #ffffff7f;
   --ref-text: #dfdfdfff;
   --ref-user-message-text: #ffffffff;
   --ref-user-message-surface: #323232d9;
-  --ref-sidebar-text: #dfdfdfd9;
+  --ref-sidebar-text: #dfdfdfcc;
   --ref-text-secondary: #c3c3c3ff;
   --ref-text-tertiary: #ffffff80;
   --ref-markdown-text: #ffffffff;
@@ -197,6 +205,9 @@
   --ref-edit-button-surface: #ffffff08;
   --ref-navigation-rail-marker: #ffffff7f;
   --ref-navigation-rail-surface: #2c2c2cff;
+  --ref-navigation-rail-selected: #333333ff;
+  --ref-composer-surface: #353636ff;
+  --ref-composer-context-surface: #282828ff;
   --ref-account-menu-shortcut: #ffffff7f;
   --ref-settings-search: #2e2e2eff;
   --ref-settings-accent: #539af8ff;
@@ -215,7 +226,11 @@
   --ref-tooltip-shortcut-surface: #ffffff40;
   --ref-tooltip-shortcut-text: #cdcdcdff;
   --ref-tooltip-shadow: #0f172a33;
-  --ref-sidebar-surface: #222222;
+  --ref-picker-surface: #2d2d2dff;
+  --ref-picker-border: #ffffff15;
+  --ref-picker-row-hover: #ffffff14;
+  --ref-picker-description: #ffffff7f;
+  --ref-sidebar-surface: #1e1f1f;
   --ref-side-panel-tab-strip: #343434;
   --ref-user-message-surface-composite: #2e2e2e;
   --ref-command-surface-composite: #242424;

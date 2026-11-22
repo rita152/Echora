@@ -162,7 +162,7 @@ export function sidebarProjectName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
 }
 
-function projectContainingPath(projects: readonly SidebarProject[], cwd: string): SidebarProject | null {
+export function sidebarProjectForPath(projects: readonly SidebarProject[], cwd: string): SidebarProject | null {
   let selected: SidebarProject | null = null;
   let selectedDepth = -1;
   for (const project of projects) {
@@ -188,7 +188,7 @@ export function reconcileSidebarProjects(
   let assigned = false;
   for (const session of sessions) {
     if (session.kind !== 'orchestrator' || Object.hasOwn(assignments, session.id)) continue;
-    const containing = projectContainingPath([...preferences.projects, ...additions], session.cwd);
+    const containing = sidebarProjectForPath([...preferences.projects, ...additions], session.cwd);
     if (containing) { assignments[session.id] = containing.id; assigned = true; continue; }
     if (!known.has(session.cwd)) {
       known.add(session.cwd);

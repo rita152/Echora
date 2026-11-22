@@ -186,9 +186,22 @@ export async function createServer(options: ServerOptions) {
     const snapshot = await runtime.snapshot(request.params.id);
     return { session: runtime.getSession(request.params.id), runtime: snapshot, lastEventId: store.latestEventId(request.params.id) };
   });
-  app.post<{ Params: { id: string } }>('/sessions/:id/prompts', async (request, reply) => {
-    const input = client.extend({ text: z.string().trim().min(1).max(1_000_000) }).strict().parse(request.body);
-    return reply.code(202).send(runtime.submit(request.params.id, input.clientId, 'prompt', input.text));
+  app.post<{ Params: { id: string } }>('/sessions/:id/prompts', { bodyLimit: 4 * 1024 * 1024 }, async (request, reply) => {
+    const input = client.extend({
+      text: z.string().trim().min(1).max(1_000_000),
+      images: z.array(z.object({
+        type: z.literal('image'),
+        data: z.string().min(1),
+        mimeType: z.string().regex(/^image\/(?:png|jpeg|webp|gif)$/),
+      }).strict()).max(8).default([]),
+    }).strict().parse(request.body);
+    return reply.code(202).send(runtime.submit(
+      request.params.id,
+      input.clientId,
+      'prompt',
+      input.text,
+      input.images,
+    ));
   });
   app.post<{ Params: { id: string } }>('/sessions/:id/continue', async (request, reply) => {
     const input = client.extend({ text: z.string().trim().min(1).max(1_000_000).optional() }).strict().parse(request.body);

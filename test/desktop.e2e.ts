@@ -7,6 +7,8 @@ import { promisify } from 'node:util';
 import { _electron, type ElectronApplication, type Page } from 'playwright';
 import { expect, test } from '@playwright/test';
 import type { SessionRecord } from '../src/domain.js';
+import { SERVER_API_VERSION } from '../src/server-protocol.js';
+import { addSidebarProject, defaultSidebarPreferences } from '../renderer/sidebar-state.js';
 import { isolatedEnvironment, modelConfiguration, startLocalModel } from './fixtures/local-model.js';
 
 const run = promisify(execFile);
@@ -16,6 +18,188 @@ function modelPause() {
   const promise = new Promise<void>(resume => { resolve = resume; });
   return { promise, resolve };
 }
+
+test('desktop displays saved projects and chats while startup requests are pending', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'echora-sidebar-startup-'));
+  const health = modelPause();
+  const tasks = modelPause();
+  const session: SessionRecord = {
+    id: '3d590acf-dbcf-47b4-bc2a-9004f1c41153', cwd: root, title: 'Saved project chat', kind: 'orchestrator',
+    parentSessionId: null, sessionFile: null, model: null, modelOverride: null, thinkingLevel: null,
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  };
+  const server = createServer(async (request, reply) => {
+    let result: unknown;
+    if (request.url === '/health') {
+      await health.promise;
+      result = { status: 'ok', apiVersion: SERVER_API_VERSION };
+    } else if (request.url === '/sessions') {
+      result = [session];
+    } else if (request.url === '/tasks') {
+      await tasks.promise;
+      result = [];
+    } else if (request.url === '/models') {
+      result = { models: [], defaultModel: null, defaultThinkingLevel: 'off' };
+    } else {
+      reply.writeHead(404).end();
+      return;
+    }
+    reply.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
+  });
+  let desktop: ElectronApplication | null = null;
+  try {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address !== 'object') throw new Error('Expected local server TCP address');
+    await writeFile(join(root, 'server.json'), JSON.stringify({
+      url: `http://127.0.0.1:${address.port}`, token: 'echora-sidebar-test-token-0123456789', pid: process.pid,
+    }));
+    desktop = await _electron.launch({
+      args: [resolve('.')],
+      env: isolatedEnvironment({ ECHORA_DATA_DIR: root, ECHORA_USER_DATA_DIR: join(root, 'desktop') }),
+    });
+    const page = await desktop.firstWindow();
+    await page.getByRole('button', { name: '新建会话', exact: true }).waitFor();
+    await page.evaluate(preferences => {
+      localStorage.setItem('echora.sidebar.v1', JSON.stringify(preferences));
+    }, addSidebarProject(defaultSidebarPreferences(), root, 'Saved project'));
+    await page.reload();
+    const sidebar = page.getByRole('complementary', { name: '主导航' });
+    await expect(sidebar.getByRole('button', { name: 'Saved project', exact: true })).toBeVisible();
+    const navigation = page.getByRole('navigation', { name: '应用导航', exact: true });
+    expect((await navigation.boundingBox())?.width).toBe(52);
+    expect((await sidebar.boundingBox())?.width).toBe(288);
+    expect(await sidebar.evaluate(element => getComputedStyle(element, '::before').top)).toBe('51px');
+    await page.getByRole('button', { name: '切换侧边栏', exact: true }).click();
+    await expect(page.locator('.app')).toHaveClass(/sidebar-hidden/);
+    const collapsedColors = await page.evaluate(() => ({
+      rail: getComputedStyle(document.querySelector('.navigation-rail')!).backgroundColor,
+      workspace: getComputedStyle(document.querySelector('.workspace')!).backgroundColor,
+    }));
+    expect(collapsedColors.rail).toBe(collapsedColors.workspace);
+    await page.getByRole('button', { name: '切换侧边栏', exact: true }).click();
+    await expect(page.locator('.app')).not.toHaveClass(/sidebar-hidden/);
+    const chat = sidebar.getByRole('button', { name: session.title, exact: true });
+    await expect(chat).toHaveCount(0);
+    health.resolve();
+    await expect(chat).toBeVisible();
+    tasks.resolve();
+  } finally {
+    health.resolve();
+    tasks.resolve();
+    await desktop?.close();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('desktop launches a new chat in the last used working directory', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'echora-launch-directory-'));
+  const cwd = join(root, 'project');
+  await mkdir(cwd);
+  const savedSession: SessionRecord = {
+    id: '57eac11a-f665-4f9e-bcbc-3d0c8121dca4',
+    cwd,
+    title: 'Historical chat',
+    kind: 'orchestrator',
+    parentSessionId: null,
+    sessionFile: null,
+    model: null,
+    modelOverride: null,
+    thinkingLevel: null,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  let sessions = [savedSession];
+  let createdCwd: string | null = null;
+  const server = createServer(async (request, reply) => {
+    const body = await new Promise<string>(resolve => {
+      const chunks: Buffer[] = [];
+      request.on('data', chunk => chunks.push(Buffer.from(chunk)));
+      request.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    });
+    let result: unknown;
+    if (request.url === '/health') {
+      result = { status: 'ok', apiVersion: SERVER_API_VERSION };
+    } else if (request.url === '/sessions' && request.method === 'GET') {
+      result = sessions;
+    } else if (request.url === '/sessions' && request.method === 'POST') {
+      const input = JSON.parse(body) as { cwd: string; title: string };
+      createdCwd = input.cwd;
+      const session: SessionRecord = {
+        ...savedSession,
+        id: '9a4b70e1-78c9-48ec-ae73-3385ea7e481c',
+        title: input.title,
+        cwd: createdCwd,
+      };
+      sessions = [session, ...sessions];
+      result = session;
+    } else if (request.url?.endsWith('/prompts')) {
+      result = { id: 'prompt' };
+    } else if (request.url === '/tasks') {
+      result = [];
+    } else if (request.url === '/models') {
+      result = { models: [], defaultModel: null, defaultThinkingLevel: 'off' };
+    } else {
+      reply.writeHead(404).end();
+      return;
+    }
+    reply.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
+  });
+  let desktop: ElectronApplication | null = null;
+  try {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address !== 'object') throw new Error('Expected local server TCP address');
+    await writeFile(join(root, 'server.json'), JSON.stringify({
+      url: `http://127.0.0.1:${address.port}`,
+      token: 'echora-launch-test-token-0123456789',
+      pid: process.pid,
+    }));
+    const environment = isolatedEnvironment({
+      ECHORA_DATA_DIR: root,
+      ECHORA_USER_DATA_DIR: join(root, 'desktop'),
+    });
+
+    desktop = await _electron.launch({ args: [resolve('.')], env: environment });
+    let page = await desktop.firstWindow();
+    await page.locator('.home-page').waitFor();
+    await page.getByRole('button', { name: savedSession.title, exact: true }).click();
+    await expect(page.locator('.chat-title')).toHaveText(savedSession.title);
+    await page.reload();
+    await expect(page.locator('.chat-title')).toHaveText(savedSession.title);
+    await page.getByRole('button', { name: '新建会话', exact: true }).click();
+    await expect(page.locator('.home-page')).toBeVisible();
+    await page.reload();
+    await expect(page.locator('.home-page')).toBeVisible();
+    await expect(page.locator('.chat-title')).toHaveCount(0);
+    await page.getByRole('button', { name: savedSession.title, exact: true }).click();
+    await expect(page.locator('.chat-title')).toHaveText(savedSession.title);
+    await expect.poll(() => page.evaluate(() =>
+      localStorage.getItem('echora.lastWorkingDirectory.v1'))).toBe(cwd);
+    await desktop.close();
+
+    desktop = await _electron.launch({ args: [resolve('.')], env: environment });
+    page = await desktop.firstWindow();
+    await expect(page.getByRole('heading', { name: /project/ })).toBeVisible();
+    await expect(page.locator('.chat-title')).toHaveCount(0);
+    await expect(page.getByLabel('消息输入', { exact: true })).toHaveValue('');
+
+    await page.getByLabel('消息输入', { exact: true }).fill('Start in the previous workspace');
+    await page.getByRole('button', { name: '发送消息', exact: true }).click();
+    await expect.poll(() => createdCwd).toBe(cwd);
+    await expect(page.locator('.chat-title')).toHaveText('Start in the previous workspace');
+
+    await page.reload();
+    await expect(page.locator('.chat-title')).toHaveText('Start in the previous workspace');
+  } finally {
+    await desktop?.close();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test('desktop connects a real server and restores workspace, terminal, conversation and side chat', async () => {
   const root = await mkdtemp(join(tmpdir(), 'echora-desktop-e2e-'));
@@ -219,6 +403,40 @@ async function runDesktopFlow(page: Page, desktop: ElectronApplication, cwd: str
   await expect(page.locator('.file-content')).toContainText('after desktop');
   const composer = page.locator('.workspace').getByLabel('消息输入');
   await composer.fill('@greet');
+  const picker = page.locator('.workspace-picker');
+  await expect(picker).toBeVisible();
+  await expect(picker.locator('.workspace-picker-heading')).toHaveCount(0);
+  await expect(picker.getByRole('option')).toHaveCount(1);
+  expect(await picker.evaluate((element) => {
+    const menu = getComputedStyle(element);
+    const option = element.querySelector('[role="option"]')!;
+    const row = getComputedStyle(option);
+    const menuRect = element.getBoundingClientRect();
+    const composerRect = element.closest('.composer')!.getBoundingClientRect();
+    return {
+      border: menu.borderWidth,
+      radius: menu.borderRadius,
+      padding: menu.padding,
+      shadow: menu.boxShadow,
+      fontSize: menu.fontSize,
+      fontWeight: menu.fontWeight,
+      gap: Math.round((composerRect.top - menuRect.bottom) * 10_000) / 10_000,
+      rowHeight: row.height,
+      rowPadding: row.padding,
+      rowRadius: row.borderRadius,
+    };
+  })).toEqual({
+    border: '1px',
+    radius: '20px',
+    padding: '4px',
+    shadow: 'none',
+    fontSize: '13px',
+    fontWeight: '430',
+    gap: 4,
+    rowHeight: '28.5625px',
+    rowPadding: '5px 8px',
+    rowRadius: '15px',
+  });
   await page.getByRole('option', { name: 'greeting.txt 项目文件' }).click();
   await expect(page.getByLabel('移除引用 greeting.txt')).toBeVisible();
   const firstCall = modelPause();
@@ -484,11 +702,16 @@ async function runDesktopFlow(page: Page, desktop: ElectronApplication, cwd: str
   await page.keyboard.press('Enter');
   await expect(restoredTerminal.locator('.xterm-rows')).toContainText('terminal-resume-43');
   await page.getByRole('button', { name: '任务面板', exact: true }).click();
-  await expect(page.getByRole('heading', { name: '任务面板', exact: true })).toBeVisible();
-  await expect(page.locator('.task-list')).toContainText('Read the attached greeting');
-  await page.getByRole('button', { name: 'Custom', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Kanban', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '切换侧边栏', exact: true })).toHaveCount(0);
+  await expect(page.locator('.app')).toHaveClass(/sidebar-hidden/);
+  expect((await page.locator('.workspace').boundingBox())?.x).toBe(52);
+  await expect(page.locator('.tasks-page')).toContainText('Continue after server restart');
+  await page.getByRole('button', { name: '插件', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Custom', exact: true })).toBeVisible();
-  await page.locator('.sidebar-footer .settings-button').click();
+  await expect(page.getByRole('button', { name: '切换侧边栏', exact: true })).toHaveCount(0);
+  expect((await page.locator('.workspace').boundingBox())?.x).toBe(52);
+  await page.getByRole('button', { name: '设置', exact: true }).click();
   await expect(page.getByRole('heading', { name: '设置', exact: true })).toBeVisible();
   await page.locator('.reference-settings-navigation').getByRole('button', { name: '外观', exact: true }).click();
   await page.getByRole('button', { name: '深色主题', exact: true }).click();
@@ -558,7 +781,7 @@ async function verifySidebarChatPlacement(page: Page, cwd: string, model: Awaite
   await expect(page.getByRole('button', { name: '选择工作目录', exact: true })).toHaveText('project');
   await openRecentOptions();
   await page.getByRole('menuitem', { name: '使用主目录', exact: true }).click();
-  await expect(page.getByRole('button', { name: '选择工作目录', exact: true })).toHaveText('选择工作目录');
+  await expect(page.getByRole('button', { name: '选择工作目录', exact: true })).toHaveText('选择项目');
   await expect(recent.locator(row(standalone.id))).toBeVisible();
 }
 

@@ -21,7 +21,7 @@ const javascriptColors = tagHighlighter([
 export function highlightAssistantCode(source: string, language: string | undefined): ReactNode {
   if (!language) return source;
 
-  if (language && Object.hasOwn(javascriptDialects, language)) {
+  if (Object.hasOwn(javascriptDialects, language)) {
     const tree = parser.configure({ dialect: javascriptDialects[language] }).parse(source);
     const tokens: ReactNode[] = [];
     let offset = 0;

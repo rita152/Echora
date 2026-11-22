@@ -8,6 +8,26 @@ export interface ComposerModelPreference {
   explicit: boolean;
 }
 
+const MODEL_PREFERENCE_KEY = 'echora.modelPreference.v1';
+
+function readStoredPreference(): ComposerModelPreference | null {
+  try {
+    const raw = localStorage.getItem(MODEL_PREFERENCE_KEY);
+    if (!raw) return null;
+    const value = JSON.parse(raw) as Partial<ComposerModelPreference>;
+    if (!value.model || typeof value.model.provider !== 'string'
+      || typeof value.model.modelId !== 'string'
+      || typeof value.thinkingLevel !== 'string') return null;
+    return {
+      model: value.model,
+      thinkingLevel: value.thinkingLevel,
+      explicit: value.explicit === true,
+    };
+  } catch {
+    return null;
+  }
+}
+
 interface CatalogData {
   catalog: ModelCatalog | null;
   error: string | null;
@@ -39,6 +59,7 @@ export function useComposerModel(session: SessionRecord | undefined, onError: (e
   const { catalog, error, refresh } = useContext(CatalogContext);
   const [optimistic, setOptimistic] = useState<ComposerModelPreference | null>(null);
   const [confirmed, setConfirmed] = useState<SessionRecord | null>(null);
+  const stored = useRef(readStoredPreference());
   const pending = useRef<Promise<void>>(Promise.resolve());
   const revision = useRef(0);
   const models: PickerModel[] = catalog?.models.map(entry => ({
@@ -51,10 +72,10 @@ export function useComposerModel(session: SessionRecord | undefined, onError: (e
   })) ?? [];
   const defaultModel = models.find(entry => sameModel(entry, catalog?.defaultModel)) ?? models[0] ?? null;
   const saved = !confirmed || (session && session.updatedAt >= confirmed.updatedAt) ? session : confirmed;
-  const savedModel = saved?.model;
+  const savedModel = saved?.model ?? stored.current?.model ?? null;
   const chosen = optimistic?.model ?? savedModel;
   const model = chosen ? models.find(entry => sameModel(entry, chosen)) ?? null : defaultModel;
-  const preferredEffort = optimistic?.thinkingLevel ?? saved?.thinkingLevel;
+  const preferredEffort = optimistic?.thinkingLevel ?? saved?.thinkingLevel ?? stored.current?.thinkingLevel;
   const selection: PickerSelection = {
     model,
     effort: model ? (preferredEffort && model.efforts.includes(preferredEffort) ? preferredEffort : model.defaultEffort) : (preferredEffort ?? ''),
@@ -65,6 +86,8 @@ export function useComposerModel(session: SessionRecord | undefined, onError: (e
     const { provider, modelId } = next.model;
     const preference = { model: { provider, modelId }, thinkingLevel: next.effort as PiThinkingLevel, explicit: next.explicit };
     setOptimistic(preference);
+    stored.current = preference;
+    localStorage.setItem(MODEL_PREFERENCE_KEY, JSON.stringify(preference));
     onError(null);
     if (!session) return;
     const changeId = ++revision.current;

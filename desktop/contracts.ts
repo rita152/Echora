@@ -3,6 +3,7 @@ import type { ConversationHistory } from '../src/conversation.js';
 
 export interface DesktopBootstrap {
   clientId: string;
+  launchId: string;
   device: { id: 'local'; name: string; platform: string };
   dataDir: string;
   homeDirectory: string;
@@ -48,6 +49,10 @@ export interface PrepareProjectSourcesInput {
   paths: string[];
   createDefault: boolean;
 }
+export interface TaskWorkspace {
+  cwd: string;
+  branch: string | null;
+}
 
 export interface PreparedProjectSources {
   name: string;
@@ -55,12 +60,142 @@ export interface PreparedProjectSources {
 }
 
 export interface ProjectRepository { label: string; rootPath: string }
+export interface GitHubActor {
+  login: string;
+  name: string | null;
+  avatarUrl: string | null;
+}
+export interface GitHubLabel { name: string; color: string | null }
+export interface GitHubCheck {
+  name: string;
+  status: 'success' | 'failure' | 'pending' | 'neutral' | 'skipped';
+  url: string | null;
+}
+export interface GitHubComment {
+  id: string;
+  author: GitHubActor | null;
+  body: string;
+  createdAt: string;
+  updatedAt: string | null;
+  url: string | null;
+  kind: 'comment' | 'review';
+  path: string | null;
+  line: number | null;
+  reviewState: 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' | null;
+  threadId: string | null;
+  isResolved: boolean | null;
+}
+export interface GitHubCommit {
+  oid: string;
+  headline: string;
+  author: string | null;
+  committedDate: string;
+}
+export interface GitHubChangedFile {
+  path: string;
+  additions: number;
+  deletions: number;
+}
+export interface PullRequestStackEntry {
+  number: number;
+  title: string;
+  url: string;
+  state: 'OPEN' | 'CLOSED' | 'MERGED';
+  isDraft: boolean;
+  headRefName: string;
+  baseRefName: string;
+}
+export interface PullRequestStack {
+  position: number;
+  size: number;
+  baseBranch: string;
+  entries: PullRequestStackEntry[];
+}
 export interface PullRequestSummary {
   number: number; title: string; url: string; state: 'OPEN' | 'CLOSED' | 'MERGED'; isDraft: boolean;
-  author: string | null; updatedAt: string; headRefName: string; baseRefName: string;
+  author: string | null; createdAt: string; updatedAt: string; headRefName: string; baseRefName: string;
+  stack?: PullRequestStack;
 }
 export type PullRequestList = { status: 'ready'; repository: string; items: PullRequestSummary[] }
   | { status: 'unavailable'; reason: 'not-repository' | 'no-origin' };
+export type PullRequestMergeMethod = 'merge' | 'squash' | 'rebase';
+export type PullRequestAction = 'merge' | 'ready' | 'draft' | 'close' | 'reopen';
+export type PullRequestReviewEvent = 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT';
+export interface PullRequestDetail extends PullRequestSummary {
+  kind: 'pullRequest';
+  repository: string;
+  actor: GitHubActor | null;
+  commentCount: number;
+  body: string;
+  closedAt: string | null;
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN';
+  mergeStateStatus: string | null;
+  mergeMethods: PullRequestMergeMethod[];
+  labels: GitHubLabel[];
+  assignees: GitHubActor[];
+  reviewers: GitHubActor[];
+  reviewDecision: 'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED' | null;
+  checks: GitHubCheck[];
+  commits: GitHubCommit[];
+  comments: GitHubComment[];
+  commentsIncomplete?: boolean;
+  stackMetadataIncomplete?: boolean;
+  files: GitHubChangedFile[];
+}
+export interface GitHubIssueSummary {
+  kind: 'issue';
+  repository: string;
+  number: number;
+  title: string;
+  url: string;
+  state: 'OPEN' | 'CLOSED';
+  stateReason?: 'COMPLETED' | 'NOT_PLANNED' | 'REOPENED' | null;
+  author: GitHubActor | null;
+  createdAt: string;
+  updatedAt: string;
+  closedAt: string | null;
+  labels: GitHubLabel[];
+  assignees: GitHubActor[];
+  commentCount: number;
+  viewerInvolved?: boolean;
+  viewerReviewRequested?: boolean;
+  viewerAuthored?: boolean;
+  viewerAssigned?: boolean;
+}
+export interface GitHubIssueDetail extends GitHubIssueSummary {
+  body: string;
+  comments: GitHubComment[];
+}
+export type PullRequestListItem = PullRequestSummary & {
+  kind: 'pullRequest';
+  repository: string;
+  actor: GitHubActor | null;
+  labels: GitHubLabel[];
+  commentCount: number;
+  viewerInvolved?: boolean;
+  viewerReviewRequested?: boolean;
+  viewerAuthored?: boolean;
+  viewerAssigned?: boolean;
+};
+export type GitHubInboxItem =
+  | (Omit<GitHubIssueSummary, 'kind'> & { kind: 'issue' })
+  | PullRequestListItem;
+export type GitHubInboxList = {
+  status: 'ready';
+  repository: string;
+  viewer: string | null;
+  items: GitHubInboxItem[];
+  warnings?: string[];
+  truncated?: string[];
+} | { status: 'unavailable'; reason: 'not-repository' | 'no-origin' };
+export interface PullRequestDiff {
+  repository: string;
+  patch: string;
+  truncated: boolean;
+}
 
 export interface DesktopBridge {
   bootstrap(): Promise<DesktopBootstrap>;
@@ -73,6 +208,45 @@ export interface DesktopBridge {
   prepareProjectSources(input: PrepareProjectSourcesInput): Promise<PreparedProjectSources>;
   projectRepository(path: string): Promise<ProjectRepository | null>;
   listPullRequests(path: string): Promise<PullRequestList>;
+  listGitHubInbox(path: string): Promise<GitHubInboxList>;
+  prepareTaskWorkspace(path: string, environment: 'local' | 'worktree'): Promise<TaskWorkspace>;
+  getPullRequest(path: string, number: number): Promise<PullRequestDetail>;
+  getPullRequestDiff(path: string, number: number): Promise<PullRequestDiff>;
+  getGitHubIssue(path: string, number: number): Promise<GitHubIssueDetail>;
+  applyPullRequestAction(
+    path: string,
+    number: number,
+    action: PullRequestAction,
+    method?: PullRequestMergeMethod,
+  ): Promise<void>;
+  addGitHubItemComment(
+    path: string,
+    kind: 'pullRequest' | 'issue',
+    number: number,
+    body: string,
+  ): Promise<void>;
+  submitPullRequestReview(
+    path: string,
+    number: number,
+    event: PullRequestReviewEvent,
+    body?: string,
+  ): Promise<void>;
+  replyToGitHubReviewComment(
+    path: string,
+    number: number,
+    commentId: string,
+    body: string,
+  ): Promise<void>;
+  setPullRequestReviewThreadResolved(
+    path: string,
+    threadId: string,
+    resolved: boolean,
+  ): Promise<void>;
+  requestGitHubReviewers(
+    path: string,
+    number: number,
+    reviewers: readonly string[],
+  ): Promise<void>;
   openExternal(url: string): Promise<void>;
   openPath(path: string): Promise<void>;
   openInTerminal(path: string): Promise<void>;

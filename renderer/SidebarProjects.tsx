@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import type { SessionRecord, TaskSummary } from '../src/domain.js';
 import type { ProjectRepository } from '../desktop/contracts.js';
 import { Icon } from './Icon';
+import { abortPendingTasks, isPending } from './model';
 import {
   addSidebarProject, assignSidebarSession, removeSidebarProject,
   reorderSidebarProject, reorderSidebarThread,
@@ -29,10 +30,10 @@ function isComposingEnter(event: { key: string; nativeEvent: { isComposing: bool
   return event.key === 'Enter' && (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229);
 }
 
-export function SidebarProjects({ homeDirectory, navigation, sessions, tasks, preferences, view, onChange, onChooseRecentDirectory, onResetRecentDirectory, selectedId, draftProjectId,
+export function SidebarProjects({ homeDirectory, sessions, tasks, preferences, view, onChange, onChooseRecentDirectory, onResetRecentDirectory, selectedId, draftProjectId,
   onOpen, onNew, onNewInSection, onProjectSelect, archivedOpen, onCloseArchived, refreshSessions, onError, onTransientChange, ready, transientBlocked = false,
   activityOpen = false, createProjectRequest = 0 }: {
-  homeDirectory: string; navigation: ReactNode; sessions: SessionRecord[]; tasks: TaskSummary[]; preferences: SidebarPreferences;
+  homeDirectory: string; sessions: SessionRecord[]; tasks: TaskSummary[]; preferences: SidebarPreferences;
   view: SidebarProjection;
   onChange(next: SidebarPreferences): void; selectedId: string | null; draftProjectId: string | null;
   onChooseRecentDirectory(): void; onResetRecentDirectory(): void;
@@ -74,9 +75,9 @@ export function SidebarProjects({ homeDirectory, navigation, sessions, tasks, pr
   const activeSessionIds = new Set<string>();
   for (const task of tasks) {
     if (!latestTaskBySession.has(task.sessionId)) latestTaskBySession.set(task.sessionId, task);
-    if (task.status === 'running' || task.status === 'queued') activeSessionIds.add(task.sessionId);
+    if (isPending(task)) activeSessionIds.add(task.sessionId);
   }
-  const activityCandidates = activityOpen ? sidebarActivityCandidates(sessions, tasks, preferences, activeSessionIds) : [];
+  const activityCandidates = activityOpen ? sidebarActivityCandidates(sessions, preferences, activeSessionIds) : [];
   const activityCandidateById = new Map(activityCandidates.map(candidate => [candidate.id, candidate]));
   const activitySessions = new Map(sessions.map(session => [session.id, session]));
   const projectSessions = (projectId: string, includeArchived = false) => sessions.filter(session =>
@@ -169,8 +170,7 @@ export function SidebarProjects({ homeDirectory, navigation, sessions, tasks, pr
   async function archiveSessionIds(ids: string[]) {
     setArchivingIds(current => [...new Set([...current, ...ids])]);
     try {
-      const active = tasks.filter(task => ids.includes(task.sessionId) && (task.status === 'running' || task.status === 'queued'));
-      await Promise.all(active.map(task => window.echora.request('POST', `/tasks/${task.id}/abort`)));
+      await abortPendingTasks(tasks.filter(task => ids.includes(task.sessionId)));
       changePreferences(current => ({ ...current, archived: [...new Set([...current.archived, ...ids])] }));
     } finally { setArchivingIds(current => current.filter(id => !ids.includes(id))); }
   }
@@ -198,7 +198,6 @@ export function SidebarProjects({ homeDirectory, navigation, sessions, tasks, pr
   }
   function openActivityOptions(anchor: HTMLElement, keyboard = false) {
     openMenu(anchor, '活动视图选项', activityMenuItems(), 172, undefined, keyboard);
-    setMenu(current => current ? { ...current, caption: activityMenuCaption() } : current);
   }
   function sectionThreadIds(section: SidebarSection): string[] {
     const projection = view.sections.find(item => item.id === section.id)!;
@@ -388,7 +387,8 @@ export function SidebarProjects({ homeDirectory, navigation, sessions, tasks, pr
           <button aria-label={`${project.name}的项目操作`} aria-haspopup="menu" aria-expanded={menuOpen}
             onKeyDown={event => { if (event.key === 'ArrowDown') { event.preventDefault(); projectOptions(project, event.currentTarget, true); } }}
             onClick={event => projectOptions(project, event.currentTarget, event.detail === 0)}><Icon name="more-horizontal" /></button>
-          <button data-sidebar-tooltip="新聊天" data-sidebar-tooltip-kind="project" aria-label={`在 ${project.name} 中开始新聊天`} onClick={() => { clearHover(); onNew(project); }}><Icon name="new-chat" /></button>
+          <button data-sidebar-tooltip="新聊天" data-sidebar-tooltip-kind="project" aria-label={`在 ${project.name} 中开始新聊天`}
+            disabled={!ready} onClick={() => { clearHover(); onNew(project); }}><Icon name="new-chat" /></button>
         </div>
       </div>
       <div className="project-sessions">
@@ -490,7 +490,7 @@ export function SidebarProjects({ homeDirectory, navigation, sessions, tasks, pr
         <section className="archived-chats" aria-label="已归档聊天"><div className="project-heading">已归档</div>
           {view.archived.length ? view.archived.map(session => sessionRow(session)) : <div className="sidebar-placeholder">暂无已归档聊天</div>}
         </section>
-      </div> : <>{navigation}
+      </div> : <>
       {activityOpen ? activityContent() : <>
       {(view.pinned.length > 0 || view.pinnedProjects.length > 0) && <section className="pinned-section">
         {sectionHeading('置顶', preferences.pinnedCollapsed,
@@ -927,7 +927,7 @@ const RECOMMENDED_EMOJI = ['😄', '👍', '❤️', '🎉', '🚀', '👀', '�
 
 function projectMarkerStyle(marker: SidebarProjectMarker): CSSProperties {
   if (marker.emoji) return {};
-  if (!marker.icon && !marker.emoji) return { color: 'var(--ref-text-tertiary)' };
+  if (!marker.icon) return { color: 'var(--ref-text-tertiary)' };
   return { color: `var(--project-marker-color-${Math.min(marker.color, 7)})` };
 }
 

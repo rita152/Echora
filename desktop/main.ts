@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ClipboardItem, clipboard, dialog, ipcMain, nativeTheme, session, shell, WebContentsView, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, nativeTheme, session, shell, WebContentsView, type IpcMainInvokeEvent } from 'electron';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
@@ -16,12 +16,26 @@ import { connectLocalServer } from './server-launcher.js';
 import { prepareProjectSources, prepareProjectSourcesSchema } from './project-directories.js';
 import { projectRepository, projectRepositoryPathSchema } from './project-repository.js';
 import { listPullRequests } from './pull-requests.js';
+import {
+  addGitHubItemComment,
+  applyPullRequestAction,
+  getGitHubIssue,
+  getPullRequest,
+  getPullRequestDiff,
+  listGitHubInbox,
+  replyToGitHubReviewComment,
+  requestGitHubReviewers,
+  setPullRequestReviewThreadResolved,
+  submitPullRequestReview,
+} from './github-items.js';
 import { InteractiveTerminals } from './interactive-terminal.js';
+import { prepareTaskWorkspace } from './task-workspace.js';
 
 // Reference assets and theme colors use sRGB; keep their values stable across display profiles.
 app.commandLine.appendSwitch('force-color-profile', 'srgb');
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const desktopLaunchId = randomUUID();
 if (process.env.ECHORA_USER_DATA_DIR) {
   const userDataDir = resolve(process.env.ECHORA_USER_DATA_DIR);
   mkdirSync(userDataDir, { recursive: true });
@@ -60,6 +74,7 @@ const interactiveTerminals = new InteractiveTerminals(event => {
 });
 let endpoint: Promise<ServerEndpoint> | null = null;
 let connectionAttempt: Promise<ServerEndpoint> | null = null;
+let startupConnection: Promise<ServerEndpoint> | null = null;
 let identity: Promise<DesktopBootstrap> | null = null;
 const subscriptions = new Map<string, AbortController>();
 
@@ -87,6 +102,8 @@ function isRendererDocument(url: string): boolean {
     const expected = new URL(rendererUrl);
     current.hash = '';
     expected.hash = '';
+    current.search = '';
+    expected.search = '';
     return current.href === expected.href;
   } catch {
     return false;
@@ -228,7 +245,8 @@ async function desktopIdentityValue(): Promise<DesktopBootstrap> {
       join(homedir(), 'Applications/ChatGPT.app/Contents/Resources/app.asar'),
     ], originalFs.promises.open).catch(() => null)
     : null;
-  return { clientId, device: { id: 'local', name: hostname(), platform: process.platform }, dataDir,
+  return { clientId, launchId: desktopLaunchId,
+    device: { id: 'local', name: hostname(), platform: process.platform }, dataDir,
     version: app.getVersion(), homeDirectory: homedir(), brandFont };
 }
 
@@ -244,7 +262,9 @@ function desktopIdentity(): Promise<DesktopBootstrap> {
 function registerDesktopApi(): void {
   ipcMain.handle('desktop:bootstrap', async event => {
     assertSender(event);
-    await connectDesktopServer();
+    const connection = startupConnection ?? connectDesktopServer();
+    startupConnection = null;
+    await connection;
     return desktopIdentity();
   });
   ipcMain.handle('desktop:request', async (event, raw: unknown) => {
@@ -282,9 +302,101 @@ function registerDesktopApi(): void {
     assertSender(event);
     return projectRepository(projectRepositoryPathSchema.parse(raw));
   });
+  ipcMain.handle('desktop:task-workspace', async (event, raw: unknown) => {
+    assertSender(event);
+    const input = z.object({
+      path: projectRepositoryPathSchema,
+      environment: z.enum(['local', 'worktree']),
+    }).strict().parse(raw);
+    return prepareTaskWorkspace(
+      input.path,
+      input.environment,
+      join(app.getPath('userData'), 'worktrees'),
+    );
+  });
   ipcMain.handle('desktop:pull-requests', (event, raw: unknown) => {
     assertSender(event);
     return listPullRequests(projectRepositoryPathSchema.parse(raw));
+  });
+  ipcMain.handle('desktop:github-inbox', (event, raw: unknown) => {
+    assertSender(event);
+    return listGitHubInbox(projectRepositoryPathSchema.parse(raw));
+  });
+  ipcMain.handle('desktop:github-pull-request', (event, raw: unknown) => {
+    assertSender(event);
+    const input = z.object({ path: projectRepositoryPathSchema, number: z.number().int().positive() })
+      .strict().parse(raw);
+    return getPullRequest(input.path, input.number);
+  });
+  ipcMain.handle('desktop:github-pull-request-diff', (event, raw: unknown) => {
+    assertSender(event);
+    const input = z.object({ path: projectRepositoryPathSchema, number: z.number().int().positive() })
+      .strict().parse(raw);
+    return getPullRequestDiff(input.path, input.number);
+  });
+  ipcMain.handle('desktop:github-issue', (event, raw: unknown) => {
+    assertSender(event);
+    const input = z.object({ path: projectRepositoryPathSchema, number: z.number().int().positive() })
+      .strict().parse(raw);
+    return getGitHubIssue(input.path, input.number);
+  });
+  ipcMain.handle('desktop:github-pull-request-action', (event, raw: unknown) => {
+    assertSender(event);
+    const input = z.object({
+      path: projectRepositoryPathSchema,
+      number: z.number().int().positive(),
+      action: z.enum(['merge', 'ready', 'draft', 'close', 'reopen']),
+      method: z.enum(['merge', 'squash', 'rebase']).optional(),
+    }).strict().parse(raw);
+    return applyPullRequestAction(input.path, input.number, input.action, input.method);
+  });
+  ipcMain.handle('desktop:github-comment', (event, raw: unknown) => {
+    assertSender(event);
+    const input = z.object({
+      path: projectRepositoryPathSchema,
+      kind: z.enum(['pullRequest', 'issue']),
+      number: z.number().int().positive(),
+      body: z.string().trim().min(1).max(100_000),
+    }).strict().parse(raw);
+    return addGitHubItemComment(input.path, input.kind, input.number, input.body);
+  });
+  ipcMain.handle('desktop:github-review-submit', (event, raw: unknown) => {
+    assertSender(event);
+    const input = z.object({
+      path: projectRepositoryPathSchema,
+      number: z.number().int().positive(),
+      event: z.enum(['APPROVE', 'REQUEST_CHANGES', 'COMMENT']),
+      body: z.string().trim().max(100_000).optional(),
+    }).strict().parse(raw);
+    return submitPullRequestReview(input.path, input.number, input.event, input.body);
+  });
+  ipcMain.handle('desktop:github-review-reply', (event, raw: unknown) => {
+    assertSender(event);
+    const input = z.object({
+      path: projectRepositoryPathSchema,
+      number: z.number().int().positive(),
+      commentId: z.string().trim().min(1).max(500),
+      body: z.string().trim().min(1).max(100_000),
+    }).strict().parse(raw);
+    return replyToGitHubReviewComment(input.path, input.number, input.commentId, input.body);
+  });
+  ipcMain.handle('desktop:github-review-thread', (event, raw: unknown) => {
+    assertSender(event);
+    const input = z.object({
+      path: projectRepositoryPathSchema,
+      threadId: z.string().trim().min(1).max(500),
+      resolved: z.boolean(),
+    }).strict().parse(raw);
+    return setPullRequestReviewThreadResolved(input.path, input.threadId, input.resolved);
+  });
+  ipcMain.handle('desktop:github-review-request', (event, raw: unknown) => {
+    assertSender(event);
+    const input = z.object({
+      path: projectRepositoryPathSchema,
+      number: z.number().int().positive(),
+      reviewers: z.array(z.string().trim().min(1).max(100)).min(1).max(100),
+    }).strict().parse(raw);
+    return requestGitHubReviewers(input.path, input.number, input.reviewers);
   });
   ipcMain.handle('desktop:external', async (event, raw: unknown) => {
     assertSender(event);
@@ -328,7 +440,7 @@ function registerDesktopApi(): void {
     const browser = browsers.get(browserTabIdSchema.parse(raw));
     if (!browser) throw new Error('Open a browser page first');
     const image = await browser.view.webContents.capturePage();
-    await clipboard.write([new ClipboardItem({ 'image/png': new Blob([Uint8Array.from(image.toPNG())], { type: 'image/png' }) })]);
+    clipboard.writeImage(nativeImage.createFromBuffer(image.toPNG()));
   });
   ipcMain.handle('desktop:browser:downloads', event => { assertSender(event); return [...browserDownloads.values()]; });
   ipcMain.handle('desktop:browser:remove-download', (event, raw: unknown) => {
@@ -546,7 +658,10 @@ else {
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
   app.on('activate', () => { if (!window) createWindow(); });
   void app.whenReady().then(() => {
-    // bootstrap() retries identity failures when the renderer explicitly reconnects.
+    // Start both operations while the window loads. bootstrap() consumes the initial
+    // connection result and allows either operation to be retried on reconnect.
+    startupConnection = connectDesktopServer();
+    void startupConnection.catch(() => {});
     void desktopIdentity().catch(() => {});
     registerDesktopApi();
     createWindow();

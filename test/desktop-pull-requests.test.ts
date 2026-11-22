@@ -22,7 +22,8 @@ test('pull request loading distinguishes absent repository and origin from real 
     const argumentsPath = join(root, 'arguments');
     const responsePath = join(root, 'response.json');
     const response = [{ number: 42, title: 'Sidebar alignment', url: 'https://github.com/team/Echora/pull/42', state: 'OPEN',
-      isDraft: false, author: { login: 'contributor', name: 'Contributor' }, updatedAt: '2026-11-18T08:00:00Z', headRefName: 'sidebar', baseRefName: 'main' }];
+      isDraft: false, author: { login: 'contributor', name: 'Contributor' }, createdAt: '2026-11-17T08:00:00Z',
+      updatedAt: '2026-11-18T08:00:00Z', headRefName: 'sidebar', baseRefName: 'main' }];
     await writeFile(responsePath, JSON.stringify(response));
     await writeFile(gh, `#!/bin/sh\nprintf '%s\\n' "$@" > '${argumentsPath}'\n/bin/cat '${responsePath}'\n`);
     await chmod(gh, 0o755);
@@ -30,7 +31,7 @@ test('pull request loading distinguishes absent repository and origin from real 
     assert.deepEqual(await listPullRequests(root), { status: 'ready', repository: 'team/Echora', items: [{ ...response[0]!, author: 'contributor' }] });
     assert.deepEqual((await readFile(argumentsPath, 'utf8')).trim().split('\n'), [
       'pr', 'list', '--repo', 'github.com/team/Echora', '--state', 'all', '--limit', '100', '--json',
-      'number,title,url,state,isDraft,author,updatedAt,headRefName,baseRefName',
+      'number,title,url,state,isDraft,author,createdAt,updatedAt,headRefName,baseRefName',
     ]);
     await run('git', ['-C', root, 'remote', 'set-url', 'origin', 'https://github.example.com/organization/Echora.git']);
     const enterprise = await listPullRequests(root);

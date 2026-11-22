@@ -1,5 +1,5 @@
 .side-panel {
-  grid-column: 5;
+  grid-column: 6;
   grid-row: 1 / -1;
   display: flex;
   min-width: 0;
@@ -11,7 +11,7 @@
   line-height: 18px;
 }
 .sidebar-hidden .side-panel {
-  grid-column: 5;
+  grid-column: 6;
 }
 .side-panel.is-fullscreen {
   position: fixed;
@@ -559,8 +559,8 @@
   font-size: round(nearest, calc(12px * var(--ui-font-size, 14px) / 14px), 1px);
 }
 .panel-body { position: relative; }
-.side-panel.is-fullscreen { left: var(--sidebar-width); }
-.sidebar-hidden .side-panel.is-fullscreen { left: 0; }
+.side-panel.is-fullscreen { left: calc(var(--navigation-rail-width) + var(--sidebar-width)); }
+.sidebar-hidden .side-panel.is-fullscreen { left: var(--navigation-rail-width); }
 .is-fullscreen .panel-tab-strip { padding-left: 8px; }
 .sidebar-hidden .is-fullscreen .panel-tab-strip { padding-left: 180px; }
 .side-chat { position: relative; }
