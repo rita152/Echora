@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, nativeTheme, session, shell, WebContentsView, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, nativeTheme, session, shell, WebContentsView, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
@@ -63,6 +63,10 @@ const webUrlSchema = z.url().refine(value => {
   const url = new URL(value);
   return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password;
 }, 'Only HTTP and HTTPS URLs without embedded credentials are supported');
+const pullRequestTargetSchema = z.object({
+  path: projectRepositoryPathSchema,
+  number: z.number().int().positive(),
+}).strict();
 
 let window: BrowserWindow | null = null;
 const browserDownloads = new Map<string, BrowserDownload>();
@@ -110,9 +114,13 @@ function isRendererDocument(url: string): boolean {
   }
 }
 
+function isTrustedSender(event: IpcMainInvokeEvent | IpcMainEvent): boolean {
+  return !!window && event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame
+    && isRendererDocument(event.senderFrame.url);
+}
+
 function assertSender(event: IpcMainInvokeEvent): BrowserWindow {
-  if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame
-    || !isRendererDocument(event.senderFrame.url)) {
+  if (!window || !isTrustedSender(event)) {
     throw new Error('Desktop API is only available to the application window');
   }
   return window;
@@ -324,27 +332,22 @@ function registerDesktopApi(): void {
   });
   ipcMain.handle('desktop:github-pull-request', (event, raw: unknown) => {
     assertSender(event);
-    const input = z.object({ path: projectRepositoryPathSchema, number: z.number().int().positive() })
-      .strict().parse(raw);
+    const input = pullRequestTargetSchema.parse(raw);
     return getPullRequest(input.path, input.number);
   });
   ipcMain.handle('desktop:github-pull-request-diff', (event, raw: unknown) => {
     assertSender(event);
-    const input = z.object({ path: projectRepositoryPathSchema, number: z.number().int().positive() })
-      .strict().parse(raw);
+    const input = pullRequestTargetSchema.parse(raw);
     return getPullRequestDiff(input.path, input.number);
   });
   ipcMain.handle('desktop:github-issue', (event, raw: unknown) => {
     assertSender(event);
-    const input = z.object({ path: projectRepositoryPathSchema, number: z.number().int().positive() })
-      .strict().parse(raw);
+    const input = pullRequestTargetSchema.parse(raw);
     return getGitHubIssue(input.path, input.number);
   });
   ipcMain.handle('desktop:github-pull-request-action', (event, raw: unknown) => {
     assertSender(event);
-    const input = z.object({
-      path: projectRepositoryPathSchema,
-      number: z.number().int().positive(),
+    const input = pullRequestTargetSchema.extend({
       action: z.enum(['merge', 'ready', 'draft', 'close', 'reopen']),
       method: z.enum(['merge', 'squash', 'rebase']).optional(),
     }).strict().parse(raw);
@@ -362,9 +365,7 @@ function registerDesktopApi(): void {
   });
   ipcMain.handle('desktop:github-review-submit', (event, raw: unknown) => {
     assertSender(event);
-    const input = z.object({
-      path: projectRepositoryPathSchema,
-      number: z.number().int().positive(),
+    const input = pullRequestTargetSchema.extend({
       event: z.enum(['APPROVE', 'REQUEST_CHANGES', 'COMMENT']),
       body: z.string().trim().max(100_000).optional(),
     }).strict().parse(raw);
@@ -372,9 +373,7 @@ function registerDesktopApi(): void {
   });
   ipcMain.handle('desktop:github-review-reply', (event, raw: unknown) => {
     assertSender(event);
-    const input = z.object({
-      path: projectRepositoryPathSchema,
-      number: z.number().int().positive(),
+    const input = pullRequestTargetSchema.extend({
       commentId: z.string().trim().min(1).max(500),
       body: z.string().trim().min(1).max(100_000),
     }).strict().parse(raw);
@@ -391,9 +390,7 @@ function registerDesktopApi(): void {
   });
   ipcMain.handle('desktop:github-review-request', (event, raw: unknown) => {
     assertSender(event);
-    const input = z.object({
-      path: projectRepositoryPathSchema,
-      number: z.number().int().positive(),
+    const input = pullRequestTargetSchema.extend({
       reviewers: z.array(z.string().trim().min(1).max(100)).min(1).max(100),
     }).strict().parse(raw);
     return requestGitHubReviewers(input.path, input.number, input.reviewers);
@@ -492,8 +489,7 @@ function registerDesktopApi(): void {
     });
   });
   ipcMain.on('desktop:unsubscribe', (event, raw: unknown) => {
-    if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame
-      || !isRendererDocument(event.senderFrame.url)) return;
+    if (!isTrustedSender(event)) return;
     const id = z.uuid().safeParse(raw);
     if (!id.success) return;
     subscriptions.get(id.data)?.abort();

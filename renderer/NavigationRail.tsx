@@ -1,7 +1,7 @@
 import { Icon } from './Icon';
 import './navigation-rail.css';
 
-type RailPage = 'chat' | 'tasks' | 'custom' | 'pullRequests' | 'settings';
+type RailPage = 'chat' | 'tasks' | 'custom' | 'files' | 'pullRequests' | 'settings';
 
 export function NavigationRail({
   page,
@@ -9,6 +9,7 @@ export function NavigationRail({
   onTasks,
   onPlugins,
   onPullRequests,
+  onFiles,
   onSettings,
 }: {
   page: RailPage;
@@ -16,6 +17,7 @@ export function NavigationRail({
   onTasks(): void;
   onPlugins(): void;
   onPullRequests(): void;
+  onFiles(): void;
   onSettings(): void;
 }) {
   function item(pageName: RailPage, label: string, icon: string, onClick: () => void) {
@@ -40,6 +42,7 @@ export function NavigationRail({
         {item('tasks', '任务面板', 'navigation-scheduled', onTasks)}
         {item('custom', '插件', 'navigation-plugins', onPlugins)}
         {item('pullRequests', '拉取请求', 'pull-request', onPullRequests)}
+        {item('files', '文件', 'panel-files', onFiles)}
       </div>
       <button
         type="button"

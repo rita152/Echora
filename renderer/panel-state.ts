@@ -21,7 +21,7 @@ export function newPanelTab(kind: PanelTab): WorkspaceTab {
   if (kind === 'browser') return { id, kind, title: '新标签页', url: null };
   return { id, kind, title: { terminal: '终端', diff: '变更', side: '侧边聊天' }[kind] };
 }
-export function loadPanelState(storage: Pick<Storage, 'getItem'>, sessionId: string): PanelState {
+export function loadPanelState(storage: Pick<Storage, 'getItem'>, sessionId: string, fallbackKind: PanelTab = 'browser'): PanelState {
   const raw = storage.getItem(`echora.panel.${sessionId}`);
   if (raw !== null) {
     let decoded: unknown;
@@ -35,7 +35,7 @@ export function loadPanelState(storage: Pick<Storage, 'getItem'>, sessionId: str
     if (parsed.success && new Set(parsed.data.tabs.map(item => item.id)).size === parsed.data.tabs.length
       && (parsed.data.tabs.length === 0 || parsed.data.tabs.some(item => item.id === parsed.data.activeId))) return { tabs: parsed.data.tabs, activeId: parsed.data.activeId };
   }
-  const tab = newPanelTab('browser');
+  const tab = newPanelTab(fallbackKind);
   return { tabs: [tab], activeId: tab.id };
 }
 export function savePanelState(storage: Pick<Storage, 'setItem'>, sessionId: string, state: PanelState) {

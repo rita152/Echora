@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import type { EventRecord } from '../src/domain.js';
+import { SERVER_API_VERSION } from '../src/server-protocol.js';
 import { desktopRequestSchema, endpointSchema, EventStreamDecoder, followSession, serverRequest } from '../desktop/server-client.js';
 import { hasCompatibleServerProtocol } from '../desktop/server-launcher.js';
 
@@ -22,7 +23,8 @@ test('desktop SSE decoder handles split frames, CRLF, replay duplicates and unre
 test('desktop boundary permits supported API routes and rejects alternate origins and privileged shutdown', () => {
   for (const path of ['/sessions', '/sessions/search?q=sidebar', `/sessions/${sessionId}/delete`,
     `/sessions/${sessionId}/workspace/file?path=src%2Fmain.ts`, '/account', '/account/login', '/account/login/cancel',
-    '/account/login/respond', '/account/logout', '/tasks', '/usage?clientId=desktop']) {
+    '/account/login/respond', '/account/logout', '/tasks', '/usage?clientId=desktop',
+    '/workspace/summary?cwd=%2Ftmp%2Fproject', `/sessions/${sessionId}/workspace/summary`]) {
     assert.equal(desktopRequestSchema.safeParse({ method: 'GET', path }).success, true, path);
   }
   for (const path of ['https://example.com/sessions', '//example.com/sessions', '/shutdown', '/sessions/../shutdown', '/sessions\\..\\shutdown']) {
@@ -33,9 +35,10 @@ test('desktop boundary permits supported API routes and rejects alternate origin
 });
 
 test('desktop requires an explicit compatible local-server protocol version', () => {
-  assert.equal(hasCompatibleServerProtocol({ status: 'ok', apiVersion: 1 }), true);
+  assert.equal(hasCompatibleServerProtocol({ status: 'ok', apiVersion: SERVER_API_VERSION }), true);
+  assert.equal(hasCompatibleServerProtocol({ status: 'ok', apiVersion: 1 }), false);
   assert.equal(hasCompatibleServerProtocol({ status: 'ok', sdkVersion: '1.5.2' }), false);
-  assert.equal(hasCompatibleServerProtocol({ status: 'ok', apiVersion: 2 }), false);
+  assert.equal(hasCompatibleServerProtocol({ status: 'ok', apiVersion: SERVER_API_VERSION + 1 }), false);
 });
 
 test('desktop transport sends authorization outside renderer and preserves server errors', async () => {

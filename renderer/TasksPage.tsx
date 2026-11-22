@@ -9,11 +9,12 @@ import {
   type DragEvent,
   type KeyboardEvent,
   type MouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from 'react';
 import type { PiThinkingLevel, SessionRecord, TaskSummary } from '../src/domain.js';
 import type { WorkspaceEntry, WorkspaceFile } from '../src/workspace.js';
-import type { SidebarProject } from './sidebar-state';
+import { sidebarProjectName, type SidebarProject } from './sidebar-state';
 import { menuItems, moveMenuFocus, trapDialogTab } from './focus';
 import { Icon } from './Icon';
 import { useComposerModel } from './composer-model';
@@ -21,6 +22,7 @@ import { checkedPromptWithReferences, commands, type FileReference } from './mod
 import { useDictation } from './use-dictation';
 import { workspaceRequest } from './workspace-request';
 import {
+  baseLocalTask,
   buildBoardCards,
   clearNewTaskDraft,
   formatDueDate,
@@ -104,6 +106,8 @@ export interface TasksPageProps {
   onRenameSession?(sessionId: string, title: string): Promise<void>;
   onArchiveSession?(sessionId: string): Promise<void>;
   initialProjectId?: string | null;
+  sidebarOpen?: boolean;
+  onResizeSidebar?(event: ReactPointerEvent<HTMLDivElement>): void;
 }
 
 interface ContextMenuState {
@@ -195,7 +199,7 @@ function firstLine(value: string): string {
 
 function projectName(projects: readonly SidebarProject[], id: string | null): string | null {
   if (id === null) return null;
-  return projects.find(project => project.id === id)?.name ?? id.split(/[\\/]/).filter(Boolean).at(-1) ?? id;
+  return projects.find(project => project.id === id)?.name ?? sidebarProjectName(id);
 }
 
 function providerName(provider: string | null): string {
@@ -329,6 +333,8 @@ export function TasksPage({
   onRenameSession,
   onArchiveSession,
   initialProjectId = null,
+  sidebarOpen = true,
+  onResizeSidebar,
 }: TasksPageProps) {
   const [preferences, setPreferences] = useState<TasksPagePreferences>(() =>
     loadTasksPagePreferences(localStorage));
@@ -647,22 +653,13 @@ export function TasksPage({
     const createdAt = nowIso();
     const id = taskId();
     const status: TaskColumn = input.sendAsDraft ? 'draft' : 'inProgress';
-    const task: LocalTask = {
+    const task = baseLocalTask({
       id,
       title: firstLine(prompt || input.images[0]?.name || 'Image task'),
-      notes: '',
       status,
       projectId: input.projectId,
-      priority: 'none',
-      dueDate: null,
-      sessionId: null,
-      taskId: null,
       draftPrompt: input.sendAsDraft ? prompt : '',
-      attention: [],
-      error: null,
       createdAt,
-      updatedAt: createdAt,
-      completedAt: null,
       goal: input.sendAsGoal ? prompt : null,
       draftImages: input.images,
       draftEnvironment: input.environment,
@@ -672,7 +669,7 @@ export function TasksPage({
       modelLabel: input.modelLabel,
       thinkingLevel: input.thinkingLevel,
       fastMode: input.fastMode,
-    };
+    });
     patchPreferences(current => ({
       ...current,
       localTasks: [...current.localTasks, task],
@@ -825,11 +822,10 @@ export function TasksPage({
           .catch(cause => setError(String(cause)));
       }}
       onSetGoal={() => {
-        const card = { ...contextMenu.card, goal: contextMenu.card.title };
-        updateCard(contextMenu.card.id, { goal: card.title });
+        updateCard(contextMenu.card.id, { goal: contextMenu.card.title });
         pushToast('Goal set', 'success', contextMenu.card.title);
         setContextMenu(null);
-        if (card.status === 'draft') void dispatchCard(card, true);
+        if (contextMenu.card.status === 'draft') void dispatchCard(contextMenu.card, true);
       }}
       onCopyPath={() => void copyText(contextMenu.card.cwd ?? '', 'Path')}
       onCopyId={() => void copyText(contextMenu.card.sessionId ?? contextMenu.card.id, 'Thread ID')}
@@ -854,8 +850,113 @@ export function TasksPage({
     />
   );
 
+  const visibleKanbanCount = cards.filter(
+    card => preferences.boardMode === 'attention' || card.status !== 'awaitingYou',
+  ).length;
+  const reviewCount = cards.filter(cardNeedsReview).length;
+
   return (
     <main className="tasks-page" aria-label="Tasks">
+      <aside
+        className="tasks-page-sidebar"
+        aria-label="任务导航"
+        aria-hidden={!sidebarOpen}
+        inert={!sidebarOpen}
+      >
+        <div className="sidebar-brand tasks-page-sidebar-header">
+          <div className="sidebar-brand-mode" title="任务">
+            <strong>任务</strong>
+          </div>
+          <div className="sidebar-brand-actions">
+            <button
+              type="button"
+              title="刷新任务"
+              aria-label="刷新任务"
+              onClick={() => { void onRefresh?.(); }}
+            >
+              <Icon name="settings-refresh" />
+            </button>
+          </div>
+        </div>
+        <button
+          type="button"
+          className="new-chat tasks-sidebar-new"
+          disabled={!projects.length}
+          onClick={() => openNewTask(activeProject?.id ?? projects[0]?.id ?? null)}
+        >
+          <Icon name="sidebar-new-chat" size={16} />
+          <span>新建任务</span>
+        </button>
+        <div className="tasks-sidebar-scroll">
+          <section className="tasks-sidebar-section" aria-label="任务视图">
+            <div className="tasks-sidebar-heading">
+              <span>视图</span>
+            </div>
+            <div className="tasks-sidebar-list">
+              <button
+                type="button"
+                className={`tasks-sidebar-item ${preferences.view === 'kanban' && !activeProject ? 'active' : ''}`}
+                onClick={() => patchPreferences({ view: 'kanban', activeProjectId: null })}
+              >
+                <Icon name="navigation-scheduled" size={16} />
+                <span className="truncate">看板</span>
+                <span className="tasks-sidebar-count">{visibleKanbanCount}</span>
+              </button>
+              <button
+                type="button"
+                className={`tasks-sidebar-item ${preferences.view === 'list' ? 'active' : ''}`}
+                onClick={() => patchPreferences({ view: 'list' })}
+              >
+                <Icon name="panel-files" size={16} />
+                <span className="truncate">列表</span>
+                <span className="tasks-sidebar-count">{cards.length}</span>
+              </button>
+              <button
+                type="button"
+                className={`tasks-sidebar-item ${preferences.needsReview ? 'active' : ''}`}
+                aria-pressed={preferences.needsReview}
+                onClick={() => patchPreferences({ needsReview: !preferences.needsReview, revealReviewFold: false })}
+              >
+                <Icon name="activity" size={16} />
+                <span className="truncate">待审阅</span>
+                <span className="tasks-sidebar-count">{reviewCount}</span>
+              </button>
+            </div>
+          </section>
+          <section className="tasks-sidebar-section" aria-label="任务项目">
+            <div className="tasks-sidebar-heading">
+              <span>项目</span>
+            </div>
+            <div className="tasks-sidebar-list">
+              {projects.length === 0 ? (
+                <div className="sidebar-placeholder">暂无项目</div>
+              ) : (
+                projects.map(project => {
+                  const projectCardCount = boardCards.filter(card => card.projectId === project.id).length;
+                  const selected = preferences.view === 'kanban' && activeProject?.id === project.id;
+                  return (
+                    <button
+                      key={project.id}
+                      type="button"
+                      className={`tasks-sidebar-item ${selected ? 'active' : ''}`}
+                      onClick={() => patchPreferences({ view: 'kanban', activeProjectId: project.id, revealReviewFold: false })}
+                    >
+                      <Icon name="folder" size={16} />
+                      <span className="truncate">{project.name}</span>
+                      <span className="tasks-sidebar-count">{projectCardCount}</span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </section>
+        </div>
+      </aside>
+      <div
+        className="resize-handle tasks-page-resize-handle"
+        onPointerDown={onResizeSidebar}
+      />
+      <section className="tasks-page-main" aria-label="任务内容">
       <header className={`tasks-toolbar ${preferences.view === 'list' ? 'is-list' : ''}`}>
         {preferences.view === 'list' ? (
           <>
@@ -881,7 +982,7 @@ export function TasksPage({
               <span className="tasks-count">
                 {activeProject
                   ? activeCards.length
-                  : cards.filter(card => preferences.boardMode === 'attention' || card.status !== 'awaitingYou').length} tasks
+                  : visibleKanbanCount} tasks
               </span>
               {!activeProject ? viewControl : null}
               <SegmentedControl<TasksBoardMode>
@@ -977,23 +1078,14 @@ export function TasksPage({
               const createdAt = nowIso();
               patchPreferences(current => ({
                 ...current,
-                localTasks: [...current.localTasks, {
+                localTasks: [...current.localTasks, baseLocalTask({
                   id,
                   title,
-                  notes: '',
-                  status: 'draft',
                   projectId: current.activeProjectId ?? initialProjectId,
-                  priority: 'none',
-                  dueDate: null,
-                  sessionId: null,
-                  taskId: null,
+                  status: 'draft',
                   draftPrompt: title,
-                  attention: [],
-                  error: null,
                   createdAt,
-                  updatedAt: createdAt,
-                  completedAt: null,
-                }],
+                })],
               }));
               if (openDetail) {
                 setDetailFocus('notes');
@@ -1003,6 +1095,7 @@ export function TasksPage({
           />
         )}
       </div>
+      </section>
       {detail}
       {newTaskDialog}
       {context}
@@ -1591,8 +1684,9 @@ function TaskList({
   );
 }
 
+const priorityRanks: Record<TaskPriority, number> = { none: 0, low: 1, medium: 2, high: 3, urgent: 4 };
 function priorityRank(priority: TaskPriority): number {
-  return { none: 0, low: 1, medium: 2, high: 3, urgent: 4 }[priority];
+  return priorityRanks[priority];
 }
 
 function TaskDetails({
@@ -2125,7 +2219,9 @@ function NewTaskDialog({
     prompt,
     references,
     selectedEffort,
-    selectedModel,
+    selectedModel?.provider,
+    selectedModel?.modelId,
+    selectedModel?.name,
     sendAsDraft,
     sendAsGoal,
   ]);

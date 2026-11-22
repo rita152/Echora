@@ -15,3 +15,5 @@ artifacts/**/empty-codex-home/
 artifacts/**/*-actual/
 artifacts/**/.git/
 artifacts/panel-reference/project/
+
+.DS_Store

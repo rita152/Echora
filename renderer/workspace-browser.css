@@ -13,9 +13,7 @@
 .browser-toolbar button:disabled { opacity: .4; }
 .browser-toolbar .browser-address { display: flex; align-items: center; flex: 1; min-width: 0; height: 32px; border-radius: 999px; background: var(--browser-control); box-shadow: 0 0 0 1px #0000000d, 0 4px 16px #0000000d; padding: 0 12px; gap: 8px; }
 .browser-toolbar .browser-address input { flex: 1; height: 28px; padding: 0; background: transparent; box-shadow: none; color: var(--browser-text); font-size: 13px; }
-.browser-address input::placeholder { color: var(--browser-tertiary); }
 .browser-toolbar .browser-action { flex: 0 0 32px; width: 32px; height: 32px; border-radius: 999px; background: var(--browser-control); box-shadow: 0 0 0 1px #0000000d, 0 4px 16px #0000000d; color: var(--browser-text); }
-.browser-toolbar .browser-options { background: transparent; box-shadow: none; }
 .browser-surface { position: relative; }
 .browser-new-page { container-type: inline-size; width: 100%; height: 100%; overflow-y: auto; padding: 32px 20px; }
 .browser-new-content { max-width: 768px; margin: 0 auto; display: flex; flex-direction: column; gap: 40px; }
@@ -35,7 +33,7 @@
 .browser-site > button:hover { background: var(--browser-hover); }
 .browser-site-dismiss { display: none; position: absolute; top: 0; right: 0; width: 28px; height: 28px; padding: 0; border-radius: 12.5px; }
 .browser-site:hover .browser-site-dismiss { display: flex; }
-.browser-menu { position: absolute; z-index: 20; right: 8px; top: 44px; width: 220px; padding: 4px; border: .5px solid var(--ref-border); border-radius: 20px; background: var(--browser-control); box-shadow: 0 8px 16px -4px #0000001f; }
+.browser-menu { position: absolute; z-index: 20; right: 8px; top: 44px; padding: 4px; border: .5px solid var(--ref-border); border-radius: 20px; background: var(--browser-control); box-shadow: 0 8px 16px -4px #0000001f; }
 .browser-menu button { display: flex; align-items: center; gap: 8px; width: 100%; height: 29px; border-radius: 15px; padding: 0 8px; font-size: 13px; }
 .browser-menu p { padding: 12px; margin: 0; color: var(--browser-secondary); }
 .browser-find { display: flex; flex: none; padding: 8px; gap: 8px; align-items: center; border-bottom: 1px solid var(--ref-border); }

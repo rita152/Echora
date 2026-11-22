@@ -499,13 +499,7 @@ try {
   await check('manual drag order survives reload', async () => {
     const rows = page.locator('.recent-section .recent-item');
     const before = await sessionIds(rows);
-    const source = await rows.last().boundingBox();
-    const target = await rows.first().boundingBox();
-    assert(source && target);
-    await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(target.x + target.width / 2, target.y + 2, { steps: 20 });
-    await page.mouse.up();
+    await dragBefore(rows.last(), rows.first());
     const expected = [before.at(-1), ...before.slice(0, -1)];
     await expect.poll(() => sessionIds(rows)).toEqual(expected);
     await reload();

@@ -51,7 +51,7 @@ npm run local -- --cwd /absolute/project \
 npm run desktop
 ```
 
-点击“选择项目目录”开始工作。左侧管理项目与历史，中间聊天并控制运行，右侧通过独立标签打开文件与图片、交互终端、Git 变更、侧边聊天和浏览器；Custom、任务面板与设置各有独立入口。Composer 支持 `/new`、`/continue`、`/compact`、`/side` 和 `@` 文本文件引用。
+点击“选择项目”开始工作。左侧管理项目与历史，中间聊天并控制运行，右侧通过独立标签打开文件与图片、交互终端、Git 变更、侧边聊天和浏览器；Custom、任务面板与设置各有独立入口。Composer 支持 `/new`、`/continue`、`/compact`、`/side` 和 `@` 文本文件引用。
 
 构建后可用 `npm run desktop:start` 直接启动。npm 禁止安装脚本时，先执行 `node node_modules/electron/install.js` 下载 Electron 运行时，再执行 `node scripts/prepare-native-runtime.mjs` 准备交互终端依赖。完整操作、目录配置与当前能力见 [桌面使用说明](docs/desktop.md)。
 

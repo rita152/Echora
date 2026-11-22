@@ -9,6 +9,7 @@ import { createServer } from '../src/server.js';
 import { SERVER_API_VERSION } from '../src/server-protocol.js';
 import { ConversationProjector, type ConversationHistory } from '../src/conversation.js';
 import { modelConfiguration, startLocalModel } from './fixtures/local-model.js';
+import { consumeSseFrames } from './fixtures/sse.js';
 
 const token = 'echora-server-test-token-32-characters';
 const headers = { authorization: `Bearer ${token}` };
@@ -224,16 +225,12 @@ async function sseUntil(address: string, sessionId: string, after: number, type:
       const chunk = await reader.read();
       assert.equal(chunk.done, false, `SSE ended before ${type}`);
       pending += decoder.decode(chunk.value, { stream: true });
-      let boundary: number;
-      while ((boundary = pending.indexOf('\n\n')) >= 0) {
-        const frame = pending.slice(0, boundary);
-        pending = pending.slice(boundary + 2);
-        const data = frame.split('\n').find((line) => line.startsWith('data: '));
-        if (!data) continue;
-        const event = JSON.parse(data.slice(6)) as EventRecord;
+      const drained = consumeSseFrames(pending, (event) => {
         events.push(event);
-        if (event.type === type) return events;
-      }
+        return event.type === type;
+      });
+      pending = drained.pending;
+      if (drained.stopped) return events;
     }
   } finally {
     clearTimeout(timeout);

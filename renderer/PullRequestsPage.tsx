@@ -234,14 +234,21 @@ function relativeTime(timestamp: string): string {
   return `${Math.floor(months / 12)}y`;
 }
 
-function stateIcon(item: GitHubInboxItem): string {
+type StatefulItem = {
+  kind: ItemKind;
+  state: string;
+  stateReason?: 'COMPLETED' | 'NOT_PLANNED' | 'REOPENED' | null;
+  isDraft?: boolean;
+};
+
+function stateIcon(item: StatefulItem): string {
   if (item.kind === 'issue') return item.state === 'OPEN' ? 'review-issue' : 'review-issue-closed';
   if (item.state === 'MERGED') return 'pr-status-merged';
   if (item.state === 'CLOSED') return 'pr-status-closed';
   return item.isDraft ? 'pr-status-draft' : 'pr-status-open';
 }
 
-function stateClass(item: GitHubInboxItem): string {
+function stateClass(item: StatefulItem): string {
   if (item.kind === 'issue') {
     if (item.state === 'OPEN') return 'is-open';
     return item.stateReason === 'NOT_PLANNED' ? 'is-not-planned' : 'is-closed';
@@ -360,6 +367,8 @@ export function PullRequestsPage({
   sessions = [],
   clientId = '',
   selectedProjectId,
+  listOpen,
+  onResizeSidebar,
   onProjectChange,
   onOpenInChat,
 }: {
@@ -367,6 +376,8 @@ export function PullRequestsPage({
   sessions?: SessionRecord[];
   clientId?: string;
   selectedProjectId: string | null;
+  listOpen: boolean;
+  onResizeSidebar(event: ReactPointerEvent<HTMLDivElement>): void;
   onProjectChange(id: string): void;
   onOpenInChat?: (input: CodeReviewChatHandoff) => void | Promise<void>;
 }) {
@@ -603,6 +614,13 @@ export function PullRequestsPage({
     issue: matchingItems.filter(item => item.kind === 'issue').length,
   }), [matchingItems]);
 
+  function openSelection(nextSelection: Selection) {
+    window.history.pushState(null, '', reviewUrl(preferences, nextSelection, query, listWidth));
+    setSelection(nextSelection);
+    localStorage.setItem(SELECTION_KEY, JSON.stringify(nextSelection));
+    setMobileDetail((pageRef.current?.clientWidth ?? window.innerWidth) < 768);
+  }
+
   useEffect(() => {
     if (!pendingReference) return;
     const found = allItems.find(item =>
@@ -616,10 +634,7 @@ export function PullRequestsPage({
       number: found.number,
       projectPath: found.projectPath,
     } as const;
-    window.history.pushState(null, '', reviewUrl(preferences, nextSelection, query, listWidth));
-    setSelection(nextSelection);
-    localStorage.setItem(SELECTION_KEY, JSON.stringify(nextSelection));
-    setMobileDetail((pageRef.current?.clientWidth ?? window.innerWidth) < 768);
+    openSelection(nextSelection);
     setPendingReference(null);
   }, [allItems, listWidth, pendingReference, preferences, query]);
 
@@ -673,11 +688,8 @@ export function PullRequestsPage({
       number: item.number,
       projectPath: item.projectPath,
     } as const;
-    window.history.pushState(null, '', reviewUrl(preferences, nextSelection, query, listWidth));
-    setSelection(nextSelection);
-    localStorage.setItem(SELECTION_KEY, JSON.stringify(nextSelection));
+    openSelection(nextSelection);
     backFocusKey.current = itemKey(item);
-    setMobileDetail((pageRef.current?.clientWidth ?? window.innerWidth) < 768);
     const source = sources.find(project => project.path === item.projectPath);
     if (source && source.id !== selectedProjectId) onProjectChange(source.id);
   }
@@ -714,41 +726,24 @@ export function PullRequestsPage({
 
   function resizeStart(event: ReactPointerEvent<HTMLDivElement>) {
     if (event.button !== 0) return;
-    event.preventDefault();
-    const page = separator.current?.closest<HTMLElement>('.pull-requests-page');
-    if (!page) return;
-    const startX = event.clientX;
-    const startWidth = page.querySelector<HTMLElement>('.cr-list-pane')?.getBoundingClientRect().width ?? 416;
-    const pageWidth = page.getBoundingClientRect().width;
-    document.body.style.cursor = 'col-resize';
-    document.body.style.userSelect = 'none';
-    const move = (next: PointerEvent) => {
-      const maximum = Math.max(256, pageWidth - 288);
-      setListWidth(Math.round(Math.min(maximum, Math.max(256, startWidth + next.clientX - startX))));
-    };
-    const finish = () => {
-      document.body.style.removeProperty('cursor');
-      document.body.style.removeProperty('user-select');
-      document.removeEventListener('pointermove', move);
-      document.removeEventListener('pointerup', finish);
-      document.removeEventListener('pointercancel', finish);
-    };
-    document.addEventListener('pointermove', move);
-    document.addEventListener('pointerup', finish);
-    document.addEventListener('pointercancel', finish);
+    setListWidth(null);
+    onResizeSidebar(event);
   }
 
   function resizeKey(event: ReactKeyboardEvent<HTMLDivElement>) {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
     event.preventDefault();
     const page = separator.current?.closest<HTMLElement>('.pull-requests-page');
+    const app = separator.current?.closest<HTMLElement>('.app');
     const pageWidth = page?.getBoundingClientRect().width ?? 1440;
     const current = page?.querySelector<HTMLElement>('.cr-list-pane')?.getBoundingClientRect().width ?? 416;
     const step = Math.max(8, pageWidth * 0.02);
-    setListWidth(Math.round(Math.min(
+    const nextWidth = Math.round(Math.min(
       Math.max(256, pageWidth - 288),
       Math.max(256, current + (event.key === 'ArrowLeft' ? -step : step)),
-    )));
+    ));
+    setListWidth(nextWidth);
+    app?.style.setProperty('--sidebar-width', `${nextWidth}px`);
   }
 
   const selectedSource = selection
@@ -785,13 +780,13 @@ export function PullRequestsPage({
     <section
       ref={pageRef}
       id="pull-requests-page"
-      className={`pull-requests-page ${selection && mobileDetail ? 'has-mobile-selection' : ''}`}
+      className={`pull-requests-page ${selection && mobileDetail ? 'has-mobile-selection' : ''} ${listOpen ? '' : 'list-hidden'}`}
       aria-label="Code review"
       style={{
         '--cr-list-width': listWidth === null ? 'var(--sidebar-width, 288px)' : `${listWidth}px`,
       } as CSSProperties}
     >
-      <section className="cr-list-pane" aria-label="Code review inbox">
+      <section className="cr-list-pane" aria-label="Code review inbox" aria-hidden={!listOpen} inert={!listOpen}>
         <header className="cr-list-header">
           <div className="cr-list-titlebar">
             <h1>Code review</h1>
@@ -1022,21 +1017,22 @@ export function PullRequestsPage({
             </div>
           ) : null}
         </div>
-        <div
-          ref={separator}
-          className="cr-list-resizer"
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize code review list"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={listPercentage}
-          aria-valuetext={`List takes ${listPercentage}% of the width`}
-          tabIndex={0}
-          onPointerDown={resizeStart}
-          onKeyDown={resizeKey}
-        />
       </section>
+
+      <div
+        ref={separator}
+        className="resize-handle cr-list-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize code review list"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={listPercentage}
+        aria-valuetext={`List takes ${listPercentage}% of the width`}
+        tabIndex={0}
+        onPointerDown={resizeStart}
+        onKeyDown={resizeKey}
+      />
 
       <section className="cr-detail-pane" aria-label="Item details">
         {selection && selectedSource?.status === 'ready' ? (
@@ -1236,67 +1232,71 @@ function ReviewListMenu({
         </button>
       ))}
       <div className="cr-menu-separator" />
-      <button
-        role="menuitem"
-        data-submenu-trigger="projects"
-        aria-haspopup="menu"
-        aria-expanded={filterSection === 'projects'}
-        onClick={() => setFilterSection(filterSection === 'projects' ? null : 'projects')}
-      >
-        <Icon name="folder" size={14} />
-        <span>Projects</span>
-        {preferences.projectIds.length > 0 && <em>{preferences.projectIds.length}</em>}
-        <Icon name="review-chevron-right" size={12} />
-      </button>
-      <button
-        role="menuitem"
-        data-submenu-trigger="labels"
-        aria-haspopup="menu"
-        aria-expanded={filterSection === 'labels'}
-        onClick={() => setFilterSection(filterSection === 'labels' ? null : 'labels')}
-      >
-        <Icon name="review-label" size={14} />
-        <span>Labels</span>
-        {preferences.labels.length > 0 && <em>{preferences.labels.length}</em>}
-        <Icon name="review-chevron-right" size={12} />
-      </button>
-      {filterSection === 'projects' && (
-        <div className="cr-menu cr-menu-submenu" role="menu" aria-label="Projects">
-          {sources.length === 0 ? (
-            <button role="menuitem" disabled>No projects</button>
-          ) : sources.map(project => (
-            <button
-              key={project.id}
-              role="menuitemcheckbox"
-              aria-checked={preferences.projectIds.includes(project.id)}
-              onClick={() => onToggleProject(project.id)}
-            >
-              <Icon name="folder" size={14} />
-              <span>{project.name}</span>
-              {preferences.projectIds.includes(project.id) && <Icon name="check" size={14} />}
-            </button>
-          ))}
-        </div>
-      )}
-      {filterSection === 'labels' && (
-        <div className="cr-menu cr-menu-submenu cr-label-menu" role="menu" aria-label="Labels">
-          {labelOptions.length === 0 ? (
-            <button role="menuitem" disabled>No labels in this view</button>
-          ) : labelOptions.map(option => (
-            <button
-              key={option.label.name}
-              role="menuitemcheckbox"
-              aria-checked={preferences.labels.includes(option.label.name)}
-              onClick={() => onToggleLabel(option.label.name)}
-            >
-              <i className="cr-label-dot" style={{ background: `#${(option.label.color ?? '8a8a8a').replace('#', '')}` }} />
-              <span>{option.label.name}</span>
-              <em>{option.count}</em>
-              {preferences.labels.includes(option.label.name) && <Icon name="check" size={14} />}
-            </button>
-          ))}
-        </div>
-      )}
+      <div className="cr-menu-submenu-wrap">
+        <button
+          role="menuitem"
+          data-submenu-trigger="projects"
+          aria-haspopup="menu"
+          aria-expanded={filterSection === 'projects'}
+          onClick={() => setFilterSection(filterSection === 'projects' ? null : 'projects')}
+        >
+          <Icon name="folder" size={14} />
+          <span>Projects</span>
+          {preferences.projectIds.length > 0 && <em>{preferences.projectIds.length}</em>}
+          <Icon name="review-chevron-right" size={12} />
+        </button>
+        {filterSection === 'projects' && (
+          <div className="cr-menu cr-menu-submenu" role="menu" aria-label="Projects">
+            {sources.length === 0 ? (
+              <button role="menuitem" disabled>No projects</button>
+            ) : sources.map(project => (
+              <button
+                key={project.id}
+                role="menuitemcheckbox"
+                aria-checked={preferences.projectIds.includes(project.id)}
+                onClick={() => onToggleProject(project.id)}
+              >
+                <Icon name="folder" size={14} />
+                <span>{project.name}</span>
+                {preferences.projectIds.includes(project.id) && <Icon name="check" size={14} />}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className="cr-menu-submenu-wrap">
+        <button
+          role="menuitem"
+          data-submenu-trigger="labels"
+          aria-haspopup="menu"
+          aria-expanded={filterSection === 'labels'}
+          onClick={() => setFilterSection(filterSection === 'labels' ? null : 'labels')}
+        >
+          <Icon name="review-label" size={14} />
+          <span>Labels</span>
+          {preferences.labels.length > 0 && <em>{preferences.labels.length}</em>}
+          <Icon name="review-chevron-right" size={12} />
+        </button>
+        {filterSection === 'labels' && (
+          <div className="cr-menu cr-menu-submenu cr-label-menu" role="menu" aria-label="Labels">
+            {labelOptions.length === 0 ? (
+              <button role="menuitem" disabled>No labels in this view</button>
+            ) : labelOptions.map(option => (
+              <button
+                key={option.label.name}
+                role="menuitemcheckbox"
+                aria-checked={preferences.labels.includes(option.label.name)}
+                onClick={() => onToggleLabel(option.label.name)}
+              >
+                <i className="cr-label-dot" style={{ background: `#${(option.label.color ?? '8a8a8a').replace('#', '')}` }} />
+                <span>{option.label.name}</span>
+                <em>{option.count}</em>
+                {preferences.labels.includes(option.label.name) && <Icon name="check" size={14} />}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
       {activeFilterCount > 0 && (
         <>
           <div className="cr-menu-separator" />
@@ -1829,10 +1829,19 @@ function CodeReviewDetail({
             </div>
           )}
           {!pr && (
-            <button className="cr-tool-button cr-item-more" aria-label="More actions" title="More actions" onClick={() => setActionsOpen(value => !value)}>
-              <Icon name="review-more" size={15} />
+            <div className="cr-item-more">
+              <button
+                className="cr-tool-button"
+                aria-label="More actions"
+                title="More actions"
+                aria-haspopup="menu"
+                aria-expanded={actionsOpen}
+                onClick={() => setActionsOpen(value => !value)}
+              >
+                <Icon name="review-more" size={15} />
+              </button>
               {actionsOpen && menu}
-            </button>
+            </div>
           )}
         </div>
       </header>
@@ -2345,8 +2354,8 @@ function ItemHeader({
             </button>
           </div>
         ) : (
-          <span className={`cr-state-pill ${stateClass(detail as unknown as GitHubInboxItem)}`}>
-            <Icon name={stateIcon(detail as unknown as GitHubInboxItem)} size={14} />
+          <span className={`cr-state-pill ${stateClass(detail)}`}>
+            <Icon name={stateIcon(detail)} size={14} />
             {label}
           </span>
         )}
@@ -2397,7 +2406,7 @@ function ItemHeader({
             <span className="cr-branches">
               <span title={detail.headRefName}>{detail.headRefName}</span>
               <span>→</span>
-              <span>{detail.baseRefName}</span>
+              <span title={detail.baseRefName}>{detail.baseRefName}</span>
             </span>
           </>
         )}
@@ -2470,9 +2479,9 @@ function InfoColumn({
   ));
   return (
     <aside className={`cr-info-column ${variant}`} aria-label="Details">
-      <InfoSection variant={variant} label="Merge status" icon={stateIcon(detail as unknown as GitHubInboxItem)}>
+      <InfoSection variant={variant} label="Merge status" icon={stateIcon(detail)}>
         <span className={`cr-merge-value ${detail.mergeable === 'CONFLICTING' ? 'is-danger' : ''}`}>
-          <Icon name={stateIcon(detail as unknown as GitHubInboxItem)} size={14} />
+          <Icon name={stateIcon(detail)} size={14} />
           {merge}
         </span>
       </InfoSection>
@@ -2879,7 +2888,7 @@ function ChangesTab({
     <div className="cr-changes">
       <header className="cr-changes-header">
         <div className="cr-changes-title">
-          <Icon name={stateIcon(detail as unknown as GitHubInboxItem)} size={14} />
+          <Icon name={stateIcon(detail)} size={14} />
           <span>{detail.title}</span>
         </div>
         <div className="cr-changes-meta">
@@ -3102,7 +3111,7 @@ function TimelineTab({
   return (
     <div className="cr-timeline-page">
       <header className="cr-tab-title">
-        <Icon name={stateIcon(detail as unknown as GitHubInboxItem)} size={14} />
+        <Icon name={stateIcon(detail)} size={14} />
         <span>{detail.title}</span>
       </header>
       <div className="cr-timeline-scroll">

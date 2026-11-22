@@ -16,15 +16,28 @@
 [data-theme='dark'] .file-preview-toggle { background: var(--ref-control); box-shadow: 0 0 0 .5px #ffffff15, 0 8px 16px -4px #0000001f; }
 .file-content:has(.file-editor) { padding: 0; display: flex; overflow: hidden; }
 .file-editor { display: flex; width: 100%; height: 100%; min-height: 0; min-width: 0; padding-top: 10px; font: 12px/20px var(--ref-code-font-family); background: var(--ref-file-editor-surface); }
-.file-line-numbers { flex: 0 0 40px; width: 40px; padding: 0 8px; text-align: right; color: var(--ref-text-tertiary); overflow: hidden; user-select: none; }
-.file-editor textarea { border: 0; outline: none; resize: none; flex: 1; min-width: 0; height: 100%; font: inherit; line-height: inherit; white-space: pre; padding: 0 12px 12px 0; color: var(--ref-text); background: transparent; tab-size: 4; }
+.file-line-numbers { flex: 0 0 48px; width: 48px; padding: 0 10px 12px 6px; text-align: right; color: var(--ref-text-tertiary); overflow: hidden; user-select: none; }
+.file-editor-main { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.file-editor pre.file-editor-highlight { position: absolute; inset: 0; margin: 0; overflow: hidden; pointer-events: none; color: var(--ref-text); font: inherit; line-height: inherit; white-space: pre; overflow-wrap: normal; tab-size: 4; }
+.file-editor .file-editor-highlight > code { display: block; width: max-content; min-width: 100%; min-height: 100%; padding: 0 16px 12px 0; font: inherit; line-height: inherit; white-space: pre; overflow-wrap: normal; tab-size: 4; }
+.file-editor textarea { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0 16px 12px 0; border: 0; outline: none; resize: none; color: transparent; -webkit-text-fill-color: transparent; caret-color: var(--ref-text); background: transparent; font: inherit; line-height: inherit; white-space: pre; overflow-wrap: normal; tab-size: 4; overflow: auto; }
+.file-editor textarea:focus-visible { outline: none; }
+.file-editor textarea::selection { background: color-mix(in srgb, var(--ref-markdown-accent) 34%, transparent); -webkit-text-fill-color: transparent; }
+.file-editor-highlight :is(.hljs-comment, .hljs-quote) { color: var(--ref-markdown-syntax-comment); font-style: italic; }
+.file-editor-highlight :is(.hljs-keyword, .hljs-operator, .hljs-selector-tag) { color: var(--ref-markdown-syntax-keyword); }
+.file-editor-highlight :is(.hljs-literal, .hljs-number, .hljs-regexp) { color: var(--ref-markdown-syntax-literal); }
+.file-editor-highlight :is(.hljs-string, .hljs-doctag) { color: var(--ref-markdown-syntax-string); }
+.file-editor-highlight :is(.hljs-variable, .hljs-title, .hljs-type, .hljs-built_in) { color: var(--ref-markdown-syntax-variable); }
+.file-editor-highlight :is(.hljs-attr, .hljs-attribute, .hljs-selector-attr) { color: var(--ref-markdown-syntax-attribute); }
+.file-editor-highlight :is(.hljs-name, .hljs-symbol, .hljs-selector-class, .hljs-selector-id, .hljs-section) { color: var(--ref-markdown-syntax-name); }
+.file-editor-highlight :is(.hljs-meta, .hljs-punctuation, .hljs-subst) { color: var(--ref-text-secondary); }
 .file-image { flex: 1; display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 0; overflow: auto; }
 .file-image img { max-width: 100%; max-height: 100%; object-fit: contain; }
 .file-markdown { font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
 .file-markdown pre { background: var(--ref-sidebar-hover); padding: 12px; overflow: auto; border-radius: 8px; }
 .file-markdown table { border-collapse: collapse; }
 .file-markdown td, .file-markdown th { border: 1px solid var(--ref-border); padding: 6px 10px; }
-.file-markdown { padding: 12px 8px; font-family: var(--ref-font-family); }
+.file-markdown { padding: 12px 8px; }
 .file-markdown h1 { font-size: 20px; line-height: 28px; margin: 0 0 6px; font-weight: 600; }
 .file-markdown p { font-size: 14px; line-height: 22px; margin: 0 0 12px; }
 .file-content { background: var(--ref-surface); }
@@ -34,3 +47,295 @@
 
 .side-panel .file-content:has(.file-markdown) { background: var(--ref-surface); }
 .side-panel .file-markdown { color: var(--ref-markdown-text); }
+
+.file-panel.files-page {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-width) 0 minmax(0, 1fr);
+  width: 100%;
+  height: 100%;
+  background: var(--ref-surface);
+  transition: grid-template-columns 400ms cubic-bezier(.19, 1, .22, 1);
+}
+.app.sidebar-hidden .file-panel.files-page {
+  grid-template-columns: 0 0 minmax(0, 1fr);
+}
+.app[data-resizing='true'] .file-panel.files-page {
+  transition: none;
+}
+.file-page-sidebar {
+  grid-row: 1;
+  grid-column: 1;
+  position: relative;
+  display: flex;
+  width: var(--sidebar-width);
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  padding-top: var(--ref-titlebar-height, 46px);
+  background: var(--ref-sidebar-surface);
+  color: var(--ref-sidebar-text);
+  font-family: var(--sidebar-font-family, 'Sidebar PingFang', var(--ref-ui-font-family));
+  user-select: none;
+  visibility: visible;
+  transition: transform 400ms cubic-bezier(.19, 1, .22, 1), visibility 0s;
+}
+.file-page-sidebar::before {
+  content: '';
+  position: absolute;
+  inset: 51px auto 0 0;
+  width: 1px;
+  background: var(--ref-sidebar-hairline);
+  pointer-events: none;
+}
+.app.sidebar-hidden .file-page-sidebar {
+  transform: translateX(-100%);
+  visibility: hidden;
+  pointer-events: none;
+  transition: transform 400ms cubic-bezier(.19, 1, .22, 1), visibility 0s linear 400ms;
+}
+.file-page-resize-handle {
+  grid-row: 1;
+  grid-column: 2;
+}
+.app.sidebar-hidden .file-page-resize-handle {
+  pointer-events: none;
+  visibility: hidden;
+}
+.file-page-sidebar-header {
+  display: flex;
+  height: 46px;
+  flex: none;
+  align-items: center;
+  margin: 0 8px;
+  padding: 0 4px 0 8px;
+}
+.file-page-sidebar-header h1 {
+  margin: 0;
+  color: var(--ref-sidebar-title-text);
+  font-family: 'Echora Brand', 'Echora CJK', var(--ref-ui-font-family);
+  font-size: round(nearest, calc(18px * var(--ui-font-size, 14px) / 14px), 1px);
+  font-weight: 600;
+  line-height: 24px;
+}
+.file-page-sidebar > .workspace-file-tree.file-page-tree {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  flex: 1 1 auto;
+  min-height: 0;
+  border-left: 0;
+}
+.file-page-sidebar .file-page-tree .file-filter {
+  flex: 0 0 30px;
+  height: 30px;
+  margin: 0 8px 10px;
+  padding: 0 8px 0 10px;
+  gap: 8px;
+  border: 1px solid var(--ref-border);
+  border-radius: 10px;
+  background: var(--ref-settings-search);
+  color: var(--ref-sidebar-icon-muted);
+}
+.file-page-sidebar .file-page-tree .file-filter > .reference-icon {
+  margin-left: 0;
+  color: var(--ref-sidebar-icon-muted);
+}
+.file-page-sidebar .file-page-tree .file-filter input {
+  color: var(--ref-text);
+  font-size: round(nearest, calc(13px * var(--ui-font-size, 14px) / 14px), 1px);
+  line-height: 18px;
+}
+.file-page-sidebar .file-page-tree .file-filter > button {
+  border-radius: 6px;
+  color: var(--ref-sidebar-icon-muted);
+}
+.file-page-sidebar .file-page-tree .file-filter:focus-within {
+  border-color: color-mix(in srgb, var(--ref-accent) 55%, transparent);
+}
+.file-page-sidebar .file-page-tree .file-list {
+  flex: 1;
+  min-height: 0;
+  padding: 0 8px 12px;
+  scrollbar-gutter: stable;
+}
+.file-page-sidebar .file-page-tree .file-list::-webkit-scrollbar {
+  width: 11px;
+  background: transparent;
+}
+.file-page-sidebar .file-page-tree .file-list::-webkit-scrollbar-thumb {
+  border-left: 3px solid transparent;
+  border-right: 2px solid transparent;
+  background-clip: padding-box;
+  background-color: var(--ref-sidebar-hairline);
+}
+.file-page-sidebar .file-page-tree .file-list::-webkit-scrollbar-track {
+  margin: 3px 0 6px;
+  background: transparent;
+}
+.file-page-sidebar .file-page-tree .file-row {
+  height: 30px;
+  padding: 0 8px;
+  gap: 8px;
+  border-radius: 10px;
+  color: var(--ref-sidebar-text);
+  font-size: round(nearest, calc(14px * var(--ui-font-size, 14px) / 14px), 1px);
+  line-height: 20px;
+  font-weight: 430;
+}
+.file-page-sidebar .file-page-tree .file-row:hover {
+  background: var(--ref-sidebar-hover);
+}
+.file-page-sidebar .file-page-tree .file-row.selected {
+  background: var(--ref-sidebar-hover);
+  color: var(--ref-sidebar-title-text);
+}
+.file-page-sidebar .file-page-tree .file-tree-guide {
+  height: 30px;
+}
+.file-page-main {
+  grid-row: 1;
+  grid-column: 3;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  background: var(--ref-surface);
+  overflow: hidden;
+}
+.app.page-files:not(.sidebar-hidden) .file-page-main {
+  clip-path: inset(0 0 0 1px);
+}
+.files-page .file-page-main > .file-viewer-header {
+  height: var(--ref-titlebar-height, 46px);
+  flex: 0 0 var(--ref-titlebar-height, 46px);
+  padding: 0 12px;
+  gap: 8px;
+  background: var(--ref-surface);
+  border-bottom: 0;
+  -webkit-app-region: drag;
+  transition: padding-left 400ms cubic-bezier(.19, 1, .22, 1);
+}
+.app.sidebar-hidden .files-page .file-page-main > .file-viewer-header {
+  padding-left: 88px;
+  -webkit-app-region: no-drag;
+}
+.files-page .file-page-main > .file-viewer-header :is(button, .file-breadcrumb, .file-open-anchor, .file-open-menu) {
+  -webkit-app-region: no-drag;
+}
+.files-page .file-page-main .file-breadcrumb {
+  height: 28px;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--ref-text-secondary);
+  font-size: round(nearest, calc(14px * var(--ui-font-size, 14px) / 14px), 1px);
+  line-height: 20px;
+}
+.files-page .file-page-main .file-preview-toggle {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--ref-border);
+  border-radius: 10px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--ref-text);
+  font-size: round(nearest, calc(13px * var(--ui-font-size, 14px) / 14px), 1px);
+}
+.files-page .file-page-main .file-preview-toggle:hover {
+  background: var(--ref-sidebar-hover);
+}
+.files-page .file-page-main .file-open-split {
+  height: 28px;
+  border: 1px solid var(--ref-border);
+  border-radius: 10px;
+  background: transparent;
+  box-shadow: none;
+}
+.files-page .file-page-main .file-open-split button {
+  height: 26px;
+  padding: 0 6px 0 9px;
+  border-radius: 0;
+  font-size: round(nearest, calc(13px * var(--ui-font-size, 14px) / 14px), 1px);
+}
+.files-page .file-page-main .file-open-split button:last-child {
+  padding: 0 6px 0 3px;
+}
+.files-page .file-page-main .file-open-menu {
+  top: 34px;
+}
+.files-page .file-page-main > .panel-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--ref-border);
+  background: var(--ref-surface-under);
+}
+.files-page .file-page-main > .panel-error p {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+}
+.files-page .file-page-main > .panel-error .secondary-button {
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 10px;
+}
+.files-page .file-page-main > .file-content {
+  padding: 20px 24px 32px;
+  background: var(--ref-surface);
+}
+.files-page .file-page-main > .file-content:has(.file-editor) {
+  padding: 0;
+  background: var(--ref-surface);
+}
+.files-page .file-page-main .file-editor {
+  padding-top: 12px;
+  background: var(--ref-surface);
+}
+.files-page .file-page-main > .file-content:has(.file-image),
+.files-page .file-page-main > .file-content:has(.file-empty) {
+  display: flex;
+}
+.files-page .file-page-main .file-markdown {
+  width: min(100%, 784px);
+  margin: 0 auto;
+  padding: 8px 0 32px;
+}
+.files-page .file-page-main .file-line-numbers {
+  flex-basis: 56px;
+  width: 56px;
+  padding-right: 14px;
+}
+.files-page .file-page-main .file-empty {
+  min-height: 100%;
+}
+
+@media (max-width: 760px) {
+  .app:not(.sidebar-hidden) .file-panel.files-page {
+    grid-template-columns: minmax(200px, 38vw) 0 minmax(0, 1fr);
+  }
+  .file-page-sidebar {
+    width: 100%;
+  }
+  .files-page .file-page-main > .file-viewer-header {
+    padding-inline: 10px;
+  }
+  .app.sidebar-hidden .files-page .file-page-main > .file-viewer-header {
+    padding-left: 88px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .file-panel.files-page,
+  .file-page-sidebar,
+  .files-page .file-page-main > .file-viewer-header {
+    transition: none;
+  }
+}

@@ -1,5 +1,7 @@
 # Echora 未提交改动审查报告
 
+> **历史快照**：本文记录 2026-11-19 未提交改动树的审查结果，部分高优先级问题此后已修复，仅作审计记录保留。当前行为请以代码和最新文档为准。
+
 > 审查日期：2026-11-19  
 > 审查范围：`git status` 中全部未提交改动，包括 19 个修改文件，以及新增的 `desktop/`、`renderer/`、`scripts/`、`src/account.ts`、`src/conversation.ts`、`src/terminal.ts`、`src/workspace.ts` 和对应测试、构建配置。  
 > 基线：`npm run check` 通过；`npm test` 的 136 个测试全部通过；`npm run test:desktop` 在本机直接运行会因继承 provider 环境变量失败（见 M-37），清除这些变量后通过。

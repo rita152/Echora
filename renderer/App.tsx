@@ -18,7 +18,8 @@ import { abortPendingTasks, checkedPromptWithReferences, isPending, submitSessio
 import { CustomPage, SettingsPage } from './Pages';
 import { TasksPage, type CreateTaskInput, type CreateTaskResult } from './TasksPage';
 import { SidePanel, type PanelTab } from './SidePanel';
-import { useSession } from './use-session';
+import { FilePanel } from './WorkspaceFiles';
+import { isDisconnected, runningTaskId, streamErrorMessage, useSession } from './use-session';
 import { Icon } from './Icon';
 import type { ThemeMode } from './theme';
 import { SidebarProjects } from './SidebarProjects';
@@ -28,10 +29,10 @@ import { SidebarTooltipLayer } from './SidebarTooltip';
 import { PullRequestsPage } from './PullRequestsPage';
 import { assignSidebarSession, deriveSidebar, defaultSidebarPreferences, loadSidebarPreferences, moveSidebarItem, reconcileSidebarProjects, saveSidebarPreferences, sidebarProjectForPath, sidebarProjectName, SIDEBAR_STORAGE_KEY, type SidebarPreferences, type SidebarProject } from './sidebar-state';
 
-type Page = 'chat' | 'tasks' | 'custom' | 'pullRequests' | 'settings';
+type Page = 'chat' | 'tasks' | 'custom' | 'files' | 'pullRequests' | 'settings';
 type NavigationLocation = { page: 'chat'; sessionId: string }
   | { page: 'chat'; sessionId: null; projectId: string | null; sectionId: string | null; cwd: string }
-  | { page: 'tasks' | 'custom' | 'pullRequests' };
+  | { page: 'tasks' | 'custom' | 'files' | 'pullRequests' };
 
 function sameNavigationLocation(left: NavigationLocation | undefined, right: NavigationLocation): boolean {
   if (!left || left.page !== right.page) return false;
@@ -70,7 +71,10 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(true);
   const [sidebar, setSidebar] = useState(true);
-  const sidebarVisible = sidebar && page === 'chat';
+  const hasSidebar = page !== 'settings';
+  const sidebarOpen = sidebar;
+  const sidebarVisible = sidebarOpen && hasSidebar;
+  const chatSidebarVisible = sidebarOpen && page === 'chat';
   const [environmentDefaultOpen, setEnvironmentDefaultOpen] = useState(
     () => localStorage.getItem('echora.environmentDefaultOpen') === 'true',
   );
@@ -81,6 +85,7 @@ export function App() {
   const [searchMode, setSearchMode] = useState<ChatSearchMode>('chats');
   const [requestedFile, setRequestedFile] = useState<{ sessionId: string; path: string; kind: 'file' | 'directory'; requestId: number } | null>(null);
   const [draftFile, setDraftFile] = useState<{ cwd: string; path: string; kind: 'file' | 'directory'; requestId: number } | null>(null);
+  const [filesPath, setFilesPath] = useState<string | null>(null);
   const fileRequestSequence = useRef(0);
   const pendingHomeSession = useRef<{ signature: string; session: SessionRecord } | null>(null);
   const [projectDraftCwd, setProjectDraftCwd] = useState('');
@@ -118,6 +123,10 @@ export function App() {
   const currentWorkingProject = selected ? sidebarView.projectBySession.get(selected.id) ?? null : draftProject ?? null;
   const currentWorkingDirectory = selected?.cwd ?? workspaceCwd;
   const draftWorkspaceName = draftProject?.name ?? sidebarProjectName(draftDirectory);
+  const filesCwd = currentWorkingDirectory;
+  useEffect(() => {
+    setFilesPath(filesCwd ? localStorage.getItem(`echora.files.path.${filesCwd}`) : null);
+  }, [filesCwd]);
   const searchSessions = useMemo(() => [...sidebarView.pinned, ...sessions
     .filter(session => session.kind === 'orchestrator' && !sidebarPreferences.pinned.includes(session.id) && !sidebarPreferences.archived.includes(session.id))
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))], [sidebarView.pinned, sessions, sidebarPreferences]);
@@ -490,13 +499,23 @@ export function App() {
     app.dataset.resizing = 'true';
 
     const draggingSidebar = side === 'left';
-    const sidebarWidth = sidebar ? app.querySelector('.sidebar')!.getBoundingClientRect().width : 0;
+    const sidebarSelector = page === 'files'
+      ? '.file-page-sidebar'
+      : page === 'pullRequests'
+        ? '.cr-list-pane'
+        : page === 'tasks'
+          ? '.tasks-page-sidebar'
+          : page === 'custom'
+            ? '.custom-page-sidebar'
+            : '.sidebar';
+    const sidebarElement = app.querySelector(sidebarSelector);
+    const sidebarWidth = sidebarVisible && sidebarElement ? sidebarElement.getBoundingClientRect().width : 0;
     const initialWidth = draggingSidebar ? sidebarWidth : app.querySelector('.side-panel')!.getBoundingClientRect().width;
     const appWidth = app.clientWidth;
     const minWidth = draggingSidebar ? 288 : 320;
     const navigationRailWidth = 52;
     const maxWidth = Math.max(minWidth, draggingSidebar
-      ? Math.min(480, appWidth - navigationRailWidth - (rightPanel ? 320 : 0) - 384)
+      ? Math.min(480, appWidth - navigationRailWidth - (rightPanel && page === 'chat' ? 320 : 0) - 384)
       : appWidth - navigationRailWidth - sidebarWidth - 384);
     const widthProperty = draggingSidebar ? '--sidebar-width' : '--panel-width';
     const startX = event.clientX;
@@ -580,14 +599,14 @@ export function App() {
     >
       <div className="titlebar" aria-label="窗口工具栏">
         <div className="titlebar-leading">
-          {page === 'chat' && (
+          {hasSidebar && (
             <button
               className="titlebar-sidebar-toggle"
               aria-label="切换侧边栏"
               title="切换侧边栏"
               onClick={() => setSidebar((value) => !value)}
             >
-              <Icon name={sidebar ? 'sidebar-toggle' : 'sidebar-toggle-closed'} />
+              <Icon name={sidebarOpen ? 'sidebar-toggle' : 'sidebar-toggle-closed'} />
             </button>
           )}
           <div className="titlebar-history">
@@ -640,10 +659,11 @@ export function App() {
         onTasks={() => setPage('tasks')}
         onPlugins={() => setPage('custom')}
         onPullRequests={() => setPage('pullRequests')}
+        onFiles={() => setPage('files')}
         onSettings={() => setPage('settings')}
       />
         <>
-          <aside className={`sidebar ${archivedSidebarOpen ? 'sidebar-archived' : ''}`} aria-label="主导航" aria-hidden={!sidebarVisible} inert={!sidebarVisible}>
+          <aside className={`sidebar ${archivedSidebarOpen ? 'sidebar-archived' : ''}`} aria-label="主导航" aria-hidden={!chatSidebarVisible} inert={!chatSidebarVisible}>
             <div className="sidebar-brand">
               <div className="sidebar-brand-mode" title="Echora">
                 <strong>Echora</strong>
@@ -684,7 +704,7 @@ export function App() {
               onNewInSection={id => { startDraft(null); setDraftSectionId(id); }}
               activityOpen={activityOpen}
               createProjectRequest={createProjectRequest}
-              transientBlocked={searchOpen || !sidebarVisible}
+              transientBlocked={searchOpen || !chatSidebarVisible}
               onProjectSelect={project => { setDraftSectionId(null); selectProject(project); }}
               onOpen={openSession} onNew={startDraft} refreshSessions={refreshSessions}
               archivedOpen={archivedSidebarOpen} onCloseArchived={() => setArchivedSidebarOpen(false)}
@@ -711,8 +731,27 @@ export function App() {
           <div className="welcome">
             <Icon name="home-mark" size={56} />
           </div>
+        ) : page === 'files' ? (
+          <FilePanel
+            key={`files:${selected?.id ?? filesCwd}`}
+            sessionId={selected?.id ?? null}
+            cwd={filesCwd}
+            active
+            layout="page"
+            sidebarOpen={sidebarOpen}
+            onResizeSidebar={(event) => resize(event, 'left')}
+            readOnly={selected?.kind === 'worker'}
+            documentPath={filesPath}
+            requestedFile={selected ? (requestedFile?.sessionId === selected.id ? requestedFile : null) : draftFile?.cwd === filesCwd ? draftFile : null}
+            onTitle={path => {
+              setFilesPath(path);
+              localStorage.setItem(`echora.files.path.${filesCwd}`, path);
+            }}
+          />
         ) : page === 'pullRequests' ? (
           <PullRequestsPage projects={sidebarPreferences.projects} sessions={sessions} clientId={bootstrap?.clientId ?? ''} selectedProjectId={draftProjectId}
+            listOpen={sidebarOpen}
+            onResizeSidebar={(event) => resize(event, 'left')}
             onProjectChange={id => {
               setDraftSectionId(null);
               selectProject(sidebarPreferences.projects.find(project => project.id === id));
@@ -724,6 +763,8 @@ export function App() {
             sessions={sessions.filter(session => !sidebarPreferences.archived.includes(session.id))}
             tasks={tasks}
             initialProjectId={draftProjectId}
+            sidebarOpen={sidebarOpen}
+            onResizeSidebar={(event) => resize(event, 'left')}
             onRefresh={refreshSessions}
             onOpen={openSession}
             onCreateTask={createPanelTask}
@@ -753,7 +794,11 @@ export function App() {
             }}
           />
         ) : page === 'custom' ? (
-          <CustomPage session={selected} />
+          <CustomPage
+            session={selected}
+            sidebarOpen={sidebarOpen}
+            onResizeSidebar={(event) => resize(event, 'left')}
+          />
         ) : page === 'settings' && bootstrap ? (
           <SettingsPage
             bootstrap={bootstrap}
@@ -852,11 +897,11 @@ export function App() {
                 )}
               </div>
             </header>
-            {(feed.error || (!feed.loading && feed.status?.state === 'disconnected')) && (
+            {isDisconnected(feed) && (
               <div className="stream-error" role="alert">
                 <CircleAlert size={14} />
                 <span>
-                  {feed.error ?? (feed.status?.state === 'disconnected' ? feed.status.error : '')}
+                  {streamErrorMessage(feed)}
                 </span>
                 <button onClick={feed.reconnect}>重新连接</button>
               </div>
@@ -865,7 +910,7 @@ export function App() {
               key={`conversation:${selected.id}`}
               entries={feed.entries}
               loading={feed.loading}
-              runningTaskId={feed.tasks.find((task) => task.status === 'running')?.id ?? null}
+              runningTaskId={runningTaskId(feed.tasks)}
             />
             <Composer
               key={`composer:${selected.id}`}
@@ -906,12 +951,14 @@ export function App() {
         onNewChat={() => startDraft(draftProject ?? null)}
         onOpenFolder={() => setCreateProjectRequest(value => value + 1)}
         onOpenFile={({ sessionId, cwd, path, kind }) => {
+          setFilesPath(path);
+          localStorage.setItem(`echora.files.path.${cwd}`, path);
           if (sessionId === null) setDraftFile({ cwd, path, kind, requestId: ++fileRequestSequence.current });
           else {
             openSession(sessionId);
             setRequestedFile({ sessionId, path, kind, requestId: ++fileRequestSequence.current });
           }
-          openPanelTab('files');
+          setPage('files');
         }} />}
       <SidebarTooltipLayer />
     </div></ComposerModels>

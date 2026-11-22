@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { StreamStatus } from '../desktop/contracts.js';
+import type { TaskSummary } from '../src/domain.js';
 import { ConversationProjector, updatesConversationList, type ConversationView } from '../src/conversation.js';
 
 interface SessionFeed extends ConversationView {
@@ -20,6 +21,18 @@ const emptyFeed: SessionFeed = {
   id: null, entries: [], tasks: [], loading: false, error: null, status: null, lastListUpdateId: null,
 };
 const recentSessionLimit = 5;
+
+export function isDisconnected(feed: Pick<SessionFeed, 'error' | 'loading' | 'status'>): boolean {
+  return Boolean(feed.error) || (!feed.loading && feed.status?.state === 'disconnected');
+}
+
+export function streamErrorMessage(feed: Pick<SessionFeed, 'error' | 'status'>): string {
+  return feed.error ?? (feed.status?.state === 'disconnected' ? feed.status.error : '');
+}
+
+export function runningTaskId(tasks: ReadonlyArray<Pick<TaskSummary, 'id' | 'status'>>): string | null {
+  return tasks.find(task => task.status === 'running')?.id ?? null;
+}
 
 export function useSession(sessionId: string | null) {
   const cache = useRef(new Map<string, CachedConversation>());

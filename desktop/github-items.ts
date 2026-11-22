@@ -20,6 +20,7 @@ import type {
 } from './contracts.js';
 
 const run = promisify(execFile);
+const pullRequestSummaryFields = 'number,title,url,state,isDraft,author,createdAt,updatedAt,headRefName,baseRefName,labels,comments,reviewRequests,assignees';
 const actorSchema = z.object({
   login: z.string().min(1),
   name: z.string().nullish(),
@@ -404,13 +405,12 @@ function annotateStacks<T extends PullRequestStackEntry>(
 export async function listGitHubInbox(path: string): Promise<GitHubInboxList> {
   const repository = await resolveRepository(path);
   if (!repository) return { status: 'unavailable', reason: 'not-repository' };
-  const prFields = 'number,title,url,state,isDraft,author,createdAt,updatedAt,headRefName,baseRefName,labels,comments,reviewRequests,assignees';
   const issueFields = 'number,title,url,state,stateReason,author,createdAt,updatedAt,closedAt,labels,assignees,comments';
   const prStates = ['open', 'closed', 'merged'] as const;
   const issueStates = ['open', 'closed'] as const;
   const [prResults, issueResults, viewerResult] = await Promise.all([
     Promise.allSettled(prStates.map(state => gh([
-      'pr', 'list', '--repo', repository.argument, '--state', state, '--limit', '51', '--json', prFields,
+      'pr', 'list', '--repo', repository.argument, '--state', state, '--limit', '51', '--json', pullRequestSummaryFields,
     ], path))),
     Promise.allSettled(issueStates.map(state => gh([
       'issue', 'list', '--repo', repository.argument, '--state', state, '--limit', '51', '--json', issueFields,
@@ -495,7 +495,6 @@ function reviewDecision(value: string | null | undefined): PullRequestDetail['re
 export async function getPullRequest(path: string, number: number): Promise<PullRequestDetail> {
   const repository = await requireRepository(path);
   const [owner = '', name = ''] = repository.label.split('/');
-  const openPullRequestFields = 'number,title,url,state,isDraft,author,createdAt,updatedAt,headRefName,baseRefName,labels,comments,reviewRequests,assignees';
   const reviewThreadQuery = `query EchoraReviewThreads($owner: String!, $name: String!, $number: Int!) {
     repository(owner: $owner, name: $name) {
       pullRequest(number: $number) {
@@ -527,7 +526,7 @@ export async function getPullRequest(path: string, number: number): Promise<Pull
       .then(value => ({ status: 'fulfilled' as const, value }))
       .catch(() => ({ status: 'rejected' as const })),
     gh(['pr', 'list', '--repo', repository.argument, '--state', 'open', '--limit', '100', '--json',
-      openPullRequestFields,
+      pullRequestSummaryFields,
     ], path)
       .then(value => z.array(prSummarySchema).parse(JSON.parse(value)))
       .then(value => ({ status: 'fulfilled' as const, value }))

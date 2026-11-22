@@ -1,14 +1,14 @@
 import { createServer, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-export type ModelReply = (
+type ModelReply = (
   | { type: 'text'; text: string }
   | { type: 'tool'; name: string; arguments: Record<string, unknown>; text?: string; reasoning?: string; waitAfterReasoning?: Promise<void> }
   | { type: 'hold'; text: string }
   | { type: 'error'; message: string }
 ) & { usage?: { promptTokens: number; completionTokens: number; cacheRead: number; cacheWrite: number }; waitBeforeReply?: Promise<void> };
 
-export interface ModelRequest {
+interface ModelRequest {
   model: string;
   messages: Array<{ role: string; content: unknown; tool_call_id?: string }>;
   tools?: unknown[];

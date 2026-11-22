@@ -226,6 +226,7 @@ test('desktop connects a real server and restores workspace, terminal, conversat
     await writeFile(join(cwd, 'greeting.txt'), 'before desktop\n');
     await writeFile(join(cwd, 'format.txt'), '\ufefffirst\r\nsecond\r\n');
     await writeFile(join(cwd, 'anchors.md'), '[same document](#same-document)\n');
+    await writeFile(join(cwd, 'example.ts'), "export const greeting: string = 'Hello';\n");
     await writeFile(join(cwd, 'pixel.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9V0AAAAASUVORK5CYII=', 'base64'));
     await run('git', ['init', cwd]);
     await run('git', ['-C', cwd, 'add', '.']);
@@ -376,18 +377,68 @@ async function runDesktopFlow(page: Page, desktop: ElectronApplication, cwd: str
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: '展开工作区', exact: true }).click();
   await expect(page.getByRole('tab', { name: '新标签页', exact: true })).toBeVisible();
-  await expect(page.locator('.chat-new')).toHaveCount(0);
-  await page.getByRole('button', { name: '文件', exact: true }).click();
-  await expect(page.getByRole('tab', { name: '文件', exact: true })).toBeVisible();
+  await page.getByRole('navigation', { name: '应用导航', exact: true }).getByRole('button', { name: '文件', exact: true }).click();
+  await expect(page.locator('.files-page')).toBeVisible();
+  await expect(page.locator('.file-page-sidebar-header')).toHaveText('文件');
+  const filesLayout = await page.evaluate(() => {
+    const sidebar = document.querySelector('.file-page-sidebar')!;
+    const tree = document.querySelector('.file-page-tree')!;
+    const header = document.querySelector('.file-page-main > .file-viewer-header')!;
+    const leading = document.querySelector('.titlebar-leading')!;
+    const history = document.querySelector('.titlebar-history')!;
+    const sidebarRect = sidebar.getBoundingClientRect();
+    const treeRect = tree.getBoundingClientRect();
+    const headerRect = header.getBoundingClientRect();
+    const leadingRect = leading.getBoundingClientRect();
+    const historyRect = history.getBoundingClientRect();
+    return {
+      sidebarX: Math.round(sidebarRect.x),
+      sidebarY: Math.round(sidebarRect.y),
+      sidebarWidth: Math.round(sidebarRect.width),
+      sidebarBeforeTop: getComputedStyle(sidebar, '::before').top,
+      treeWidth: Math.round(treeRect.width),
+      treeHeight: Math.round(treeRect.height),
+      headerY: Math.round(headerRect.y),
+      headerHeight: Math.round(headerRect.height),
+      headerAppRegion: getComputedStyle(header).getPropertyValue('-webkit-app-region'),
+      leadingX: Math.round(leadingRect.x),
+      historyX: Math.round(historyRect.x),
+    };
+  });
+  expect(filesLayout.sidebarX).toBe(52);
+  expect(filesLayout.sidebarY).toBe(0);
+  expect(filesLayout.sidebarWidth).toBe(288);
+  expect(filesLayout.sidebarBeforeTop).toBe('51px');
+  expect(filesLayout.treeWidth).toBe(288);
+  expect(filesLayout.treeHeight).toBeGreaterThan(400);
+  expect(filesLayout.headerY).toBe(0);
+  expect(filesLayout.headerHeight).toBe(46);
+  expect(filesLayout.headerAppRegion).toBe('drag');
+  expect(filesLayout.leadingX).toBe(88);
+  expect(filesLayout.historyX).toBe(266);
+  const filesSidebarToggle = page.getByRole('button', { name: '切换侧边栏', exact: true });
+  const toggleBounds = await filesSidebarToggle.boundingBox();
+  if (!toggleBounds) throw new Error('Missing file sidebar toggle bounds');
+  const togglePoint = {
+    x: Math.round(toggleBounds.x + toggleBounds.width / 2),
+    y: Math.round(toggleBounds.y + toggleBounds.height / 2),
+  };
+  await clickWindowContent(desktop, togglePoint);
+  await expect(page.locator('.app')).toHaveClass(/sidebar-hidden/);
+  await expect(page.locator('.file-page-sidebar')).toHaveAttribute('aria-hidden', 'true');
+  expect(await page.locator('.file-page-main > .file-viewer-header').evaluate(
+    element => getComputedStyle(element).getPropertyValue('-webkit-app-region'),
+  )).toBe('no-drag');
+  await clickWindowContent(desktop, { x: togglePoint.x + 6, y: togglePoint.y });
+  await expect(page.locator('.app')).not.toHaveClass(/sidebar-hidden/);
+  await expect(page.locator('.file-page-sidebar')).toHaveAttribute('aria-hidden', 'false');
 
   await page.getByRole('treeitem', { name: 'format.txt', exact: true }).click();
   const fileEditor = page.getByRole('textbox', { name: '文件内容', exact: true }).filter({ visible: true });
   await expect(fileEditor).toHaveValue('first\nsecond\n');
   await fileEditor.fill('first\nupdated\n');
-  await page.getByRole('button', { name: '收起工作区', exact: true }).click();
+  await expect(page.locator('.file-save-status')).toHaveText('已自动保存');
   await expect.poll(() => readFile(join(cwd, 'format.txt'), 'utf8')).toBe('\ufefffirst\r\nupdated\r\n');
-  await page.getByRole('button', { name: '展开工作区', exact: true }).click();
-  await expect(fileEditor).toHaveValue('first\nupdated\n');
 
   await page.getByRole('treeitem', { name: 'anchors.md', exact: true }).click();
   const documentUrl = page.url();
@@ -397,10 +448,44 @@ async function runDesktopFlow(page: Page, desktop: ElectronApplication, cwd: str
     location.hash = 'same-document';
   });
   expect((await page.evaluate(() => window.echora.bootstrap())).device.id).toBe('local');
+  await page.getByRole('treeitem', { name: 'example.ts', exact: true }).click();
+  await expect(page.locator('.file-editor-highlight .hljs-keyword').first()).toBeVisible();
+  expect(await page.locator('.file-editor').first().evaluate((editor) => {
+    const lineNumbers = editor.querySelector<HTMLElement>('.file-line-numbers')!;
+    const highlight = editor.querySelector<HTMLElement>('.file-editor-highlight')!;
+    const code = editor.querySelector<HTMLElement>('.file-editor-highlight > code')!;
+    const textarea = editor.querySelector<HTMLTextAreaElement>('textarea')!;
+    const metrics = (element: HTMLElement) => {
+      const style = getComputedStyle(element);
+      const rect = element.getBoundingClientRect();
+      return {
+        fontFamily: style.fontFamily,
+        fontSize: style.fontSize,
+        lineHeight: style.lineHeight,
+        top: Math.round(rect.top * 100) / 100,
+      };
+    };
+    const base = metrics(textarea);
+    return {
+      fontSize: base.fontSize,
+      lineHeight: base.lineHeight,
+      lineNumbersMatch: JSON.stringify(metrics(lineNumbers)) === JSON.stringify(base),
+      highlightMatch: JSON.stringify(metrics(highlight)) === JSON.stringify(base),
+      codeMatch: JSON.stringify(metrics(code)) === JSON.stringify(base),
+      leftMatch: Math.round(code.getBoundingClientRect().left * 100) === Math.round(textarea.getBoundingClientRect().left * 100),
+    };
+  })).toEqual({
+    fontSize: '12px',
+    lineHeight: '20px',
+    lineNumbersMatch: true,
+    highlightMatch: true,
+    codeMatch: true,
+    leftMatch: true,
+  });
   await page.getByRole('treeitem', { name: 'greeting.txt', exact: true }).click();
-  await page.getByRole('button', { name: '关闭anchors.md标签页', exact: true }).click();
-  await page.getByRole('button', { name: '关闭format.txt标签页', exact: true }).click();
   await expect(page.locator('.file-content')).toContainText('after desktop');
+  await page.getByRole('button', { name: '返回', exact: true }).click();
+  await expect(page.locator('.chat-title')).toHaveText('Desktop integration');
   const composer = page.locator('.workspace').getByLabel('消息输入');
   await composer.fill('@greet');
   const picker = page.locator('.workspace-picker');
@@ -620,14 +705,16 @@ async function runDesktopFlow(page: Page, desktop: ElectronApplication, cwd: str
   await expect(page.getByRole('tabpanel', { name: '变更', exact: true })).toContainText('after desktop');
   await page.screenshot({ path: test.info().outputPath('desktop-workspace.png') });
   await copyFile(test.info().outputPath('desktop-workspace.png'), '/tmp/echora-desktop-workspace.png');
-  await addWorkspaceTool(page, '文件');
+  await page.getByRole('navigation', { name: '应用导航', exact: true }).getByRole('button', { name: '文件', exact: true }).click();
   await page.getByRole('treeitem', { name: 'pixel.png', exact: true }).click();
   await expect(page.getByRole('img', { name: 'pixel.png', exact: true })).toBeVisible();
   await expect.poll(async () => page.getByRole('img', { name: 'pixel.png', exact: true }).evaluate(image => (image as HTMLImageElement).naturalWidth)).toBe(1);
+  await page.getByRole('button', { name: '返回', exact: true }).click();
 
   await addWorkspaceTool(page, '浏览器');
-  await page.getByLabel('浏览器地址').fill(browserUrl);
-  await page.getByLabel('浏览器地址').press('Enter');
+  const activeBrowser = page.locator('.panel-tool-content:not([hidden])');
+  await activeBrowser.getByLabel('浏览器地址').fill(browserUrl);
+  await activeBrowser.getByLabel('浏览器地址').press('Enter');
   await expect.poll(async () => desktop.evaluate(({ webContents }, url) =>
     webContents.getAllWebContents().find(contents => contents.getURL() === url)?.getTitle(), browserUrl)).toBe('Echora browser fixture');
   expect(await desktop.evaluate(async ({ webContents }, url) =>
@@ -641,7 +728,7 @@ async function runDesktopFlow(page: Page, desktop: ElectronApplication, cwd: str
   await expect.poll(() => desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.contentView.children.length)).toBe(childCount - 1);
   await page.getByRole('button', { name: '取消', exact: true }).click();
   await expect.poll(() => desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.contentView.children.length)).toBe(childCount);
-  await expect(page.getByLabel('浏览器地址')).toHaveValue(browserUrl);
+  await expect(activeBrowser.getByLabel('浏览器地址')).toHaveValue(browserUrl);
 
   await addWorkspaceTool(page, '讨论');
   await expect(page.locator('.side-chat').getByLabel('消息输入', { exact: true })).toBeVisible();
@@ -703,14 +790,24 @@ async function runDesktopFlow(page: Page, desktop: ElectronApplication, cwd: str
   await expect(restoredTerminal.locator('.xterm-rows')).toContainText('terminal-resume-43');
   await page.getByRole('button', { name: '任务面板', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Kanban', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: '切换侧边栏', exact: true })).toHaveCount(0);
-  await expect(page.locator('.app')).toHaveClass(/sidebar-hidden/);
-  expect((await page.locator('.workspace').boundingBox())?.x).toBe(52);
+  await expect(page.getByRole('button', { name: '切换侧边栏', exact: true })).toBeVisible();
+  await expect(page.locator('.app')).not.toHaveClass(/sidebar-hidden/);
+  expect(Math.round((await page.locator('.tasks-page-sidebar').boundingBox())?.x ?? 0)).toBe(52);
+  expect(Math.round((await page.locator('.tasks-page-sidebar').boundingBox())?.width ?? 0)).toBe(288);
   await expect(page.locator('.tasks-page')).toContainText('Continue after server restart');
+  await page.getByRole('button', { name: '切换侧边栏', exact: true }).click();
+  await expect(page.locator('.app')).toHaveClass(/sidebar-hidden/);
+  await expect(page.locator('.tasks-page-sidebar')).toBeHidden();
   await page.getByRole('button', { name: '插件', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Custom', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: '切换侧边栏', exact: true })).toHaveCount(0);
-  expect((await page.locator('.workspace').boundingBox())?.x).toBe(52);
+  await expect(page.getByRole('button', { name: '切换侧边栏', exact: true })).toBeVisible();
+  await expect(page.locator('.app')).toHaveClass(/sidebar-hidden/);
+  await expect(page.locator('.custom-page-sidebar')).toBeHidden();
+  await page.getByRole('button', { name: '切换侧边栏', exact: true }).click();
+  await expect(page.locator('.app')).not.toHaveClass(/sidebar-hidden/);
+  await expect(page.locator('.custom-page-sidebar')).toBeVisible();
+  await expect.poll(async () => Math.round((await page.locator('.custom-page-sidebar').boundingBox())?.x ?? 0)).toBe(52);
+  expect(Math.round((await page.locator('.custom-page-sidebar').boundingBox())?.width ?? 0)).toBe(288);
   await page.getByRole('button', { name: '设置', exact: true }).click();
   await expect(page.getByRole('heading', { name: '设置', exact: true })).toBeVisible();
   await page.locator('.reference-settings-navigation').getByRole('button', { name: '外观', exact: true }).click();
@@ -738,6 +835,33 @@ async function runDesktopFlow(page: Page, desktop: ElectronApplication, cwd: str
     try { await window.echora.request('POST', `/sessions/${id}/prompts`, { clientId: 'e2e', text: 'Rejected direct instruction' }); return 'accepted'; }
     catch (error) { return String(error); }
   }, worker.id)).toContain('read-only');
+
+  await page.getByRole('navigation', { name: '应用导航', exact: true }).getByRole('button', { name: '拉取请求', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Code review', exact: true })).toBeVisible();
+  const reviewToggle = page.getByRole('button', { name: '切换侧边栏', exact: true });
+  const reviewList = page.locator('.cr-list-pane');
+  const detailBefore = await page.locator('.cr-detail-pane').boundingBox();
+  await expect(reviewToggle).toBeVisible();
+  await expect(reviewList).toBeVisible();
+  await reviewToggle.click();
+  await expect(page.locator('.pull-requests-page')).toHaveClass(/list-hidden/);
+  await expect(reviewList).toBeHidden();
+  const detailAfter = await page.locator('.cr-detail-pane').boundingBox();
+  expect(detailAfter!.width).toBeGreaterThan(detailBefore!.width);
+  await reviewToggle.click();
+  await expect(page.locator('.pull-requests-page')).not.toHaveClass(/list-hidden/);
+  await expect(reviewList).toBeVisible();
+  await page.getByRole('navigation', { name: '应用导航', exact: true }).getByRole('button', { name: '首页', exact: true }).click();
+  await expect(page.locator('.recent-section')).toBeVisible();
+}
+
+async function clickWindowContent(desktop: ElectronApplication, point: { x: number; y: number }): Promise<void> {
+  await desktop.evaluate(({ BrowserWindow }, point) => {
+    const contents = BrowserWindow.getAllWindows()[0]!.webContents;
+    contents.sendInputEvent({ type: 'mouseMove', ...point });
+    contents.sendInputEvent({ type: 'mouseDown', ...point, button: 'left', clickCount: 1 });
+    contents.sendInputEvent({ type: 'mouseUp', ...point, button: 'left', clickCount: 1 });
+  }, point);
 }
 
 async function verifySidebarChatPlacement(page: Page, cwd: string, model: Awaited<ReturnType<typeof startLocalModel>>) {
@@ -788,7 +912,7 @@ async function verifySidebarChatPlacement(page: Page, cwd: string, model: Awaite
 async function addWorkspaceTool(page: Page, name: string): Promise<void> {
   await page.getByRole('button', { name: '新标签页', exact: true }).click();
   if (name === '浏览器') {
-    await expect(page.getByRole('tab', { name: '新标签页', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('tab', { name: '新标签页', exact: true }).last()).toHaveAttribute('aria-selected', 'true');
     return;
   }
   const toolName = name === 'Diff' ? '变更' : name;

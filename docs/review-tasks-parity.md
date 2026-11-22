@@ -35,7 +35,7 @@ GitHub 数据由 `desktop/github-items.ts` 通过 `gh` 读取。列表同时读�
 
 - `npm run check`
 - `npm run build`
-- `npm test`：159/159。
+- `npm test`：运行完整单元测试，通过数随代码与运行环境变化，以实际输出为准。
 - `npx playwright test`：3/3。
 - Playwright UI 验收：25 项通过，无 console error 或 page error。覆盖两个面板的菜单、筛选、Pin、粘贴链接、Changes、Timeline、Review 入口、Side chat、Send to agent、清单窄屏、浅深色、List quick add、F2 重命名、详情编辑、右键菜单、mention/command 菜单、项目钻取和 New task 快捷键。
 

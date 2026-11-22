@@ -56,6 +56,51 @@ export interface LocalTask {
   branch?: string | null;
 }
 
+export function baseLocalTask(fields: {
+  id: string;
+  title: string;
+  projectId: string | null;
+  status: TaskColumn;
+  draftPrompt: string;
+  createdAt: string;
+  goal?: string | null;
+  draftImages?: Array<{ name: string; dataUrl: string }>;
+  draftEnvironment?: 'local' | 'worktree';
+  mode?: TaskMode;
+  permission?: TaskPermission;
+  model?: string | null;
+  modelLabel?: string | null;
+  thinkingLevel?: string | null;
+  fastMode?: boolean;
+}): LocalTask {
+  return {
+    id: fields.id,
+    title: fields.title,
+    notes: '',
+    status: fields.status,
+    projectId: fields.projectId,
+    priority: 'none',
+    dueDate: null,
+    sessionId: null,
+    taskId: null,
+    draftPrompt: fields.draftPrompt,
+    attention: [],
+    error: null,
+    createdAt: fields.createdAt,
+    updatedAt: fields.createdAt,
+    completedAt: null,
+    goal: fields.goal ?? null,
+    draftImages: fields.draftImages,
+    draftEnvironment: fields.draftEnvironment,
+    mode: fields.mode,
+    permission: fields.permission,
+    model: fields.model,
+    modelLabel: fields.modelLabel,
+    thinkingLevel: fields.thinkingLevel,
+    fastMode: fields.fastMode,
+  };
+}
+
 export interface TaskMetadataOverride {
   title?: string;
   notes?: string;
@@ -353,7 +398,7 @@ function attentionForTask(task: TaskSummary): TaskAttention[] {
   return [];
 }
 
-function latestTaskBySession(tasks: readonly TaskSummary[]): Map<string, TaskSummary> {
+export function latestTaskBySession(tasks: readonly TaskSummary[]): Map<string, TaskSummary> {
   const latest = new Map<string, TaskSummary>();
   for (const task of tasks) {
     const current = latest.get(task.sessionId);
@@ -390,23 +435,23 @@ export function buildBoardCards({
     cards.push({
       id,
       kind: 'session',
-      title: override.title ?? task?.title ?? session.title,
+      title: override.title ?? task.title ?? session.title,
       notes: override.notes ?? '',
       status: override.status ?? sessionStatus(task),
       projectId,
       priority: override.priority ?? 'none',
       dueDate: override.dueDate ?? null,
       sessionId: session.id,
-      taskId: task?.id ?? null,
+      taskId: task.id,
       draftPrompt: '',
       attention: override.attention ?? attentionForTask(task),
-      error: task?.error ?? null,
-      createdAt: task?.createdAt ?? session.createdAt,
-      updatedAt: task?.finishedAt ?? task?.createdAt ?? session.updatedAt,
+      error: task.error ?? null,
+      createdAt: task.createdAt,
+      updatedAt: task.finishedAt ?? task.createdAt ?? session.updatedAt,
       completedAt: override.completedAt !== undefined
         ? override.completedAt
-        : sessionStatus(task) === 'done' ? task?.finishedAt ?? session.updatedAt : null,
-      taskStatus: task?.status ?? null,
+        : sessionStatus(task) === 'done' ? task.finishedAt ?? session.updatedAt : null,
+      taskStatus: task.status,
       modelProvider: session.model?.provider ?? null,
       model: session.model ? `${session.model.provider}/${session.model.modelId}` : null,
       modelLabel: session.model?.modelId ?? null,

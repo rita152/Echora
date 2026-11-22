@@ -26,6 +26,17 @@ async function fixture(t: TestContext) {
 
 const nodeCommand = (code: string) => `'${process.execPath.replaceAll("'", "'\\''")}' -e '${code.replaceAll("'", "'\\''")}'`;
 
+async function waitForTerminalPid(store: Store, sessionId: string, message: string) {
+  let pid: number | undefined;
+  for (let attempt = 0; attempt < 100 && !pid; attempt++) {
+    const output = store.listEvents(sessionId, 0).find(event => event.type === 'terminal.output');
+    if (output) pid = Number((output.data as { chunk: string }).chunk);
+    if (!pid) await delay(10);
+  }
+  assert.ok(pid, message);
+  return pid;
+}
+
 test('selecting a model during a response applies it to the next prompt', async t => {
   const root = await mkdtemp(join(tmpdir(), 'echora-model-selection-'));
   const agentDir = join(root, 'agent');
@@ -191,6 +202,8 @@ test('renames sessions and exposes workspace reads through the authenticated API
   await writeFile(join(cwd, 'README.md'), '桌面工作台');
   const tree = await app.inject({ method: 'GET', url: `/sessions/${session.id}/workspace/tree`, headers });
   assert.equal(tree.json<{ entries: unknown[] }>().entries.length, 1);
+  const summary = await app.inject({ method: 'GET', url: `/sessions/${session.id}/workspace/summary`, headers });
+  assert.deepEqual(summary.json(), { files: 1, directories: 0, truncated: false });
   const file = await app.inject({ method: 'GET', url: `/sessions/${session.id}/workspace/file?path=README.md`, headers });
   assert.equal(file.json<{ content: string }>().content, '桌面工作台');
   assert.equal((await app.inject({ method: 'GET', url: `/sessions/${session.id}/workspace/file?path=../secret`, headers })).statusCode, 403);
@@ -230,13 +243,7 @@ test('terminal stop kills the running command, rejects cross-session control and
   const conflicting = await app.inject({ method: 'POST', url: `/sessions/${session.id}/terminal`, headers, payload: { command: 'echo conflict' } });
   assert.equal(conflicting.statusCode, 409);
   assert.equal((await app.inject({ method: 'POST', url: `/sessions/${other.id}/terminal/${record.id}/stop`, headers })).statusCode, 404);
-  let pid: number | undefined;
-  for (let attempts = 0; attempts < 100 && !pid; attempts++) {
-    const output = store.listEvents(session.id, 0).find(event => event.type === 'terminal.output');
-    if (output) pid = Number((output.data as { chunk: string }).chunk);
-    if (!pid) await delay(10);
-  }
-  assert.ok(pid, 'command never started');
+  const pid = await waitForTerminalPid(store, session.id, 'command never started');
   const stopped = await app.inject({ method: 'POST', url: `/sessions/${session.id}/terminal/${record.id}/stop`, headers });
   assert.equal(stopped.json<TerminalRecord>().status, 'aborted');
   assert.throws(() => process.kill(pid!, 0), (error: unknown) => (error as NodeJS.ErrnoException).code === 'ESRCH');
@@ -277,13 +284,7 @@ test('terminal stop also kills a descendant that ignores SIGTERM and closes its 
   const command = nodeCommand(`const {spawn}=require("node:child_process"); const child=spawn(process.execPath,["-e",${JSON.stringify(descendantCode)}],{stdio:"ignore"});setTimeout(()=>{process.stdout.write(String(child.pid));setInterval(()=>{},1000)},150);`);
   const response = await app.inject({ method: 'POST', url: `/sessions/${session.id}/terminal`, headers, payload: { command } });
   const terminal = response.json<TerminalRecord>();
-  let pid: number | undefined;
-  for (let attempt = 0; attempt < 100 && !pid; attempt++) {
-    const output = store.listEvents(session.id, 0).find(event => event.type === 'terminal.output');
-    if (output) pid = Number((output.data as { chunk: string }).chunk);
-    if (!pid) await delay(10);
-  }
-  assert.ok(pid, 'descendant did not start');
+  const pid = await waitForTerminalPid(store, session.id, 'descendant did not start');
   t.after(() => {
     try { process.kill(pid!, 'SIGKILL'); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }

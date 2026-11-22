@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { HttpError } from '../src/errors.js';
-import { workspaceDiff, workspaceFile, workspaceSearch, workspaceTree, workspaceSave } from '../src/workspace.js';
+import { workspaceDiff, workspaceFile, workspaceSearch, workspaceSummary, workspaceTree, workspaceSave } from '../src/workspace.js';
 
 const run = promisify(execFile);
 
@@ -73,6 +73,17 @@ test('caps search results at 50 paths', async t => {
   const { cwd } = await fixture(t);
   await Promise.all(Array.from({ length: 75 }, (_, index) => writeFile(join(cwd, `file-${index}.txt`), 'x')));
   assert.equal((await workspaceSearch(cwd, 'file')).length, 50);
+});
+
+test('summarizes workspace files without traversing dependencies or symlinks', async t => {
+  const { root, cwd } = await fixture(t);
+  for (const directory of ['src', 'src/nested', 'node_modules', '.git', 'dist']) await mkdir(join(cwd, directory), { recursive: true });
+  await writeFile(join(cwd, 'README.md'), 'readme');
+  await writeFile(join(cwd, 'src', 'button.ts'), 'button');
+  await writeFile(join(cwd, 'src', 'nested', 'deep.ts'), 'deep');
+  await writeFile(join(cwd, 'node_modules', 'hidden.ts'), 'hidden');
+  await symlink(root, join(cwd, 'loop'));
+  assert.deepEqual(await workspaceSummary(cwd), { files: 3, directories: 2, truncated: false });
 });
 
 test('file search matches ordered characters in names and relative directories', async t => {

@@ -47,7 +47,7 @@ Pi 支持运行中明确选择 `streamingBehavior: 'steer' | 'followUp'`：`stee
 
 `SettingsManager` 与 `DefaultResourceLoader` 共用 `cwd` 和 `agentDir`，加载项目指令、skills、prompt 模板和扩展。创建会话后调用 `bindExtensions({ mode: 'json' })`，触发扩展的 `session_start` 和资源发现。扩展加载错误会阻止初始化；运行时扩展错误作为事件报告。
 
-当前提供无交互 UI 的 SDK 宿主。完整 TUI 扩展界面、GUI 对话框和终端组件适配属于路线图后续阶段。SDK 默认也不会启用 Pi CLI 的 codemode、tool_search 和 MCP 内置扩展，本阶段保留默认工具及用户已配置扩展，不提前实现 Custom 页。
+当前提供无交互 UI 的 SDK 宿主。完整 TUI 扩展界面、GUI 对话框和终端组件适配属于路线图后续阶段。SDK 默认也不会启用 Pi CLI 的 codemode、tool_search 和 MCP 内置扩展，本阶段保留默认工具及用户已配置扩展。Custom 页现已提供只读的 Skills、提示词模板与扩展浏览；资源安装、编辑和 MCP 连接管理仍属路线图后续阶段。
 
 ## 服务架构选择
 

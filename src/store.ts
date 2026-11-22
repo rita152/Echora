@@ -111,13 +111,13 @@ export class Store {
     this.db = new DatabaseSync(path);
     try {
       this.db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
-      const { user_version: version } = this.db.prepare('PRAGMA user_version').get()!;
+      const version = Number(this.db.prepare('PRAGMA user_version').get()!.user_version);
       if (version === 0) this.createSchema();
-      else if (version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5 && version !== 6 && version !== 7) {
+      else if (version < 1 || version > 7) {
         throw new Error(`Unsupported database schema version: ${version}`);
       }
-      if (version === 0 || version === 1) this.migrateDesktopSchema();
-      if (version === 0 || version === 1 || version === 2) this.migrateModelPreferences();
+      if (version < 2) this.migrateDesktopSchema();
+      if (version < 3) this.migrateModelPreferences();
       if (version < 4) this.migrateConversationCheckpoints();
       if (version < 5) this.migrateSearchDocuments();
       if (version < 6) this.migrateTaskTitles();
@@ -326,12 +326,13 @@ export class Store {
   }
 
   private indexSearchDocument(sessionId: string, sourceKind: 'task' | 'event', sourceId: string, text: string): void {
+    const normalized = normalizeSearchText(text);
     const result = this.db.prepare(`INSERT INTO search_documents
       (session_id, source_kind, source_id, text, normalized_text) VALUES (?, ?, ?, ?, ?)`)
-      .run(sessionId, sourceKind, sourceId, text, normalizeSearchText(text));
+      .run(sessionId, sourceKind, sourceId, text, normalized);
     this.db.prepare(`INSERT INTO search_fts
       (rowid, session_id, source_kind, source_id, normalized_text) VALUES (?, ?, ?, ?, ?)`)
-      .run(Number(result.lastInsertRowid), sessionId, sourceKind, sourceId, normalizeSearchText(text));
+      .run(Number(result.lastInsertRowid), sessionId, sourceKind, sourceId, normalized);
   }
 
   searchSessions(query: string): Array<{ session: SessionRecord; snippet: string | null }> {
@@ -380,14 +381,17 @@ export class Store {
       .slice(0, 50);
   }
 
+  sessionDescendantIds(id: string): string[] {
+    return this.db.prepare(`WITH RECURSIVE descendants(id, depth) AS (
+      SELECT id, 0 FROM sessions WHERE id = ?
+      UNION ALL SELECT sessions.id, descendants.depth + 1 FROM sessions
+        JOIN descendants ON sessions.parent_session_id = descendants.id
+    ) SELECT id FROM descendants ORDER BY depth DESC`).all(id).map(row => row.id as string);
+  }
+
   deleteSession(id: string): string[] {
     return this.transaction(() => {
-      const rows = this.db.prepare(`WITH RECURSIVE descendants(id, depth) AS (
-        SELECT id, 0 FROM sessions WHERE id = ?
-        UNION ALL SELECT sessions.id, descendants.depth + 1 FROM sessions
-          JOIN descendants ON sessions.parent_session_id = descendants.id
-      ) SELECT id FROM descendants ORDER BY depth DESC`).all(id);
-      const deletedIds = rows.map(row => row.id as string);
+      const deletedIds = this.sessionDescendantIds(id);
       if (deletedIds.length) {
         const placeholders = deletedIds.map(() => '?').join(', ');
         this.db.prepare(`DELETE FROM search_fts WHERE session_id IN (${placeholders})`).run(...deletedIds);

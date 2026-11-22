@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, realpath, rm, stat } from 'node:fs/promises';
+import { mkdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { clampThinkingLevel, getSupportedThinkingLevels } from '@earendil-works/pi-ai';
@@ -18,6 +18,7 @@ import {
 } from './domain.js';
 import { HttpError, errorMessage } from './errors.js';
 import { Store } from './store.js';
+import { resolveExistingDirectory } from './workspace.js';
 import { WorkerClient, WorkerExitError, WorkerTaskInterruptedError } from './worker-client.js';
 import { isSessionUsageEvent } from './worker-protocol.js';
 
@@ -64,15 +65,11 @@ export class Runtime {
     thinkingLevel?: PiThinkingLevel;
     modelOverride?: ModelSelection | null;
   } = {}): Promise<SessionRecord> {
-    let directory: string;
-    try {
-      directory = await realpath(cwd);
-      if (!(await stat(directory)).isDirectory()) throw new HttpError(400, 'cwd must be a directory');
-    } catch (error) {
+    const directory = await resolveExistingDirectory(cwd, error => {
       const code = (error as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EACCES') throw new HttpError(400, `Cannot open cwd: ${errorMessage(error)}`);
-      throw error;
-    }
+      if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EACCES') return new HttpError(400, `Cannot open cwd: ${errorMessage(error)}`);
+      return error;
+    });
     if (details.kind === 'orchestrator' && details.parentSessionId !== null) {
       throw new HttpError(400, 'An orchestrator cannot have a parent session');
     }
@@ -200,22 +197,7 @@ export class Runtime {
 
   async deleteSession(sessionId: string, stopTerminals: (id: string) => Promise<void>): Promise<string[]> {
     this.getSession(sessionId);
-    const sessions = this.store.listSessions();
-    const childrenByParent = new Map<string, string[]>();
-    for (const session of sessions) {
-      if (session.parentSessionId === null) continue;
-      const children = childrenByParent.get(session.parentSessionId);
-      if (children) children.push(session.id);
-      else childrenByParent.set(session.parentSessionId, [session.id]);
-    }
-    const ids = new Set<string>();
-    const pendingDescendants = [sessionId];
-    while (pendingDescendants.length) {
-      const id = pendingDescendants.pop()!;
-      if (ids.has(id)) continue;
-      ids.add(id);
-      pendingDescendants.push(...(childrenByParent.get(id) ?? []));
-    }
+    const ids = new Set(this.store.sessionDescendantIds(sessionId));
     for (const id of ids) this.deletingSessions.add(id);
     try {
       for (const id of ids) {

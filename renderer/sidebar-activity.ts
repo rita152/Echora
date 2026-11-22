@@ -83,7 +83,7 @@ export function refreshSidebarActivity(previous: SidebarActivitySession, candida
   const known = new Set(session.known);
   const fresh = new Set(session.fresh);
   for (const candidate of candidates) {
-    if (!known.has(candidate.id) && candidate.created >= session.activated - session.activated % 1000 && !fresh.has(candidate.id)) {
+    if (!known.has(candidate.id) && candidate.created >= session.activated - session.activated % 1000) {
       session.fresh.push(candidate.id);
       fresh.add(candidate.id);
     }
@@ -104,7 +104,7 @@ export function refreshSidebarActivity(previous: SidebarActivitySession, candida
   session.priority = unique([...lead, ...session.priority, ...incoming]);
   const priorityIds = new Set(session.priority);
   const nextPinned = candidates.filter(candidate => candidate.pinned && (!preferences.showPinned || !preferences.showPriority
-    || !incomingIds.has(candidate.id) || !priorityIds.has(candidate.id) || session.pinned.includes(candidate.id))).map(candidate => candidate.id);
+    || !incomingIds.has(candidate.id) || session.pinned.includes(candidate.id))).map(candidate => candidate.id);
   const pinnedCandidateIds = new Set(candidates.filter(candidate => candidate.pinned).map(candidate => candidate.id));
   session.pinned = unique([...session.pinned, ...nextPinned]).filter(id => pinnedCandidateIds.has(id));
   if (newest && priorityIds.has(newest.id)) session.fresh = session.fresh.filter(id => id !== newest.id);

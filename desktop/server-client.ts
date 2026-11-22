@@ -21,7 +21,7 @@ export const desktopRequestSchema = z.object({
   path: z.string().max(40_000).refine(path => {
     if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\') || path.includes('#')) return false;
     const url = new URL(path, 'http://localhost');
-    return /^\/(sessions(?:\/[^/]+(?:\/(?:tasks|prompts|continue|compact|handoff|delete|model|terminal(?:\/[^/]+\/stop)?|events|workspace\/(?:tree|file|search|diff)))?)?|workspace\/(?:tree|file|search)|tasks(?:\/[^/]+(?:\/abort)?)?|account(?:\/(?:login(?:\/(?:cancel|respond))?|logout))?|models|usage|health)$/.test(url.pathname);
+    return /^\/(sessions(?:\/[^/]+(?:\/(?:tasks|prompts|continue|compact|handoff|delete|model|terminal(?:\/[^/]+\/stop)?|events|workspace\/(?:tree|summary|file|search|diff)))?)?|workspace\/(?:tree|summary|file|search)|tasks(?:\/[^/]+(?:\/abort)?)?|account(?:\/(?:login(?:\/(?:cancel|respond))?|logout))?|models|usage|health)$/.test(url.pathname);
   }, 'Unsupported desktop API path'),
   body: z.unknown().optional(),
 }).strict();

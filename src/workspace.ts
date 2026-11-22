@@ -21,6 +21,12 @@ export interface WorkspaceEntry {
   kind: 'directory' | 'file';
 }
 
+export interface WorkspaceSummary {
+  files: number;
+  directories: number;
+  truncated: boolean;
+}
+
 export type WorkspaceFile =
   | { path: string; kind: 'text'; content: string }
   | { path: string; kind: 'image'; mimeType: string; data: string };
@@ -69,6 +75,45 @@ export async function workspaceTree(cwd: string, path: string): Promise<{ path: 
     entries.sort((a, b) => Number(b.kind === 'directory') - Number(a.kind === 'directory') || a.name.localeCompare(b.name));
     return { path: target.path, entries };
   } catch (error) { fileError(error); }
+}
+
+async function walkWorkspace(cwd: string, visit: (entry: WorkspaceEntry) => 'stop' | void): Promise<'truncated' | 'completed'> {
+  const pending = [''];
+  let inspected = 0;
+  for (let index = 0; index < pending.length; index++) {
+    const tree = await workspaceTree(cwd, pending[index]!);
+    for (const entry of tree.entries) {
+      if (entry.kind === 'directory' && ignoredDirectories.has(entry.name)) continue;
+      if (++inspected > maximumSearchEntries) return 'truncated';
+      if (visit(entry) === 'stop') return 'completed';
+      if (entry.kind === 'directory') pending.push(entry.path);
+    }
+  }
+  return 'completed';
+}
+
+export async function workspaceSummary(cwd: string): Promise<WorkspaceSummary> {
+  let files = 0;
+  let directories = 0;
+  const result = await walkWorkspace(cwd, entry => {
+    if (entry.kind === 'directory') directories += 1;
+    else files += 1;
+  });
+  return { files, directories, truncated: result === 'truncated' };
+}
+
+export async function resolveExistingDirectory(
+  cwd: string,
+  mapError: (cause: unknown) => unknown,
+): Promise<string> {
+  try {
+    const directory = await realpath(cwd);
+    if (!(await stat(directory)).isDirectory()) throw new HttpError(400, 'cwd must be a directory');
+    return directory;
+  } catch (cause) {
+    if (cause instanceof HttpError) throw cause;
+    throw mapError(cause);
+  }
 }
 
 export async function workspaceFile(cwd: string, path: string): Promise<WorkspaceFile> {
@@ -159,20 +204,13 @@ export async function workspaceSave(cwd: string, path: string, content: string, 
 export async function workspaceSearch(cwd: string, query: string): Promise<Array<Pick<WorkspaceEntry, 'path' | 'kind'>>> {
   const needle = query.trim().toLocaleLowerCase();
   const matches: Array<Pick<WorkspaceEntry, 'path' | 'kind'>> = [];
-  const pending = [''];
-  let inspected = 0;
-  for (let index = 0; index < pending.length; index++) {
-    const tree = await workspaceTree(cwd, pending[index]!);
-    for (const entry of tree.entries) {
-      if (entry.kind === 'directory' && ignoredDirectories.has(entry.name)) continue;
-      if (++inspected > maximumSearchEntries) throw new HttpError(413, 'Workspace search is limited to 10000 entries; use a narrower project directory');
-      if (matchesFileQuery(entry.path, needle)) {
-        matches.push({ path: entry.path, kind: entry.kind });
-        if (matches.length === 50) return matches;
-      }
-      if (entry.kind === 'directory') pending.push(entry.path);
+  const result = await walkWorkspace(cwd, entry => {
+    if (matchesFileQuery(entry.path, needle)) {
+      matches.push({ path: entry.path, kind: entry.kind });
+      if (matches.length === 50) return 'stop';
     }
-  }
+  });
+  if (result === 'truncated') throw new HttpError(413, 'Workspace search is limited to 10000 entries; use a narrower project directory');
   return matches;
 }
 

@@ -3,6 +3,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
 import { z } from 'zod';
@@ -40,9 +41,13 @@ type ResourceTab = 'extensions' | 'skills' | 'mcp' | 'templates';
 export function CustomPage({
   session,
   embedded = false,
+  sidebarOpen = true,
+  onResizeSidebar,
 }: {
   session: SessionRecord | null;
   embedded?: boolean;
+  sidebarOpen?: boolean;
+  onResizeSidebar?(event: ReactPointerEvent<HTMLDivElement>): void;
 }) {
   const [tab, setTab] = useState<ResourceTab>('extensions');
   const [resources, setResources] = useState<Resources | null>(null);
@@ -99,39 +104,30 @@ export function CustomPage({
   );
   const title =
     tab === 'skills' ? '技能' : tab === 'mcp' ? 'MCP' : tab === 'templates' ? '提示词模板' : '插件';
-  return (
-    <main className={`reference-directory ${embedded ? 'embedded-directory' : ''}`}>
+  const searchPlaceholder =
+    tab === 'skills'
+      ? '搜索技能'
+      : tab === 'mcp'
+        ? '搜索 MCP 服务器'
+        : tab === 'templates'
+          ? '搜索提示词模板'
+          : '搜索插件';
+  const directoryMainContent = (
+    <>
       {!embedded && (
-        <header className="reference-directory-toolbar" role="tablist" aria-label="Custom 资源分类">
-          {(
-            [
-              { id: 'extensions', name: '插件' },
-              { id: 'skills', name: '技能' },
-            ] as const
-          ).map((item) => (
-            <button
-              role="tab"
-              aria-selected={tab === item.id}
-              className={tab === item.id ? 'selected' : ''}
-              key={item.id}
-              onClick={() => {
-                setTab(item.id);
-                setQuery('');
-              }}
-            >
-              {item.name}
-            </button>
-          ))}
+        <header className="reference-directory-toolbar">
           <span className="reference-toolbar-spacer" />
-          <button
-            className="reference-directory-refresh"
-            aria-label="读取项目资源"
-            title="刷新"
-            disabled={!session || loading}
-            onClick={() => setGeneration((value) => value + 1)}
-          >
-            <Icon name="settings-refresh" />
-          </button>
+          {!sidebarOpen && (
+            <button
+              className="reference-directory-refresh"
+              aria-label="读取项目资源"
+              title="刷新"
+              disabled={!session || loading}
+              onClick={() => setGeneration((value) => value + 1)}
+            >
+              <Icon name="settings-refresh" />
+            </button>
+          )}
           {tab === 'extensions' && (
             <button
               className="reference-directory-add"
@@ -181,33 +177,37 @@ export function CustomPage({
               ))}
             </div>
           )}
-          <label className="reference-directory-search">
-            <Icon name="search" />
-            <input
-              aria-label="搜索资源"
-              placeholder={tab === 'skills' ? '搜索技能' : '搜索插件'}
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-          </label>
-          {tab === 'extensions' && !embedded && (
-            <div className="reference-directory-scopes">
-              <button
-                className={scope === 'all' ? 'selected' : ''}
-                aria-pressed={scope === 'all'}
-                onClick={() => setScope('all')}
-              >
-                <span className="reference-directory-scope-label">全部</span>
-              </button>
-              <button
-                className={scope === 'installed' ? 'selected' : ''}
-                aria-pressed={scope === 'installed'}
-                onClick={() => setScope('installed')}
-              >
-                <span className="reference-directory-scope-label">已安装</span>
-              </button>
-            </div>
-          )}
+          <div className="reference-directory-controls">
+            <label className="reference-directory-search">
+              <Icon name="search" />
+              <input
+                aria-label="搜索资源"
+                placeholder={searchPlaceholder}
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+            </label>
+            {tab === 'extensions' && !embedded && (
+              <div className="reference-directory-scopes" role="group" aria-label="插件筛选">
+                <button
+                  type="button"
+                  className={scope === 'all' ? 'selected' : ''}
+                  aria-pressed={scope === 'all'}
+                  onClick={() => setScope('all')}
+                >
+                  <span className="reference-directory-scope-label">全部</span>
+                </button>
+                <button
+                  type="button"
+                  className={scope === 'installed' ? 'selected' : ''}
+                  aria-pressed={scope === 'installed'}
+                  onClick={() => setScope('installed')}
+                >
+                  <span className="reference-directory-scope-label">已安装</span>
+                </button>
+              </div>
+            )}
+          </div>
           {error && (
             <div className="reference-state-card reference-page-error" role="alert">
               {error}
@@ -225,7 +225,11 @@ export function CustomPage({
             </div>
           ) : loading ? (
             <div className="reference-state-card">
-              {tab === 'skills' ? '正在读取技能…' : '正在读取插件目录…'}
+              {tab === 'skills'
+                ? '正在读取技能…'
+                : tab === 'templates'
+                  ? '正在读取提示词模板…'
+                  : '正在读取插件目录…'}
             </div>
           ) : tab === 'mcp' ? (
             <div className="reference-state-card">
@@ -254,12 +258,14 @@ export function CustomPage({
                   <span className="reference-resource-loaded">已加载</span>
                 </article>
               ))}
-              {!visible.length && !error && (query || embedded || tab === 'templates') && (
+              {!visible.length && !error && (query || embedded || tab === 'templates' || scope === 'installed') && (
                 <div className="reference-state-card">
                   {query
                     ? tab === 'skills'
                       ? '没有匹配的技能'
-                      : '没有匹配的插件'
+                      : tab === 'templates'
+                        ? '没有匹配的提示词模板'
+                        : '没有匹配的插件'
                     : tab === 'skills'
                       ? '还没有可管理的技能'
                       : tab === 'templates'
@@ -271,6 +277,100 @@ export function CustomPage({
           )}
         </div>
       </div>
+    </>
+  );
+  if (embedded) {
+    return (
+      <main className="reference-directory embedded-directory">
+        {directoryMainContent}
+      </main>
+    );
+  }
+  return (
+    <main className="reference-directory custom-page">
+      <aside
+        className="custom-page-sidebar"
+        aria-label="插件与技能导航"
+        aria-hidden={!sidebarOpen}
+        inert={!sidebarOpen}
+      >
+        <div className="sidebar-brand custom-page-sidebar-header">
+          <div className="sidebar-brand-mode" title="插件">
+            <strong>插件</strong>
+          </div>
+          <div className="sidebar-brand-actions">
+            <button
+              type="button"
+              title="刷新"
+              aria-label="刷新项目资源"
+              disabled={!session || loading}
+              onClick={() => setGeneration((value) => value + 1)}
+            >
+              <Icon name="settings-refresh" />
+            </button>
+          </div>
+        </div>
+        <div className="custom-sidebar-scroll">
+          <section className="custom-sidebar-section" aria-label="资源分类">
+            <div className="custom-sidebar-heading">
+              <span>分类</span>
+            </div>
+            <div className="custom-sidebar-list">
+              {(
+                [
+                  {
+                    id: 'extensions',
+                    name: '插件',
+                    icon: 'navigation-plugins',
+                    count: resources ? resources.extensions.length : null,
+                  },
+                  {
+                    id: 'skills',
+                    name: '技能',
+                    icon: 'skill-cube',
+                    count: resources ? resources.skills.skills.length : null,
+                  },
+                  {
+                    id: 'mcp',
+                    name: 'MCP',
+                    icon: 'settings-agent',
+                    count: null,
+                  },
+                  {
+                    id: 'templates',
+                    name: '提示词模板',
+                    icon: 'sidebar-new-chat',
+                    count: resources ? resources.promptTemplates.length : null,
+                  },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`custom-sidebar-item ${tab === item.id ? 'active' : ''}`}
+                  onClick={() => {
+                    setTab(item.id);
+                    setQuery('');
+                  }}
+                >
+                  <Icon name={item.icon} size={16} />
+                  <span className="truncate">{item.name}</span>
+                  {item.count !== null && (
+                    <span className="custom-sidebar-count">{item.count}</span>
+                  )}
+                </button>
+              ))}
+            </div>
+          </section>
+        </div>
+      </aside>
+      <div
+        className="resize-handle custom-page-resize-handle"
+        onPointerDown={onResizeSidebar}
+      />
+      <section className="custom-page-main" aria-label="插件与技能详情">
+        {directoryMainContent}
+      </section>
     </main>
   );
 }
@@ -353,8 +453,8 @@ export function SettingsPage({
     code: readFontSize('code'),
   }));
   const [fontDrafts, setFontDrafts] = useState(() => ({
-    ui: String(readFontSize('ui')),
-    code: String(readFontSize('code')),
+    ui: String(fontSizes.ui),
+    code: String(fontSizes.code),
   }));
   const navigation = useRef<HTMLElement>(null);
   const [scrollbar, setScrollbar] = useState({ top: 133, height: 0 });

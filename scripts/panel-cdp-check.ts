@@ -107,8 +107,10 @@ try {
     await launcher(); await expect(panel().getByRole('tab')).toHaveCount(2);
   });
   await check('a launcher tool replaces that browser tab; files open in independent tabs', async () => {
-    await active().getByRole('button', { name: '文件', exact: true }).click();
+    await reset('files', 'light', session.id);
+    await launcher();
     await expect(panel().getByRole('tab')).toHaveCount(2);
+    await panel().getByRole('tab', { name: '文件', exact: true }).click();
     await active().getByRole('treeitem', { name: 'README.md', exact: true }).click();
     await expect(panel().getByRole('tab', { name: 'README.md', exact: true })).toBeVisible();
     await active().getByRole('treeitem', { name: 'src 文件夹', exact: true }).click();

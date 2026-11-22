@@ -5,7 +5,7 @@ import type { BrowserBounds, BrowserState, BrowserDownload } from '../desktop/co
 import { Conversation } from './Conversation';
 import { Composer } from './Composer';
 import { abortPendingTasks, isPending, submitSessionCommand } from './model';
-import { useSession } from './use-session';
+import { isDisconnected, runningTaskId, streamErrorMessage, useSession } from './use-session';
 import { Icon } from './Icon';
 import { FilePanel, FileGlyph } from './WorkspaceFiles';
 import { WorkspaceTerminal } from './WorkspaceTerminal';
@@ -23,12 +23,7 @@ export function SidePanel({ session, sessions, clientId, tab, tabRequest, setTab
   browserVisible: boolean;
   requestedFile?: { path: string; kind: 'file' | 'directory'; requestId: number } | null;
 }) {
-  const [state, setState] = useState<PanelState>(() => {
-    if (localStorage.getItem(`echora.panel.${session.id}`) !== null)
-      return loadPanelState(localStorage, session.id);
-    const item = newPanelTab(tab);
-    return { tabs: [item], activeId: item.id };
-  });
+  const [state, setState] = useState<PanelState>(() => loadPanelState(localStorage, session.id, tab));
   const [fullscreen, setFullscreen] = useState(false);
   const [frozenTabWidth, setFrozenTabWidth] = useState<number | null>(null);
   const [closingSide, setClosingSide] = useState<string | null>(null);
@@ -293,13 +288,13 @@ function Discussion({
   return (
     <>
       {error && <PanelError error={error} />}
-      {(feed.error || (!feed.loading && feed.status?.state === 'disconnected')) && (
+      {isDisconnected(feed) && (
         <PanelError
-          error={feed.error ?? (feed.status?.state === 'disconnected' ? feed.status.error : '')}
+          error={streamErrorMessage(feed)}
           retry={feed.reconnect}
         />
       )}
-      {!feed.loading && feed.entries.length === 0 ? <div className="side-chat-landing"><div><Icon name="side-chat" size={32} /><h3>侧边聊天</h3><p>侧边聊天使用独立上下文。</p></div></div> : <Conversation entries={feed.entries} loading={feed.loading} runningTaskId={feed.tasks.find((task) => task.status === 'running')?.id ?? null} label="讨论" />}
+      {!feed.loading && feed.entries.length === 0 ? <div className="side-chat-landing"><div><Icon name="side-chat" size={32} /><h3>侧边聊天</h3><p>侧边聊天使用独立上下文。</p></div></div> : <Conversation entries={feed.entries} loading={feed.loading} runningTaskId={runningTaskId(feed.tasks)} label="讨论" />}
       {feed.entries.length > 0 && <details className="handoff">
         <summary>
           <Send size={12} />
@@ -456,7 +451,6 @@ function BrowserPanel({ tabId, sessionId, initialUrl, visible, onUpdate, openToo
     ...(offersChanges ? [{ kind: 'diff' as const, label: '变更', icon: 'browser-tool-review', shortcut: '⌃⇧G' }] : []),
     { kind: 'terminal', label: '终端', icon: 'browser-tool-terminal', shortcut: '⌃`' },
     ...(sideChatAvailable ? [{ kind: 'side' as const, label: '侧边聊天', icon: 'browser-tool-side-chat', shortcut: '⌥⌘S' }] : []),
-    { kind: 'files', label: '文件', icon: 'browser-tool-files', shortcut: '⌘P' },
   ];
   return <div className="browser-panel">
     <form className="browser-toolbar" onSubmit={event => { event.preventDefault(); void navigate(); }}>

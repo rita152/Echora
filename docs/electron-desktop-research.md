@@ -4,7 +4,7 @@
 
 ## 版本与依据
 
-2026-11-18（Asia/Shanghai）核实 npm 官方 registry，Electron 当前稳定版为 **45.3.4**。项目锁定该版本，并使用其自带 TypeScript 声明校验主进程 API。
+2026-11-18（Asia/Shanghai）核实 npm 官方 registry，Electron 当前稳定版为 **45.3.4**；项目实际锁定 **43.8.12**，并使用其自带 TypeScript 声明校验主进程 API。
 
 - [Electron npm 发布元数据](https://registry.npmjs.org/electron/latest)
 - [安全建议](https://www.electronjs.org/docs/latest/tutorial/security)：远程内容禁用 Node、开启上下文隔离和 Chromium sandbox，限制导航、权限和新窗口，并验证 IPC 调用来源。
@@ -37,9 +37,9 @@ React renderer
 
 应用窗口开启 `contextIsolation` 和 Chromium `sandbox`，关闭 `nodeIntegration`。主进程同时验证 IPC 的发送 `webContents`、顶层 frame 和页面 URL；renderer 只能请求会话、任务、工作区和用量 API，不能调用 server shutdown 或任意 URL。
 
-内置浏览器使用一个独立 `WebContentsView` 和 `persist:echora-browser` Session，支持 HTTP/HTTPS、前进、后退、刷新与持久化登录。它不加载应用 preload。网页的系统权限申请、文件下载和弹出窗口在当前阶段拒绝；跨出 HTTP/HTTPS 的导航被阻止。浏览器标签隐藏时从窗口移除视图，恢复时重新挂载；关闭窗口时明确关闭网页的 `webContents`。
+内置浏览器为每个标签使用独立的 `WebContentsView` 和共享的 `persist:echora-browser` Session，支持 HTTP/HTTPS、前进、后退、刷新与持久化登录。它不加载应用 preload。网页的系统权限申请和弹出窗口会被拒绝，文件下载由主进程记录并发布列表；跨出 HTTP/HTTPS 的导航被阻止。浏览器标签隐藏时从窗口移除视图，恢复时重新挂载；关闭窗口时明确关闭网页的 `webContents`。
 
-桌面只连接本机设备。远端部署、连接和凭据管理按第 16 阶段实现；浏览器多标签、cookies 导入和 agent CDP 控制按第 15 阶段扩展。这里的 Chromium renderer sandbox 仅隔离页面，与第 3 阶段限制 agent 文件和命令访问的 OS sandbox 是两项能力。
+桌面只连接本机设备。远端部署、连接和凭据管理按第 16 阶段实现；cookies 导入和 agent CDP 控制按第 15 阶段扩展。这里的 Chromium renderer sandbox 仅隔离页面，与第 3 阶段限制 agent 文件和命令访问的 OS sandbox 是两项能力。
 
 ## 原版页面与主题
 
@@ -75,7 +75,7 @@ Codex CLI 的 `exec` 来源默认不出现在原生侧栏的 `thread/list` 结�
 
 `test/desktop-host.test.ts` 覆盖 SSE 分帧、CRLF、重复事件、会话归属、UTF-8 跨网络块、连接结束、HTTP 错误保留、Bearer 传输和 API 路径限制。桌面 TypeScript 构建使用已安装 Electron 的真实类型声明，校验 `WebContentsView`、导航历史、IPC 和窗口资源释放接口。
 
-实际运行 Electron 45.3.4 核实其内置 Node 为 24.22.3，支持现有 server 使用的 `node:sqlite`。独立启动验证确认 server 可响应 health、重复连接复用相同 PID，启动客户端退出后仍继续运行。
+实际运行 Electron 43.8.12 核实其内置 Node 为 24.22.1，支持现有 server 使用的 `node:sqlite`。独立启动验证确认 server 可响应 health、重复连接复用相同 PID，启动客户端退出后仍继续运行。
 
 `test/desktop.e2e.ts` 通过 Playwright 启动真实 Electron 与独立 server，使用临时项目、Pi 配置和本地 OpenAI 兼容模型服务驱动界面。文件、工具、terminal、Git 和内置浏览器均实际执行；原生目录选择器由测试直接选择临时项目。测试覆盖引用、工具过程、流式回复、停止与继续、历史恢复、独立讨论与交接、任务导航及 worker 只读。它还验证首次连接失败后可原地重试、server 关闭后可更换 PID/token 重连、恢复不增加模型请求或任务，以及重连后能继续对话。`ECHORA_USER_DATA_DIR` 用于隔离本次安装的桌面身份与 Chromium 数据。
 

@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { EventRecord, SessionRecord, TaskRecord, UsageSummary } from '../src/domain.js';
 import { createServer } from '../src/server.js';
 import { modelConfiguration, startLocalModel } from './fixtures/local-model.js';
+import { consumeSseFrames } from './fixtures/sse.js';
 
 const token = 'echora-contract-test-token-32-characters';
 const headers = { authorization: `Bearer ${token}` };
@@ -34,13 +35,7 @@ async function readEvents(reader: ReadableStreamDefaultReader<Uint8Array>, count
     const chunk = await reader.read();
     assert.equal(chunk.done, false, 'SSE closed before delivering the expected events');
     pending += decoder.decode(chunk.value, { stream: true });
-    let boundary: number;
-    while ((boundary = pending.indexOf('\n\n')) !== -1) {
-      const frame = pending.slice(0, boundary);
-      pending = pending.slice(boundary + 2);
-      const data = frame.split('\n').find(line => line.startsWith('data: '));
-      if (data) events.push(JSON.parse(data.slice(6)) as EventRecord);
-    }
+    pending = consumeSseFrames(pending, (event) => { events.push(event); return false; }).pending;
   }
   return events;
 }

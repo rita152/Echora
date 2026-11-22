@@ -3,14 +3,13 @@ export {
   isPending,
   projectConversation,
   promptWithReferences,
-  taskLabels,
   type FileReference,
   type TranscriptEntry,
 } from '../src/conversation.js';
 import { isPending, promptWithReferences, type FileReference } from '../src/conversation.js';
 import type { TaskRecord } from '../src/domain.js';
 
-export const maxPromptCharacters = 1_000_000;
+const maxPromptCharacters = 1_000_000;
 const maxRequestBodyBytes = 4 * 1024 * 1024;
 
 export function checkedPromptWithReferences(text: string, references: FileReference[]): string {

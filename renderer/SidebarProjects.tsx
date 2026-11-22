@@ -4,6 +4,7 @@ import type { SessionRecord, TaskSummary } from '../src/domain.js';
 import type { ProjectRepository } from '../desktop/contracts.js';
 import { Icon } from './Icon';
 import { abortPendingTasks, isPending } from './model';
+import { latestTaskBySession } from './tasks-state';
 import {
   addSidebarProject, assignSidebarSession, removeSidebarProject,
   reorderSidebarProject, reorderSidebarThread,
@@ -71,15 +72,13 @@ export function SidebarProjects({ homeDirectory, sessions, tasks, preferences, v
   const list = useRef<HTMLDivElement>(null);
   const drag = useRef<SidebarSectionItem | { kind: 'section'; id: string } | null>(null);
   const overlayOpen = !!menu || !!projectDialog || !!renameSession || !!sectionDialog || !!activityArchive;
-  const latestTaskBySession = new Map<string, TaskSummary>();
+  const latestTasks = latestTaskBySession(tasks);
   const activeSessionIds = new Set<string>();
   for (const task of tasks) {
-    if (!latestTaskBySession.has(task.sessionId)) latestTaskBySession.set(task.sessionId, task);
     if (isPending(task)) activeSessionIds.add(task.sessionId);
   }
   const activityCandidates = activityOpen ? sidebarActivityCandidates(sessions, preferences, activeSessionIds) : [];
   const activityCandidateById = new Map(activityCandidates.map(candidate => [candidate.id, candidate]));
-  const activitySessions = new Map(sessions.map(session => [session.id, session]));
   const projectSessions = (projectId: string, includeArchived = false) => sessions.filter(session =>
     view.projectBySession.get(session.id)?.id === projectId
     && (includeArchived || !preferences.archived.includes(session.id)));
@@ -305,7 +304,7 @@ export function SidebarProjects({ homeDirectory, sessions, tasks, preferences, v
     </div>;
   }
   function sessionRow(session: SessionRecord, indented = false, pinned = false, activity = false) {
-    const task = latestTaskBySession.get(session.id);
+    const task = latestTasks.get(session.id);
     const running = activeSessionIds.has(session.id);
     const pending = archivingIds.includes(session.id);
     const project = view.projectBySession.get(session.id);
@@ -445,6 +444,7 @@ export function SidebarProjects({ homeDirectory, sessions, tasks, preferences, v
   }
   function activityContent() {
     if (!activitySession) return null;
+    const activitySessions = new Map(sessions.map(session => [session.id, session]));
     const layout = layoutSidebarActivity(activitySession, activityCandidates, preferences.activity);
     const groups = layout.groups.length ? layout.groups : [{ id: 'today', label: '今天', sessions: [], wrapped: false }];
     return <section className="sidebar-activity-list" aria-label="活动视图">

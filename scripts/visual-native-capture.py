@@ -62,7 +62,6 @@ def main():
         "files": [f"--file-panel-root={fixture}", "--right-panel-width=560"],
         "settings-general": ["--settings-page=general-settings"],
         "settings-appearance": ["--settings-page=appearance"],
-        "settings-mcp": ["--settings-page=plugins-settings", "--plugins-segment=mcp"],
     }
     manifest = {"capturedAt": datetime.now(timezone.utc).isoformat(), "source": str(source),
                 "gitHead": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip(),

@@ -76,7 +76,10 @@ async function click(cdp: CDPSession, locator: Locator) {
 
 async function ready(page: Page) {
   await page.waitForFunction(() => typeof window.echora === 'object');
-  await page.waitForFunction(() => !(document.querySelector('[aria-label="新建会话"]') as HTMLButtonElement)?.disabled);
+  await page.waitForFunction(() => {
+    const button = document.querySelector<HTMLButtonElement>('[aria-label="新建会话"]');
+    return button !== null && !button.disabled;
+  });
   await page.locator('.welcome').waitFor({ state: 'hidden' });
   await page.evaluate(async () => { await document.fonts.ready; });
 }
@@ -209,7 +212,6 @@ for (const theme of ['light', 'dark']) {
       if (scene === 'sort-menu') next.manualSort = false;
       synchronizeTimestamps(scene);
       await reset(page, cdp, theme, next);
-      synchronizeTimestamps(scene);
       await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
       await page.clock.setFixedTime(new Date(referenceManifest.scenes.find(referenceScene => referenceScene.name === `${scene}-${theme}`)!.capturedAt));
       const echora = page.locator('.project-group').filter({ has: page.getByRole('button', { name: 'Echora', exact: true }) }).first();

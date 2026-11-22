@@ -40,7 +40,6 @@
   user-select: none;
 }
 .project-list > section { flex: none; padding: 0 8px; margin: 0; }
-.project-list > .main-nav { flex: none; }
 .project-list::-webkit-scrollbar { width: 11px; background: transparent; }
 .project-list::-webkit-scrollbar-thumb {
   border-left: 3px solid transparent;
@@ -269,7 +268,7 @@
 .sidebar-dialog-actions .primary { background: var(--ref-button); color: var(--ref-button-text); }
 .sidebar-dialog-actions button:disabled { opacity: .4; }
 .thread-hover-card > .hover-card-row { position: relative; top: -1px; }
-.sidebar-archived > .sidebar-brand, .sidebar-archived > .new-chat, .sidebar-archived > .sidebar-footer { display: none; }
+.sidebar-archived > .sidebar-brand, .sidebar-archived > .new-chat { display: none; }
 .sidebar-archived-page { display: flex; flex: 1; min-height: 0; flex-direction: column; gap: 0; }
 .sidebar-subpage-header { height: 46px; padding: 0 8px; flex: none; display: flex; align-items: center; gap: 8px; }
 .sidebar-subpage-header button { height: 24px; width: 24px; color: var(--ref-sidebar-icon-muted); }
