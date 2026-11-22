@@ -778,7 +778,7 @@ export function PullRequestsPage({
   const measuredPageWidth = pageRef.current?.clientWidth ?? window.innerWidth;
   const measuredListWidth = listWidth
     ?? pageRef.current?.querySelector<HTMLElement>('.cr-list-pane')?.getBoundingClientRect().width
-    ?? Math.min(416, Math.max(256, measuredPageWidth * 0.32));
+    ?? 288;
   const listPercentage = Math.round(measuredListWidth / Math.max(1, measuredPageWidth) * 100);
 
   return (
@@ -788,7 +788,7 @@ export function PullRequestsPage({
       className={`pull-requests-page ${selection && mobileDetail ? 'has-mobile-selection' : ''}`}
       aria-label="Code review"
       style={{
-        '--cr-list-width': listWidth === null ? 'clamp(256px, 32%, 416px)' : `${listWidth}px`,
+        '--cr-list-width': listWidth === null ? 'var(--sidebar-width, 288px)' : `${listWidth}px`,
       } as CSSProperties}
     >
       <section className="cr-list-pane" aria-label="Code review inbox">

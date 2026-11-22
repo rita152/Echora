@@ -645,10 +645,9 @@ export function App() {
         <>
           <aside className={`sidebar ${archivedSidebarOpen ? 'sidebar-archived' : ''}`} aria-label="主导航" aria-hidden={!sidebarVisible} inert={!sidebarVisible}>
             <div className="sidebar-brand">
-              <button className="sidebar-brand-mode" aria-label="当前模式：Echora" title="Echora">
+              <div className="sidebar-brand-mode" title="Echora">
                 <strong>Echora</strong>
-                <Icon name="chevron-down" size={12} />
-              </button>
+              </div>
               <div className="sidebar-brand-actions">
               <button
                 data-sidebar-tooltip={activityOpen ? '关闭活动视图' : '查看活动'} data-sidebar-tooltip-shortcut="⌥⌘U"

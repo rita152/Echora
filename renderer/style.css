@@ -205,6 +205,12 @@ button svg {
 .app.sidebar-hidden > .navigation-rail {
   background: var(--ref-surface);
 }
+.app.page-pullRequests.sidebar-hidden > .navigation-rail {
+  background: var(--ref-sidebar-surface);
+}
+.app.page-pullRequests.sidebar-hidden:has(.pull-requests-page.has-mobile-selection) > .navigation-rail {
+  background: var(--ref-surface);
+}
 .app.sidebar-hidden.panel-open {
   grid-template-columns: var(--navigation-rail-width) 0 0 minmax(384px, 1fr) 0 var(--panel-width, minmax(320px, 30vw));
 }
@@ -256,6 +262,7 @@ button svg {
 }
 .app.sidebar-hidden:not(.page-chat) .titlebar-leading {
   left: 88px;
+  top: 9px;
 }
 .app.sidebar-hidden:not(.page-chat) .titlebar-history {
   position: static;
@@ -313,6 +320,8 @@ button svg {
   height: 32px;
   margin-left: 2px;
   padding: 0 6px;
+  display: flex;
+  align-items: center;
   gap: 6px;
   justify-content: flex-start;
 }
@@ -450,11 +459,6 @@ button svg {
   min-width: 0;
   background: var(--ref-surface);
   overflow: hidden;
-}
-
-.workspace:has(> .pull-requests-page),
-.workspace:has(> .tasks-page) {
-  background: transparent;
 }
 .app:not(.settings-open):not(.sidebar-hidden) > .workspace {
   clip-path: inset(0 0 0 1px);

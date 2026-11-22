@@ -1080,6 +1080,7 @@ function KanbanOverview({
   if (!allCards.length) {
     return (
       <div className="tasks-empty-board">
+        <Icon name="navigation-scheduled" size={24} />
         <div>Nothing on the board yet</div>
         <p>Drafted prompts, running turns, and completed chats will show up here automatically.</p>
       </div>
