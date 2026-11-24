@@ -46,7 +46,7 @@ async function capture(page: Page, name: string, stateDifferences: string[] = []
   await page.screenshot({ path, omitBackground: true, animations: 'disabled' });
   await writeFile(`${path}.render.json`, `${JSON.stringify(metadata, null, 2)}\n`);
   if (name.startsWith('home-')) {
-    const typography = await page.evaluate(() => ['body', '#root', '.main-nav button', 'h1', '.reference-icon'].map(selector => {
+    const typography = await page.evaluate(() => ['body', '#root', '.navigation-rail-item', 'h1', '.reference-icon'].map(selector => {
       const element = document.querySelector(selector);
       if (!element) return { selector, missing: true };
       const style = getComputedStyle(element);
@@ -106,13 +106,13 @@ for (const theme of ['light', 'dark'] as const) {
     manifest.electronVersion = await desktop.evaluate(() => process.versions.electron);
     await capture(page, `home-${theme}`, ['原生模型标签为“6.1 Sol 轻度”，Electron 展示真实 Pi 配置的“Pi 默认模型”。']);
     await page.getByRole('button', { name: '任务面板', exact: true }).click();
-    await page.locator('.reference-tasks-page').waitFor();
+    await page.locator('.tasks-page').waitFor();
     await capture(page, `tasks-${theme}`);
     await page.getByRole('navigation', { name: '应用导航', exact: true }).getByRole('button', { name: '插件', exact: true }).click();
     await capture(page, `custom-plugins-${theme}`);
     await page.locator('.custom-page-sidebar').getByRole('button', { name: '技能', exact: true }).click();
     await capture(page, `custom-skills-${theme}`, ['原生展示 5 个 Codex 系统技能；Pi 当前未选择会话，展示资源空态。']);
-    await page.locator('.sidebar-footer .settings-button').click();
+    await page.locator('.navigation-rail-settings').click();
     await page.locator('.reference-settings-navigation').getByRole('button', { name: '常规', exact: true }).click();
     await capture(page, `settings-general-${theme}`, ['原生包含后台关闭、引导、Repo、PR 和 Editor 开关；Electron 展示本阶段已实现的 Pi 行为及尚未接入的禁用状态。']);
     await page.locator('.reference-settings-navigation').getByRole('button', { name: '外观', exact: true }).click();

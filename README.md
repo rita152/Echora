@@ -1,6 +1,6 @@
 # Echora
 
-Echora 是基于 Electron 的本地 AI agent 工作台。当前已实现路线图第 1、2 阶段：通过独立 server 运行 Pi Coding Agent，在三栏桌面界面中管理项目与会话、流式回复、工具执行、终端、文件与图片、Git diff、独立讨论和内置浏览器。
+Echora 是基于 Electron 的本地 AI agent 工作台。当前已完成路线图第 1、2 阶段，并已落地 GitHub/PR 面板、图片查看器、内置浏览器、Composer 引用、任务面板、Worktree、设置与 Custom 页的主体能力：通过独立 server 运行 Pi Coding Agent，在三栏桌面界面中管理项目与会话、流式回复、工具执行、终端、文件与图片、Git diff、独立讨论和内置浏览器。
 
 单个会话使用一个 Pi agent，默认提供文件读取、写入、编辑和 bash，复用 Pi 的模型接入、skills、扩展与上下文压缩。桌面与 CLI 共用会话、任务和事件，关闭客户端后已提交任务继续运行。
 
@@ -116,7 +116,7 @@ npm start -- --port 4317
 
 server 只监听本机。连接信息保存在数据目录的 `server.json`，包含 URL、Bearer token 和 PID，文件权限为 `0600`。任务和事件独立于聊天客户端存活：关闭聊天不会停止任务；重启 server 后，原 running 任务标记为 interrupted，不会自动重发，queued 任务继续执行。
 
-当前文件工具、bash 和扩展使用本机用户权限执行。OS sandbox 和权限审批属于第 3 阶段；后台 bash 工具、monitor、定时工具以及完整扩展 GUI 宿主在后续阶段实现。
+当前文件工具、bash 和扩展使用本机用户权限执行。OS sandbox 和权限审批属于第 11 阶段；后台 bash 工具、monitor、定时工具以及完整扩展 GUI 宿主在后续阶段实现。
 
 ```sh
 npm run check

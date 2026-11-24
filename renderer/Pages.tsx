@@ -693,12 +693,12 @@ export function SettingsPage({
                       label: 'Repository',
                       description:
                         'Show the GitHub repository link. The git block always stays visible.',
-                      unavailable: 'GitHub 仓库面板将在第 17 阶段接入',
+                      unavailable: 'GitHub 仓库面板将在第 3 阶段接入',
                     },
                     {
                       label: 'Pull request',
                       description: 'Show pull requests attached to this chat and their checks.',
-                      unavailable: 'Pull request 面板将在第 17 阶段接入',
+                      unavailable: 'Pull request 面板将在第 3 阶段接入',
                     },
                     {
                       label: 'Editor',

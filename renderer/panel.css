@@ -480,12 +480,6 @@
   min-height: 44px;
   padding: 0 4px;
 }
-.side-chat .composer-caption {
-  font-size: round(nearest, calc(12px * var(--ui-font-size, 14px) / 14px), 1px);
-}
-.side-chat .composer-caption > span:last-child {
-  display: none;
-}
 .handoff {
   flex-shrink: 0;
   border-top: 1px solid var(--ref-border);

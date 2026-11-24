@@ -558,7 +558,9 @@ export function FilePanel({
           setImage(null);
           setSaveError(null);
         }
-        else if (next.kind === 'image') setImage(next);
+        else if (next.kind === 'image') {
+          setImage(current => current && current.path === next.path && current.mimeType === next.mimeType && current.data === next.data ? current : next);
+        }
       }).catch(cause => { if (!cancelled) setFileError(String(cause)); });
     }, 2000);
     return () => { cancelled = true; clearInterval(timer); };

@@ -39,7 +39,7 @@ function isInlineMath(source: string, start: number, end: number): boolean {
  * expressions untouched.
  */
 export function normalizeMarkdownMath(input: string): string {
-  if (!/[$\\]/.test(input)) return input;
+  if (!/\$|\\\(|\\\[/.test(input)) return input;
 
   const codeRanges: Array<{ start: number; end: number }> = [];
   type MarkdownNode = ReturnType<typeof fromMarkdown> | ReturnType<typeof fromMarkdown>['children'][number];

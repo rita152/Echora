@@ -16,7 +16,6 @@ const bridge: DesktopBridge = {
   projectBranchContext: path => ipcRenderer.invoke('desktop:project-branch-context', path),
   checkoutProjectBranch: (path, branch, create) =>
     ipcRenderer.invoke('desktop:checkout-project-branch', { path, branch, create }),
-  listPullRequests: path => ipcRenderer.invoke('desktop:pull-requests', path),
   listGitHubInbox: path => ipcRenderer.invoke('desktop:github-inbox', path),
   prepareTaskWorkspace: (path, environment, baseRef) =>
     ipcRenderer.invoke('desktop:task-workspace', { path, environment, baseRef }),

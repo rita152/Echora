@@ -255,7 +255,7 @@ worker 在 Pi 历史中记录 taskId。若 Pi 已落盘用量而 server 在 SQLi
 
 当前支持 local server、每个会话一个 Pi agent、文件工具和前台 bash、skills 与无 UI 扩展、流式输出、上下文压缩、任务队列、历史恢复以及用量查询。
 
-文件、命令和扩展以当前本机用户权限运行；OS sandbox 和权限审批按路线图第 3 阶段实现。完整 TUI 扩展 UI、后台 bash、monitor、定时任务工具、多 agent、远端 device 和手机端在后续阶段实现。
+文件、命令和扩展以当前本机用户权限运行；OS sandbox 和权限审批按路线图第 11 阶段实现。完整 TUI 扩展 UI、后台 bash、monitor、定时任务工具、多 agent、远端 device 和手机端在后续阶段实现。
 
 ## 桌面工作区与独立讨论
 

@@ -11,7 +11,12 @@ import { FilePanel, FileGlyph } from './WorkspaceFiles';
 import { WorkspaceTerminal } from './WorkspaceTerminal';
 import { WorkspaceChanges } from './WorkspaceChanges';
 import { ImageViewer } from './ImageViewer';
-import { getImageViewerResource, isImageViewerOverlayOpen, type ImageViewerResource } from './image-viewer-context';
+import {
+  getImageViewerResource,
+  isImageViewerOverlayOpen,
+  releaseImageViewerResource,
+  type ImageViewerResource,
+} from './image-viewer-context';
 import { loadPanelState, savePanelState, newImagePanelTab, newPanelTab, closePanelTab, movePanelTab, type PanelState, type PanelTab } from './panel-state';
 import './panel.css';
 import './workspace-browser.css';
@@ -107,6 +112,9 @@ export function SidePanel({ session, sessions, clientId, tab, tabRequest, setTab
     if (item.kind === 'terminal') void window.echora.terminalClose(item.id).catch(cause => setCloseError(String(cause)));
     fileStates.current.delete(id);
     const next = closePanelTab(current.current, id);
+    if (item.kind === 'image' && !next.tabs.some(tab => tab.kind === 'image' && tab.imageId === item.imageId)) {
+      releaseImageViewerResource(item.imageId);
+    }
     if (!next.tabs.length) { update(next); onClose(); }
     else { update(next); setTab(next.tabs.find(entry => entry.id === next.activeId)!.kind); }
     setTabMenu(null);

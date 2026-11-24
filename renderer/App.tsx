@@ -1078,7 +1078,6 @@ export function App() {
         resource={imageViewerResource}
         onClose={() => setImageViewerResource(null)}
         onOpenSidePanel={page === 'chat' ? openImageInPanel : undefined}
-        onResizeCompleted={page === 'chat' ? openImageInPanel : undefined}
       />
     )}
     </ImageViewerContext.Provider>

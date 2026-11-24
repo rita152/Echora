@@ -4,19 +4,7 @@
   --ref-ui-font-family: -apple-system, system-ui, "Segoe UI", sans-serif;
   --ref-code-font-family: Menlo, monospace;
   --ref-ui-font-weight: 430;
-  --ref-brand-font-size: 17px;
-  --ref-brand-line-height: 24px;
-  --ref-sidebar-width: 288px;
-  --ref-navigation-rail-width: 52px;
   --ref-titlebar-height: 46px;
-  --ref-chat-gutter: 24px;
-  --ref-composer-radius: 24px;
-  --ref-right-panel-radius: 12px;
-  --ref-right-panel-top: 6px;
-  --ref-right-panel-inset: 8px;
-  --ref-panel-tab-strip-height: 34px;
-  --ref-command-font-size: 13px;
-  --ref-command-line-height: 19.5px;
 }
 
 :root,
@@ -25,7 +13,6 @@
   --ref-surface: #ffffffff;
   --ref-file-editor-surface: #ffffffff;
   --ref-surface-under: #f5f5f5ff;
-  --ref-elevated: #ffffffff;
   --ref-model-picker-surface: #fafafaff;
   --ref-project-dialog-surface: #fdfcfcff;
   --ref-control: #ffffffff;
@@ -42,17 +29,7 @@
   --ref-text-secondary: #5d5d5dff;
   --ref-text-tertiary: #1a1c1f7e;
   --ref-markdown-text: #1a1c1fff;
-  --ref-markdown-link: #2c67c5ff;
-  --ref-markdown-file-link: #2858a4ff;
   --ref-markdown-accent: #2e82d2ff;
-  --ref-link-preview-surface: #ffffffff;
-  --ref-link-preview-ring: #1a1c1f14;
-  --ref-link-preview-divider: #1a1c1f0c;
-  --ref-markdown-inline-code-text: #1a1c1fff;
-  --ref-markdown-inline-code-surface: #1a1c1f18;
-  --ref-markdown-code-surface: #1a1c1f0c;
-  --ref-markdown-code-header-surface: #ffffffff;
-  --ref-markdown-code-border: #1a1c1f0c;
   --ref-markdown-syntax-comment: #4f4f4fff;
   --ref-markdown-syntax-keyword: #ab4f7aff;
   --ref-markdown-syntax-literal: #ac4f23ff;
@@ -60,25 +37,11 @@
   --ref-markdown-syntax-variable: #643caeff;
   --ref-markdown-syntax-attribute: #b8802bff;
   --ref-markdown-syntax-name: #1f4e94ff;
-  --ref-markdown-syntax-error: #ba2623ff;
   --ref-markdown-action-hover: #1a1c1f0e;
-  --ref-markdown-blockquote-border: #1a1c1f1e;
-  --ref-markdown-table-border-strong: #1a1c1f1e;
-  --ref-markdown-table-border-subtle: #1a1c1f0c;
-  --ref-markdown-table-header-surface: #00000000;
-  --ref-markdown-rule: #1a1c1f1e;
-  --ref-command-surface: #0000000d;
-  --ref-plan-surface: #ffffffff;
-  --ref-plan-border: #1a1c1f14;
-  --ref-plan-progress-surface: #ffffffff;
-  --ref-command-border: #00000028;
-  --ref-command-text: #1a1c1fb3;
-  --ref-command-muted: #898989ff;
   --ref-home-mark: #b8b9baff;
   --ref-border: #1a1c1f14;
   --ref-accent: #339cffff;
   --ref-warning: #e25507ff;
-  --ref-effort: #924ff7ff;
   --ref-button: #1a1c1fff;
   --ref-button-text: #ffffffff;
   --ref-profile-menu-shadow: #0000001f;
@@ -93,14 +56,9 @@
   --ref-chat-search-description: #1a1c1f7e;
   --ref-chat-search-hint-surface: #1a1c1f1a;
   --ref-edit-button-surface: #fffffff5;
-  --ref-navigation-rail-marker: #1a1c1f7e;
-  --ref-navigation-rail-surface: #ffffffff;
   --ref-navigation-rail-selected: #edeff0ff;
   --ref-composer-surface: #ffffffff;
-  --ref-composer-context-surface: #f5f5f5ff;
-  --ref-account-menu-shortcut: #1a1c1f7e;
   --ref-settings-search: #f2f2f2ff;
-  --ref-settings-accent: #539af8ff;
   --ref-settings-description: #1a1c1fa6;
   --ref-settings-control: #f7f7f7ff;
   --ref-settings-button: #f0f0f0ff;
@@ -108,8 +66,6 @@
   --ref-activity-info-soft: #0285ff21;
   --ref-activity-info-soft-hover: #0285ff40;
   --ref-activity-badge: #339cffff;
-  --ref-activity-spinner: #1a1c1f98;
-  --ref-activity-loader: #1a1c1fa6;
   --ref-tooltip-surface: #1b1b1bff;
   --ref-tooltip-border: #ffffff0d;
   --ref-tooltip-text: #ffffffff;
@@ -124,10 +80,6 @@
   --ref-sidebar-surface: #fbfcfc;
   /* Sampled from the ChatGPT desktop workspace tab strip after window compositing. */
   --ref-side-panel-tab-strip: #f1f1f1;
-  --ref-user-message-surface-composite: #000000;
-  --ref-command-surface-composite: #f2f2f2;
-  --ref-markdown-inline-code-surface-composite: #e9eaea;
-  --ref-markdown-code-surface-composite: #f4f4f4;
 }
 
 [data-theme="dark"] {
@@ -135,7 +87,6 @@
   --ref-surface: #181818ff;
   --ref-file-editor-surface: #111111ff;
   --ref-surface-under: #282828ff;
-  --ref-elevated: #363636ff;
   --ref-model-picker-surface: #2c2c2cff;
   --ref-project-dialog-surface: #2b2a2aff;
   --ref-control: #2d2d2dff;
@@ -152,17 +103,7 @@
   --ref-text-secondary: #c3c3c3ff;
   --ref-text-tertiary: #ffffff80;
   --ref-markdown-text: #ffffffff;
-  --ref-markdown-link: #2c67c5ff;
-  --ref-markdown-file-link: #5685d1ff;
   --ref-markdown-accent: #95c9f9ff;
-  --ref-link-preview-surface: #2d2d2dff;
-  --ref-link-preview-ring: #ffffff15;
-  --ref-link-preview-divider: #ffffff0b;
-  --ref-markdown-inline-code-text: #ffffffff;
-  --ref-markdown-inline-code-surface: #ffffff1b;
-  --ref-markdown-code-surface: #ffffff0d;
-  --ref-markdown-code-header-surface: #181818ff;
-  --ref-markdown-code-border: #ffffff0b;
   --ref-markdown-syntax-comment: #b9b9b9ff;
   --ref-markdown-syntax-keyword: #f8a6c8ff;
   --ref-markdown-syntax-literal: #f1a275ff;
@@ -170,25 +111,11 @@
   --ref-markdown-syntax-variable: #b897f4ff;
   --ref-markdown-syntax-attribute: #f9dc78ff;
   --ref-markdown-syntax-name: #63a8f8ff;
-  --ref-markdown-syntax-error: #ff8583ff;
   --ref-markdown-action-hover: #ffffff14;
-  --ref-markdown-blockquote-border: #ffffff28;
-  --ref-markdown-table-border-strong: #ffffff28;
-  --ref-markdown-table-border-subtle: #ffffff0b;
-  --ref-markdown-table-header-surface: #00000000;
-  --ref-markdown-rule: #ffffff28;
-  --ref-command-surface: #ffffff0d;
-  --ref-plan-surface: #232323ff;
-  --ref-plan-border: #ffffff15;
-  --ref-plan-progress-surface: #272727ff;
-  --ref-command-border: #ffffff28;
-  --ref-command-text: #dfdfdfb3;
-  --ref-command-muted: #929292ff;
   --ref-home-mark: #565656ff;
   --ref-border: #ffffff14;
   --ref-accent: #83c3ffff;
   --ref-warning: #ff8549ff;
-  --ref-effort: #ad7bf9ff;
   --ref-button: #dfdfdfff;
   --ref-button-text: #2d2d2dff;
   --ref-profile-menu-shadow: #0000001f;
@@ -203,14 +130,9 @@
   --ref-chat-search-description: #ffffff7f;
   --ref-chat-search-hint-surface: #ffffff1a;
   --ref-edit-button-surface: #ffffff08;
-  --ref-navigation-rail-marker: #ffffff7f;
-  --ref-navigation-rail-surface: #2c2c2cff;
   --ref-navigation-rail-selected: #333333ff;
   --ref-composer-surface: #353636ff;
-  --ref-composer-context-surface: #282828ff;
-  --ref-account-menu-shortcut: #ffffff7f;
   --ref-settings-search: #2e2e2eff;
-  --ref-settings-accent: #539af8ff;
   --ref-settings-description: #dfdfdfa6;
   --ref-settings-control: #262626ff;
   --ref-settings-button: #292929ff;
@@ -218,8 +140,6 @@
   --ref-activity-info-soft: #0285ff21;
   --ref-activity-info-soft-hover: #0285ff40;
   --ref-activity-badge: #339cffff;
-  --ref-activity-spinner: #dfdfdf98;
-  --ref-activity-loader: #dfdfdfa6;
   --ref-tooltip-surface: #1b1b1bff;
   --ref-tooltip-border: #ffffff0d;
   --ref-tooltip-text: #ffffffff;
@@ -232,8 +152,4 @@
   --ref-picker-description: #ffffff7f;
   --ref-sidebar-surface: #1e1f1f;
   --ref-side-panel-tab-strip: #343434;
-  --ref-user-message-surface-composite: #2e2e2e;
-  --ref-command-surface-composite: #242424;
-  --ref-markdown-inline-code-surface-composite: #303030;
-  --ref-markdown-code-surface-composite: #242424;
 }

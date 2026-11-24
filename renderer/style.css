@@ -488,7 +488,12 @@ button svg {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding-bottom: 153px;
+}
+.workspace > .conversation {
+  scrollbar-gutter: stable both-edges;
+}
+.workspace > .conversation:has(+ .composer-wrap:not(:has(.inline-error))) {
+  padding-bottom: 22px;
 }
 .message-list {
   width: 100%;
@@ -631,6 +636,9 @@ button svg {
   min-width: 0;
   align-items: center;
   gap: 8px;
+}
+.tool-row-content > svg {
+  flex-shrink: 0;
 }
 .tool-card-chevron {
   opacity: 0;
@@ -873,6 +881,18 @@ button svg {
   width: min(calc(100% - 48px), 736px);
   z-index: 3;
 }
+.workspace > .composer-wrap {
+  position: relative;
+  left: auto;
+  bottom: auto;
+  transform: none;
+  flex: 0 0 auto;
+  width: min(calc(100% - 48px), 736px);
+  margin: -22px auto 16px;
+}
+.workspace > .composer-wrap:has(.inline-error) {
+  margin-top: 8px;
+}
 .composer {
   position: relative;
   z-index: 2;
@@ -885,6 +905,9 @@ button svg {
     0 3px 15px #0000000a,
     0 0 0 0.5px var(--ref-border);
   transition: box-shadow 120ms ease;
+}
+.composer:has(.composer-attachments) {
+  padding-top: 8px;
 }
 .composer.is-drag-active {
   box-shadow:
@@ -1144,17 +1167,24 @@ button svg {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  padding: 0 4px 10px;
+  padding: 0 4px 6px;
 }
 .composer-attachment-image {
   position: relative;
-  width: 100px;
-  height: 100px;
+  width: 112px;
+  height: 112px;
   flex: none;
-  overflow: hidden;
-  border-radius: 12px;
+  overflow: visible;
+  border-radius: 10px;
   border: 1px solid var(--ref-border);
   background: var(--ref-surface);
+  transition: border-color 120ms ease;
+}
+.composer-attachment-image:hover {
+  border-color: rgba(255, 255, 255, 0.22);
+}
+[data-theme="light"] .composer-attachment-image:hover {
+  border-color: rgba(0, 0, 0, 0.2);
 }
 .composer-attachment-preview {
   display: block;
@@ -1162,6 +1192,12 @@ button svg {
   height: 100%;
   padding: 0;
   border: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+.composer-attachment-preview:hover {
   background: transparent;
 }
 .composer-attachment-preview > img {
@@ -1172,28 +1208,35 @@ button svg {
 }
 .composer-attachment-remove {
   position: absolute;
-  top: 6px;
-  right: 6px;
+  top: -5px;
+  right: -5px;
+  z-index: 2;
   display: flex;
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
   align-items: center;
   justify-content: center;
   padding: 0;
-  border: 0;
+  border: 1px solid rgba(0, 0, 0, 0.14);
   border-radius: 50%;
-  background: rgba(20, 20, 20, 0.78);
-  color: #fff;
+  background: #ffffff;
+  color: #181818;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.42);
   opacity: 0;
-  transition: opacity 120ms ease, background 120ms ease;
+  transform: scale(0.85);
+  pointer-events: none;
+  transition: opacity 120ms ease, transform 120ms ease, background 120ms ease;
 }
 .composer-attachment-image:hover .composer-attachment-remove,
-.composer-attachment-image:focus-within .composer-attachment-remove {
+.composer-attachment-remove:focus-visible {
   opacity: 1;
+  transform: scale(1);
+  pointer-events: auto;
 }
 .composer-attachment-remove:hover {
-  background: rgba(20, 20, 20, 0.94);
-  color: #fff;
+  background: #ebebeb;
+  color: #111111;
+  transform: scale(1.06);
 }
 .reference-list {
   display: flex;

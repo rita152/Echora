@@ -88,7 +88,17 @@ export type ToolDescription = {
   suffix: string;
 } & ({ category: 'command'; command: string } | { category: 'edit' | 'read' | 'other' });
 
+const toolDescriptionCache = new WeakMap<ToolEntry, ToolDescription>();
+
 export function describeTool(tool: ToolEntry): ToolDescription {
+  const cached = toolDescriptionCache.get(tool);
+  if (cached) return cached;
+  const description = computeToolDescription(tool);
+  toolDescriptionCache.set(tool, description);
+  return description;
+}
+
+function computeToolDescription(tool: ToolEntry): ToolDescription {
   // Extension arguments may be scalars. Only the known Pi fields get a label;
   // the full original arguments and result remain available in the disclosure.
   let json: unknown;

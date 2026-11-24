@@ -1,12 +1,10 @@
 .tasks-page {
   --tasks-text: var(--ref-text);
   --tasks-muted: var(--ref-text-secondary);
-  --tasks-faint: var(--ref-text-tertiary);
   --tasks-soft: var(--ref-sidebar-hover);
   --tasks-hover: var(--ref-sidebar-hover);
   --tasks-border: var(--ref-border);
   --tasks-card: var(--ref-settings-panel);
-  --tasks-card-translucent: var(--ref-settings-panel);
   --tasks-raised: var(--ref-settings-button);
   --tasks-blue: #5e6ad2;
   --tasks-progress: #f2c94c;

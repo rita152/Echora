@@ -124,10 +124,9 @@ try {
   await page.reload();
   await expect(page.locator('.chat-header')).toContainText(bodySession.title);
 
-  await check('the footer opens settings directly from its labelled button', async () => {
-    const settings = page.locator('.sidebar-footer .settings-button');
+  await check('the navigation rail opens settings directly', async () => {
+    const settings = page.locator('.navigation-rail-settings');
     await expect(settings).toHaveAccessibleName('设置');
-    await expect(settings).toContainText('设置');
     await settings.click();
     await expect(page.getByRole('heading', { name: '设置', exact: true })).toBeVisible();
     await page.getByRole('button', { name: '返回应用', exact: true }).click();

@@ -241,7 +241,7 @@ def main():
                         "-o", str(driver)], check=True)
     manifest = {"capturedAt": datetime.now(timezone.utc).isoformat(), "source": str(source), "gitHead": head,
                 "sourceDiffSha256": source_diff, "binarySha256": binary_hash, "fixture": str(output / "fixture.json"),
-                "viewport": {"width": 1440, "height": 900, "dpr": 1}, "comparisonRegion": [0, 0, 240, 900], "scenes": []}
+                "viewport": {"width": 1440, "height": 900, "dpr": 1}, "comparisonRegion": [0, 0, 340, 900], "scenes": []}
     manifest_path = output / "manifest.json"
     if manifest_path.exists():
         previous = json.loads(manifest_path.read_text())

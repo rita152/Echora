@@ -88,7 +88,7 @@ function arrowPath(start: ImagePoint, end: ImagePoint): string {
     + `<line x1="${right.x}" y1="${right.y}" x2="${end.x}" y2="${end.y}"/>`;
 }
 
-export function starPoints(start: ImagePoint, end: ImagePoint): string {
+export function starVertices(start: ImagePoint, end: ImagePoint): ImagePoint[] {
   const cx = (start.x + end.x) / 2;
   const cy = (start.y + end.y) / 2;
   const radiusX = Math.abs(end.x - start.x) / 2;
@@ -96,19 +96,49 @@ export function starPoints(start: ImagePoint, end: ImagePoint): string {
   return Array.from({ length: 10 }, (_, index) => {
     const angle = -Math.PI / 2 + index * Math.PI / 5;
     const ratio = index % 2 === 0 ? 1 : 0.42;
-    return `${cx + Math.cos(angle) * radiusX * ratio},${cy + Math.sin(angle) * radiusY * ratio}`;
-  }).join(' ');
+    return {
+      x: cx + Math.cos(angle) * radiusX * ratio,
+      y: cy + Math.sin(angle) * radiusY * ratio,
+    };
+  });
+}
+
+export function starPoints(start: ImagePoint, end: ImagePoint): string {
+  return starVertices(start, end).map(point => `${point.x},${point.y}`).join(' ');
+}
+
+export function triangleVertices(start: ImagePoint, end: ImagePoint): [ImagePoint, ImagePoint, ImagePoint] {
+  const left = Math.min(start.x, end.x);
+  const right = Math.max(start.x, end.x);
+  const top = Math.min(start.y, end.y);
+  const bottom = Math.max(start.y, end.y);
+  return [
+    { x: (left + right) / 2, y: top },
+    { x: right, y: bottom },
+    { x: left, y: bottom },
+  ];
 }
 
 export function trianglePoints(start: ImagePoint, end: ImagePoint): string {
-  return `${(start.x + end.x) / 2},${start.y} ${end.x},${end.y} ${start.x},${end.y}`;
+  return triangleVertices(start, end).map(point => `${point.x},${point.y}`).join(' ');
+}
+
+export function diamondVertices(start: ImagePoint, end: ImagePoint): [ImagePoint, ImagePoint, ImagePoint, ImagePoint] {
+  const cx = (start.x + end.x) / 2;
+  const cy = (start.y + end.y) / 2;
+  return [
+    { x: cx, y: start.y },
+    { x: end.x, y: cy },
+    { x: cx, y: end.y },
+    { x: start.x, y: cy },
+  ];
 }
 
 export function diamondPoints(start: ImagePoint, end: ImagePoint): string {
-  return `${(start.x + end.x) / 2},${start.y} ${end.x},${(start.y + end.y) / 2} ${(start.x + end.x) / 2},${end.y} ${start.x},${(start.y + end.y) / 2}`;
+  return diamondVertices(start, end).map(point => `${point.x},${point.y}`).join(' ');
 }
 
-export function heartPath(start: ImagePoint, end: ImagePoint): string {
+function heartBeziers(start: ImagePoint, end: ImagePoint): Array<[ImagePoint, ImagePoint, ImagePoint, ImagePoint]> {
   const left = Math.min(start.x, end.x);
   const right = Math.max(start.x, end.x);
   const top = Math.min(start.y, end.y);
@@ -116,17 +146,350 @@ export function heartPath(start: ImagePoint, end: ImagePoint): string {
   const width = right - left;
   const height = bottom - top;
   const centerX = (left + right) / 2;
-  return `M ${centerX} ${bottom} C ${left - width * .12} ${bottom - height * .38}, ${left} ${top + height * .22}, ${left + width * .22} ${top + height * .22} C ${left + width * .38} ${top + height * .22}, ${centerX} ${top + height * .34}, ${centerX} ${top + height * .44} C ${centerX} ${top + height * .34}, ${right - width * .38} ${top + height * .22}, ${right - width * .22} ${top + height * .22} C ${right} ${top + height * .22}, ${right + width * .12} ${bottom - height * .38}, ${centerX} ${bottom} Z`;
+  const p0 = { x: centerX, y: bottom };
+  const p1 = { x: left + width * 0.22, y: top + height * 0.22 };
+  const p2 = { x: centerX, y: top + height * 0.44 };
+  const p3 = { x: right - width * 0.22, y: top + height * 0.22 };
+  return [
+    [p0, { x: left - width * 0.12, y: bottom - height * 0.38 }, { x: left, y: top + height * 0.22 }, p1],
+    [p1, { x: left + width * 0.38, y: top + height * 0.22 }, { x: centerX, y: top + height * 0.34 }, p2],
+    [p2, { x: centerX, y: top + height * 0.34 }, { x: right - width * 0.38, y: top + height * 0.22 }, p3],
+    [p3, { x: right, y: top + height * 0.22 }, { x: right + width * 0.12, y: bottom - height * 0.38 }, p0],
+  ];
+}
+
+export function heartPath(start: ImagePoint, end: ImagePoint): string {
+  const curves = heartBeziers(start, end);
+  const first = curves[0]![0];
+  const segments = curves.map(([, c1, c2, target]) =>
+    `C ${c1.x} ${c1.y}, ${c2.x} ${c2.y}, ${target.x} ${target.y}`);
+  return `M ${first.x} ${first.y} ${segments.join(' ')} Z`;
+}
+
+function cubicBezierPoint(
+  p0: ImagePoint,
+  c1: ImagePoint,
+  c2: ImagePoint,
+  p3: ImagePoint,
+  t: number,
+): ImagePoint {
+  const mt = 1 - t;
+  const mt2 = mt * mt;
+  const t2 = t * t;
+  return {
+    x: mt2 * mt * p0.x + 3 * mt2 * t * c1.x + 3 * mt * t2 * c2.x + t2 * t * p3.x,
+    y: mt2 * mt * p0.y + 3 * mt2 * t * c1.y + 3 * mt * t2 * c2.y + t2 * t * p3.y,
+  };
+}
+
+function closedSegments(vertices: readonly ImagePoint[]): Array<[ImagePoint, ImagePoint]> {
+  return vertices.map((point, index) => [point, vertices[(index + 1) % vertices.length]!]);
+}
+
+function shapeBoundarySegments(
+  shape: Extract<Annotation, { kind: 'shape' }>['shape'],
+  start: ImagePoint,
+  end: ImagePoint,
+): Array<[ImagePoint, ImagePoint]> {
+  if (shape === 'line') return [[start, end]];
+  if (shape === 'arrow') {
+    const { left, right } = arrowHeadPoints(start, end);
+    return [[start, end], [left, end], [right, end]];
+  }
+  if (shape === 'rectangle') {
+    const minX = Math.min(start.x, end.x);
+    const maxX = Math.max(start.x, end.x);
+    const minY = Math.min(start.y, end.y);
+    const maxY = Math.max(start.y, end.y);
+    return closedSegments([
+      { x: minX, y: minY },
+      { x: maxX, y: minY },
+      { x: maxX, y: maxY },
+      { x: minX, y: maxY },
+    ]);
+  }
+  if (shape === 'triangle') return closedSegments(triangleVertices(start, end));
+  if (shape === 'diamond') return closedSegments(diamondVertices(start, end));
+  if (shape === 'star') return closedSegments(starVertices(start, end));
+  if (shape === 'ellipse') {
+    const cx = (start.x + end.x) / 2;
+    const cy = (start.y + end.y) / 2;
+    const rx = Math.abs(end.x - start.x) / 2;
+    const ry = Math.abs(end.y - start.y) / 2;
+    const steps = 32;
+    const vertices = Array.from({ length: steps }, (_, index) => {
+      const angle = (index / steps) * Math.PI * 2;
+      return { x: cx + Math.cos(angle) * rx, y: cy + Math.sin(angle) * ry };
+    });
+    return closedSegments(vertices);
+  }
+  const points: ImagePoint[] = [];
+  for (const [p0, c1, c2, p3] of heartBeziers(start, end)) {
+    for (let step = 0; step < 10; step++) {
+      points.push(cubicBezierPoint(p0, c1, c2, p3, step / 10));
+    }
+  }
+  return closedSegments(points);
+}
+
+let textMeasureContext: CanvasRenderingContext2D | null | undefined;
+const textWidthCache = new Map<string, number>();
+
+function estimateTextWidth(text: string, fontSize: number): number {
+  const key = `${fontSize}\u0000${text}`;
+  const cached = textWidthCache.get(key);
+  if (cached !== undefined) return cached;
+
+  let width: number | null = null;
+  if (typeof document !== 'undefined') {
+    try {
+      if (textMeasureContext === undefined) {
+        textMeasureContext = document.createElement('canvas').getContext('2d');
+      }
+      if (textMeasureContext) {
+        textMeasureContext.font = `600 ${fontSize}px -apple-system, system-ui, sans-serif`;
+        const measured = textMeasureContext.measureText(text).width;
+        if (Number.isFinite(measured)) width = measured;
+      }
+    } catch {
+      textMeasureContext = null;
+    }
+  }
+  if (width === null) {
+    width = 0;
+    for (const ch of text) {
+      width += ch.charCodeAt(0) > 0xff ? fontSize : fontSize * 0.6;
+    }
+  }
+
+  width = Math.max(fontSize * 0.8, width);
+  if (textWidthCache.size >= 512) textWidthCache.clear();
+  textWidthCache.set(key, width);
+  return width;
+}
+
+function pointsBounds(points: readonly ImagePoint[]): {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+} {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const point of points) {
+    if (point.x < minX) minX = point.x;
+    if (point.y < minY) minY = point.y;
+    if (point.x > maxX) maxX = point.x;
+    if (point.y > maxY) maxY = point.y;
+  }
+  return { minX, minY, maxX, maxY };
+}
+
+export function annotationBounds(annotation: Annotation): {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+} {
+  if (annotation.kind === 'text') {
+    const fontSize = annotation.width * 5;
+    const width = estimateTextWidth(annotation.text, fontSize);
+    return {
+      minX: annotation.x,
+      minY: annotation.y - fontSize * 0.55,
+      maxX: annotation.x + width,
+      maxY: annotation.y + fontSize * 0.55,
+    };
+  }
+  const pad = annotation.width / 2;
+  if (annotation.kind === 'stroke') {
+    const bounds = pointsBounds(annotation.points);
+    return {
+      minX: bounds.minX - pad,
+      minY: bounds.minY - pad,
+      maxX: bounds.maxX + pad,
+      maxY: bounds.maxY + pad,
+    };
+  }
+  const points = [annotation.start, annotation.end];
+  if (annotation.shape === 'arrow') {
+    const { left, right } = arrowHeadPoints(annotation.start, annotation.end);
+    points.push(left, right);
+  }
+  const bounds = pointsBounds(points);
+  return {
+    minX: bounds.minX - pad,
+    minY: bounds.minY - pad,
+    maxX: bounds.maxX + pad,
+    maxY: bounds.maxY + pad,
+  };
+}
+
+function pointToSegmentDistance(point: ImagePoint, start: ImagePoint, end: ImagePoint): number {
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const lengthSquared = dx * dx + dy * dy;
+  if (lengthSquared === 0) return Math.hypot(point.x - start.x, point.y - start.y);
+  const ratio = Math.min(1, Math.max(0, ((point.x - start.x) * dx + (point.y - start.y) * dy) / lengthSquared));
+  return Math.hypot(point.x - (start.x + ratio * dx), point.y - (start.y + ratio * dy));
+}
+
+function orient(a: ImagePoint, b: ImagePoint, c: ImagePoint): number {
+  return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+}
+
+function onSegment(a: ImagePoint, b: ImagePoint, p: ImagePoint): boolean {
+  return p.x >= Math.min(a.x, b.x) - 1e-6
+    && p.x <= Math.max(a.x, b.x) + 1e-6
+    && p.y >= Math.min(a.y, b.y) - 1e-6
+    && p.y <= Math.max(a.y, b.y) + 1e-6;
+}
+
+function segmentsIntersect(a1: ImagePoint, a2: ImagePoint, b1: ImagePoint, b2: ImagePoint): boolean {
+  const d1 = orient(b1, b2, a1);
+  const d2 = orient(b1, b2, a2);
+  const d3 = orient(a1, a2, b1);
+  const d4 = orient(a1, a2, b2);
+  if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) return true;
+  if (Math.abs(d1) < 1e-6 && onSegment(b1, b2, a1)) return true;
+  if (Math.abs(d2) < 1e-6 && onSegment(b1, b2, a2)) return true;
+  if (Math.abs(d3) < 1e-6 && onSegment(a1, a2, b1)) return true;
+  if (Math.abs(d4) < 1e-6 && onSegment(a1, a2, b2)) return true;
+  return false;
+}
+
+function segmentToSegmentDistance(a1: ImagePoint, a2: ImagePoint, b1: ImagePoint, b2: ImagePoint): number {
+  if (segmentsIntersect(a1, a2, b1, b2)) return 0;
+  return Math.min(
+    pointToSegmentDistance(a1, b1, b2),
+    pointToSegmentDistance(a2, b1, b2),
+    pointToSegmentDistance(b1, a1, a2),
+    pointToSegmentDistance(b2, a1, a2),
+  );
+}
+
+function pointInBounds(
+  point: ImagePoint,
+  bounds: { minX: number; minY: number; maxX: number; maxY: number },
+  padding = 0,
+): boolean {
+  return point.x >= bounds.minX - padding
+    && point.x <= bounds.maxX + padding
+    && point.y >= bounds.minY - padding
+    && point.y <= bounds.maxY + padding;
+}
+
+export function hitTestAnnotation(
+  annotation: Annotation,
+  point: ImagePoint,
+  tolerance = 8,
+): boolean {
+  const threshold = Math.max(tolerance, annotation.width * 1.25);
+  if (annotation.kind === 'text') {
+    return pointInBounds(point, annotationBounds(annotation), tolerance);
+  }
+  if (annotation.kind === 'stroke') {
+    const { points } = annotation;
+    if (!points.length) return false;
+    if (points.length === 1) return Math.hypot(points[0]!.x - point.x, points[0]!.y - point.y) <= threshold;
+    for (let index = 1; index < points.length; index++) {
+      if (pointToSegmentDistance(point, points[index - 1]!, points[index]!) <= threshold) return true;
+    }
+    return false;
+  }
+  const segments = shapeBoundarySegments(annotation.shape, annotation.start, annotation.end);
+  if (segments.some(([s, e]) => pointToSegmentDistance(point, s, e) <= threshold)) return true;
+  if (annotation.shape === 'line' || annotation.shape === 'arrow') return false;
+  return pointInBounds(point, annotationBounds(annotation));
+}
+
+export function hitTestAnnotationBoundary(
+  annotation: Annotation,
+  point: ImagePoint,
+  tolerance = 8,
+): boolean {
+  const threshold = Math.max(tolerance, annotation.width * 1.25);
+  if (annotation.kind === 'text' || annotation.kind === 'stroke') {
+    return hitTestAnnotation(annotation, point, tolerance);
+  }
+  const segments = shapeBoundarySegments(annotation.shape, annotation.start, annotation.end);
+  return segments.some(([s, e]) => pointToSegmentDistance(point, s, e) <= threshold);
+}
+
+function polylineSegments(points: readonly ImagePoint[]): Array<[ImagePoint, ImagePoint]> {
+  return points.length === 1
+    ? [[points[0]!, points[0]!]]
+    : points.slice(1).map((point, index) => [points[index]!, point]);
+}
+
+export function eraserHitsAnnotation(
+  annotation: Annotation,
+  eraserPoints: readonly ImagePoint[],
+  threshold: number,
+): boolean {
+  if (!eraserPoints.length) return false;
+  const eraserSegments = polylineSegments(eraserPoints);
+  if (annotation.kind === 'text') {
+    const bounds = annotationBounds(annotation);
+    const boxEdges: Array<[ImagePoint, ImagePoint]> = [
+      [{ x: bounds.minX, y: bounds.minY }, { x: bounds.maxX, y: bounds.minY }],
+      [{ x: bounds.maxX, y: bounds.minY }, { x: bounds.maxX, y: bounds.maxY }],
+      [{ x: bounds.maxX, y: bounds.maxY }, { x: bounds.minX, y: bounds.maxY }],
+      [{ x: bounds.minX, y: bounds.maxY }, { x: bounds.minX, y: bounds.minY }],
+    ];
+    return eraserSegments.some(([s, e]) =>
+      pointInBounds(s, bounds, threshold)
+      || pointInBounds(e, bounds, threshold)
+      || boxEdges.some(([b1, b2]) => segmentToSegmentDistance(s, e, b1, b2) <= threshold));
+  }
+  const effectiveThreshold = threshold + annotation.width / 2;
+  if (annotation.kind === 'stroke') {
+    const { points } = annotation;
+    if (!points.length) return false;
+    const strokeSegments = polylineSegments(points);
+    return eraserSegments.some(([s1, e1]) =>
+      strokeSegments.some(([s2, e2]) => segmentToSegmentDistance(s1, e1, s2, e2) <= effectiveThreshold));
+  }
+  const shapeSegments = shapeBoundarySegments(annotation.shape, annotation.start, annotation.end);
+  return eraserSegments.some(([s1, e1]) =>
+    shapeSegments.some(([s2, e2]) => segmentToSegmentDistance(s1, e1, s2, e2) <= effectiveThreshold));
+}
+
+export function translateAnnotation(annotation: Annotation, dx: number, dy: number): Annotation {
+  if (annotation.kind === 'stroke') {
+    return {
+      ...annotation,
+      points: annotation.points.map(point => ({ x: point.x + dx, y: point.y + dy })),
+    };
+  }
+  if (annotation.kind === 'text') {
+    return { ...annotation, x: annotation.x + dx, y: annotation.y + dy };
+  }
+  return {
+    ...annotation,
+    start: { x: annotation.start.x + dx, y: annotation.start.y + dy },
+    end: { x: annotation.end.x + dx, y: annotation.end.y + dy },
+  };
+}
+
+export function rectangleCornerRadius(width: number, height: number, strokeWidth: number): number {
+  return Math.min(strokeWidth, Math.min(width, height) / 4);
 }
 
 export function annotationsSvg(annotations: readonly Annotation[], width: number, height: number): string {
   const body = annotations.map((annotation) => {
     if (annotation.kind === 'stroke') {
+      if (annotation.points.length === 1) {
+        const point = annotation.points[0]!;
+        return `<circle cx="${point.x}" cy="${point.y}" r="${annotation.width / 2}" fill="${annotation.color}"/>`;
+      }
       const points = annotation.points.map(point => `${point.x},${point.y}`).join(' ');
       return `<polyline points="${points}" fill="none" stroke="${annotation.color}" stroke-width="${annotation.width}" stroke-linecap="round" stroke-linejoin="round"/>`;
     }
     if (annotation.kind === 'text') {
-      return `<text x="${annotation.x}" y="${annotation.y}" fill="${annotation.color}" font-family="-apple-system, system-ui, sans-serif" font-size="${annotation.width * 5}" font-weight="600">${escapeXml(annotation.text)}</text>`;
+      return `<text x="${annotation.x}" y="${annotation.y}" fill="${annotation.color}" font-family="-apple-system, system-ui, sans-serif" font-size="${annotation.width * 5}" font-weight="600" dominant-baseline="middle">${escapeXml(annotation.text)}</text>`;
     }
     const { start, end, color, width: strokeWidth } = annotation;
     if (annotation.shape === 'ellipse') {
@@ -135,7 +498,10 @@ export function annotationsSvg(annotations: readonly Annotation[], width: number
       return `<ellipse cx="${cx}" cy="${cy}" rx="${Math.abs(end.x - start.x) / 2}" ry="${Math.abs(end.y - start.y) / 2}" fill="none" stroke="${color}" stroke-width="${strokeWidth}"/>`;
     }
     if (annotation.shape === 'rectangle') {
-      return `<rect x="${Math.min(start.x, end.x)}" y="${Math.min(start.y, end.y)}" width="${Math.abs(end.x - start.x)}" height="${Math.abs(end.y - start.y)}" rx="${strokeWidth}" fill="none" stroke="${color}" stroke-width="${strokeWidth}"/>`;
+      const rectWidth = Math.abs(end.x - start.x);
+      const rectHeight = Math.abs(end.y - start.y);
+      const rx = rectangleCornerRadius(rectWidth, rectHeight, strokeWidth);
+      return `<rect x="${Math.min(start.x, end.x)}" y="${Math.min(start.y, end.y)}" width="${rectWidth}" height="${rectHeight}" rx="${rx}" fill="none" stroke="${color}" stroke-width="${strokeWidth}"/>`;
     }
     if (annotation.shape === 'line') {
       return `<line x1="${start.x}" y1="${start.y}" x2="${end.x}" y2="${end.y}" fill="none" stroke="${color}" stroke-width="${strokeWidth}" stroke-linecap="round"/>`;
@@ -214,144 +580,5 @@ export async function flattenImage(
     });
     context.drawImage(overlay, 0, 0);
   }
-  return canvas.toDataURL('image/png');
-}
-
-function paintLine(
-  context: CanvasRenderingContext2D,
-  points: readonly ImagePoint[],
-  width: number,
-) {
-  if (!points.length) return;
-  context.lineCap = 'round';
-  context.lineJoin = 'round';
-  context.lineWidth = width;
-  context.beginPath();
-  context.moveTo(points[0]!.x, points[0]!.y);
-  if (points.length === 1) {
-    context.lineTo(points[0]!.x + 0.01, points[0]!.y + 0.01);
-  } else {
-    for (const point of points.slice(1)) context.lineTo(point.x, point.y);
-  }
-  context.stroke();
-}
-
-export async function eraseImageArea(
-  src: string,
-  strokes: ReadonlyArray<readonly ImagePoint[]>,
-  brushSize: number,
-): Promise<string> {
-  const image = await loadImage(src);
-  const canvas = document.createElement('canvas');
-  canvas.width = image.naturalWidth;
-  canvas.height = image.naturalHeight;
-  const context = canvas.getContext('2d');
-  if (!context) throw new Error('无法创建图片画布');
-  context.drawImage(image, 0, 0);
-  context.globalCompositeOperation = 'destination-out';
-  context.strokeStyle = '#000';
-  for (const stroke of strokes) paintLine(context, stroke, brushSize);
-  context.globalCompositeOperation = 'source-over';
-  return canvas.toDataURL('image/png');
-}
-
-function colorDistance(
-  left: [number, number, number, number],
-  right: [number, number, number, number],
-): number {
-  return Math.hypot(
-    left[0] - right[0],
-    left[1] - right[1],
-    left[2] - right[2],
-    left[3] - right[3],
-  );
-}
-
-export async function removeBackground(src: string): Promise<string> {
-  const image = await loadImage(src);
-  const canvas = document.createElement('canvas');
-  canvas.width = image.naturalWidth;
-  canvas.height = image.naturalHeight;
-  const context = canvas.getContext('2d', { willReadFrequently: true });
-  if (!context) throw new Error('无法创建图片画布');
-  context.drawImage(image, 0, 0);
-  const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
-  const { width, height, data } = pixels;
-  const samples: Array<[number, number, number, number]> = [];
-  const sample = (x: number, y: number) => {
-    const offset = (y * width + x) * 4;
-    samples.push([data[offset]!, data[offset + 1]!, data[offset + 2]!, data[offset + 3]!]);
-  };
-  for (let x = 0; x < width; x += Math.max(1, Math.floor(width / 80))) {
-    sample(x, 0);
-    sample(x, height - 1);
-  }
-  for (let y = 0; y < height; y += Math.max(1, Math.floor(height / 80))) {
-    sample(0, y);
-    sample(width - 1, y);
-  }
-  samples.sort((left, right) => left[0] + left[1] + left[2] - right[0] - right[1] - right[2]);
-  const background = samples[Math.floor(samples.length / 2)] ?? [0, 0, 0, 255];
-  const visited = new Uint8Array(width * height);
-  const queue = new Int32Array(width * height);
-  let head = 0;
-  let tail = 0;
-  const enqueue = (x: number, y: number) => {
-    if (x < 0 || y < 0 || x >= width || y >= height) return;
-    const index = y * width + x;
-    if (visited[index]) return;
-    const offset = index * 4;
-    const color: [number, number, number, number] = [data[offset]!, data[offset + 1]!, data[offset + 2]!, data[offset + 3]!];
-    if (colorDistance(color, background) > 34) return;
-    visited[index] = 1;
-    queue[tail++] = index;
-  };
-  for (let x = 0; x < width; x++) {
-    enqueue(x, 0);
-    enqueue(x, height - 1);
-  }
-  for (let y = 0; y < height; y++) {
-    enqueue(0, y);
-    enqueue(width - 1, y);
-  }
-  while (head < tail) {
-    const index = queue[head++]!;
-    data[index * 4 + 3] = 0;
-    const x = index % width;
-    const y = Math.floor(index / width);
-    enqueue(x - 1, y);
-    enqueue(x + 1, y);
-    enqueue(x, y - 1);
-    enqueue(x, y + 1);
-  }
-  context.putImageData(pixels, 0, 0);
-  return canvas.toDataURL('image/png');
-}
-
-export async function resizeImageToAspect(src: string, aspect: number): Promise<string> {
-  const image = await loadImage(src);
-  const sourceWidth = image.naturalWidth;
-  const sourceHeight = image.naturalHeight;
-  const sourceAspect = sourceWidth / sourceHeight;
-  let cropWidth = sourceWidth;
-  let cropHeight = sourceHeight;
-  if (sourceAspect > aspect) cropWidth = sourceHeight * aspect;
-  else cropHeight = sourceWidth / aspect;
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.round(cropWidth));
-  canvas.height = Math.max(1, Math.round(cropHeight));
-  const context = canvas.getContext('2d');
-  if (!context) throw new Error('无法创建图片画布');
-  context.drawImage(
-    image,
-    Math.round((sourceWidth - cropWidth) / 2),
-    Math.round((sourceHeight - cropHeight) / 2),
-    Math.round(cropWidth),
-    Math.round(cropHeight),
-    0,
-    0,
-    canvas.width,
-    canvas.height,
-  );
   return canvas.toDataURL('image/png');
 }

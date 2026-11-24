@@ -6,20 +6,23 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { LoaderCircle, X } from 'lucide-react';
+import { Check, LoaderCircle, Pencil, Trash2, X } from 'lucide-react';
 import { Icon } from './Icon';
 import { trapDialogTab } from './focus';
 import {
+  annotationBounds,
   arrowHeadPoints,
   diamondPoints,
   downloadedImageName,
-  eraseImageArea,
+  eraserHitsAnnotation,
   fitImageForExport,
   flattenImage,
   heartPath,
-  removeBackground,
-  resizeImageToAspect,
+  hitTestAnnotation,
+  hitTestAnnotationBoundary,
+  rectangleCornerRadius,
   starPoints,
+  translateAnnotation,
   trianglePoints,
   type Annotation,
   type ImageComment,
@@ -29,10 +32,10 @@ import { setImageViewerOverlayOpen, type ImageViewerResource } from './image-vie
 import type { ImageExportPayload } from '../desktop/contracts.js';
 import './image-viewer.css';
 
-type ViewerMode = 'idle' | 'annotate' | 'comment' | 'erase';
+type ViewerMode = 'idle' | 'annotate' | 'comment';
 type AnnotationTool = 'select' | 'brush' | 'text' | 'shape' | 'eraser';
 type ShapeValue = 'line' | 'arrow' | 'rectangle' | 'ellipse' | 'triangle' | 'diamond' | 'star' | 'heart';
-type Menu = 'file' | 'zoom' | 'open' | 'colors' | 'shapes' | 'resize' | null;
+type Menu = 'file' | 'zoom' | 'open' | 'colors' | 'shapes' | null;
 
 interface Snapshot {
   src: string;
@@ -45,26 +48,69 @@ interface EditorState extends Snapshot {
   redo: Snapshot[];
 }
 
+interface AnnotationBaseline {
+  snapshot: Snapshot;
+  undo: Snapshot[];
+  redo: Snapshot[];
+}
+
 interface DraftStroke {
-  kind: 'stroke' | 'shape';
+  kind: 'stroke' | 'shape' | 'eraser';
   points: ImagePoint[];
 }
 
 const zoomOptions = [0.25, 0.5, 1, 1.5, 2] as const;
-const resizeOptions = [
-  { label: '正方形', detail: '1:1', aspect: 1 },
-  { label: '竖向', detail: '3:4', aspect: 3 / 4 },
-  { label: '故事版式', detail: '9:16', aspect: 9 / 16 },
-  { label: '横向', detail: '4:3', aspect: 4 / 3 },
-  { label: '宽屏', detail: '16:9', aspect: 16 / 9 },
-] as const;
-const annotationColors = ['#dc2626', '#f5b62e', '#39a85b', '#4f8fd8', '#ffffff', '#111111'];
+
+const colorRow1 = ['#ffffff', '#6b7280', '#92400d', '#dc2626', '#f97316', '#f59e0b'] as const;
+const colorRow2 = ['#16a34a', '#0d9488', '#06b6d4', '#2563eb', '#4f46e5', '#9333ea', '#db2777'] as const;
+const presetColors: readonly string[] = [...colorRow1, ...colorRow2];
+
+const shapeOptions: ReadonlyArray<{ value: ShapeValue; label: string }> = [
+  { value: 'line', label: '直线' },
+  { value: 'arrow', label: '箭头' },
+  { value: 'rectangle', label: '矩形' },
+  { value: 'ellipse', label: '椭圆' },
+  { value: 'triangle', label: '三角形' },
+  { value: 'diamond', label: '菱形' },
+  { value: 'star', label: '星形' },
+  { value: 'heart', label: '心形' },
+];
 
 function snapshot(editor: EditorState): Snapshot {
   return {
     src: editor.src,
     annotations: editor.annotations,
     comments: editor.comments,
+  };
+}
+
+function textAnnotation(
+  position: ImagePoint,
+  text: string,
+  color: string,
+  width: number,
+): Annotation {
+  return {
+    id: crypto.randomUUID(),
+    kind: 'text',
+    x: position.x,
+    y: position.y,
+    text,
+    color,
+    width,
+  };
+}
+
+function recordAnnotationsUndo(
+  editor: EditorState,
+  originalAnnotations: Annotation[],
+): Pick<EditorState, 'undo' | 'redo'> {
+  return {
+    undo: [
+      ...editor.undo,
+      { src: editor.src, annotations: originalAnnotations, comments: editor.comments },
+    ].slice(-80),
+    redo: [],
   };
 }
 
@@ -92,6 +138,40 @@ function pointInImage(event: ReactPointerEvent<Element>, width: number, height: 
     x: clamp(((event.clientX - bounds.left) / bounds.width) * width, 0, width),
     y: clamp(((event.clientY - bounds.top) / bounds.height) * height, 0, height),
   };
+}
+
+function ShapeIcon({ shape }: { shape: ShapeValue }) {
+  return (
+    <svg
+      width={18}
+      height={18}
+      viewBox="0 0 18 18"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {shape === 'line' && <line x1="3.5" y1="14.5" x2="14.5" y2="3.5" />}
+      {shape === 'arrow' && (
+        <>
+          <line x1="3.5" y1="14.5" x2="14.5" y2="3.5" />
+          <polyline points="8.5 3.5 14.5 3.5 14.5 9.5" />
+        </>
+      )}
+      {shape === 'rectangle' && <rect x="3.5" y="3.5" width="11" height="11" rx="1.5" />}
+      {shape === 'ellipse' && <circle cx="9" cy="9" r="5.5" />}
+      {shape === 'triangle' && <polygon points="9 3.5 14.5 14 3.5 14" />}
+      {shape === 'diamond' && <polygon points="9 3 15 9 9 15 3 9" />}
+      {shape === 'star' && (
+        <polygon points="9 2.7 10.9 6.6 15.2 7.2 12.1 10.2 12.8 14.5 9 12.5 5.2 14.5 5.9 10.2 2.8 7.2 7.1 6.6" />
+      )}
+      {shape === 'heart' && (
+        <path d="M9 14.6C9 14.6 3.2 10.9 3.2 6.8C3.2 4.9 4.7 3.5 6.4 3.5C7.6 3.5 8.5 4.2 9 5.1C9.5 4.2 10.4 3.5 11.6 3.5C13.3 3.5 14.8 4.9 14.8 6.8C14.8 10.9 9 14.6 9 14.6Z" />
+      )}
+    </svg>
+  );
 }
 
 function IconButton({
@@ -124,35 +204,162 @@ function IconButton({
   );
 }
 
+function VerticalSizeSlider({
+  label,
+  min,
+  max,
+  value,
+  previewColor,
+  onDragStart,
+  onChange,
+  onDragEnd,
+}: {
+  label: string;
+  min: number;
+  max: number;
+  value: number;
+  previewColor: string;
+  onDragStart?(): void;
+  onChange(next: number, viaDrag: boolean): void;
+  onDragEnd?(): void;
+}) {
+  const [dragging, setDragging] = useState(false);
+  const sliderRef = useRef<HTMLDivElement>(null);
+  const trackRef = useRef<HTMLDivElement>(null);
+  const pointerActiveRef = useRef(false);
+  const latestRef = useRef({ value, min, max, onChange, onDragEnd });
+  latestRef.current = { value, min, max, onChange, onDragEnd };
+
+  const valueFromClientY = useCallback((clientY: number): number => {
+    const current = latestRef.current;
+    const rect = trackRef.current?.getBoundingClientRect();
+    if (!rect || rect.height <= 0) return current.value;
+    const ratio = clamp((rect.bottom - clientY) / rect.height, 0, 1);
+    return clamp(Math.round(current.min + ratio * (current.max - current.min)), current.min, current.max);
+  }, []);
+
+  useEffect(() => {
+    const element = sliderRef.current;
+    if (!element) return;
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const current = latestRef.current;
+      const delta = event.deltaY < 0 ? 1 : -1;
+      const next = clamp(current.value + delta, current.min, current.max);
+      if (next !== current.value) current.onChange(next, false);
+    };
+    element.addEventListener('wheel', onWheel, { passive: false });
+    return () => element.removeEventListener('wheel', onWheel);
+  }, []);
+
+  useEffect(() => {
+    const onWindowPointerMove = (event: PointerEvent) => {
+      if (!pointerActiveRef.current) return;
+      latestRef.current.onChange(valueFromClientY(event.clientY), true);
+    };
+    const finishWindowDrag = () => {
+      if (!pointerActiveRef.current) return;
+      pointerActiveRef.current = false;
+      setDragging(false);
+      latestRef.current.onDragEnd?.();
+    };
+    window.addEventListener('pointermove', onWindowPointerMove);
+    window.addEventListener('pointerup', finishWindowDrag);
+    window.addEventListener('pointercancel', finishWindowDrag);
+    return () => {
+      window.removeEventListener('pointermove', onWindowPointerMove);
+      window.removeEventListener('pointerup', finishWindowDrag);
+      window.removeEventListener('pointercancel', finishWindowDrag);
+    };
+  }, [valueFromClientY]);
+
+  const ratio = max > min ? clamp((value - min) / (max - min), 0, 1) : 0;
+  const previewDiameter = Math.min(36, Math.max(4, value));
+
+  return (
+    <div
+      ref={sliderRef}
+      className={`image-viewer-annotation-size ${dragging ? 'is-dragging' : ''}`}
+      role="slider"
+      aria-orientation="vertical"
+      aria-label={label}
+      aria-valuemin={min}
+      aria-valuemax={max}
+      aria-valuenow={value}
+      tabIndex={0}
+      onPointerDown={(event) => {
+        if (event.button !== 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        event.currentTarget.focus();
+        pointerActiveRef.current = true;
+        setDragging(true);
+        onDragStart?.();
+        onChange(valueFromClientY(event.clientY), true);
+      }}
+      onKeyDown={(event) => {
+        const next = event.key === 'ArrowUp' || event.key === 'ArrowRight' ? clamp(value + 1, min, max)
+          : event.key === 'ArrowDown' || event.key === 'ArrowLeft' ? clamp(value - 1, min, max)
+            : event.key === 'PageUp' ? clamp(value + 4, min, max)
+              : event.key === 'PageDown' ? clamp(value - 4, min, max)
+                : event.key === 'Home' ? min
+                  : event.key === 'End' ? max
+                    : null;
+        if (next === null) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (next !== value) onChange(next, false);
+      }}
+    >
+      <div ref={trackRef} className="image-viewer-size-track" aria-hidden="true">
+        <span className="image-viewer-size-thumb" style={{ bottom: `${ratio * 100}%` }} />
+      </div>
+      {dragging && (
+        <div className="image-viewer-size-preview" aria-hidden="true">
+          <span
+            className="image-viewer-size-preview-dot"
+            style={{
+              width: previewDiameter,
+              height: previewDiameter,
+              backgroundColor: previewColor,
+            }}
+          />
+          <span className="image-viewer-size-preview-value">{value}px</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ImageViewer({
   resource,
   compact = false,
   active = true,
   onClose,
   onOpenSidePanel,
-  onResizeCompleted,
 }: {
   resource: ImageViewerResource;
   compact?: boolean;
   active?: boolean;
   onClose?(): void;
   onOpenSidePanel?(resource: ImageViewerResource): void;
-  onResizeCompleted?(resource: ImageViewerResource): void;
 }) {
   const activeResource = resource;
   const requestKey = `${resource.id}:${resource.src.length}:${resource.src.slice(-24)}`;
   const [editor, setEditor] = useState<EditorState>(() => initialEditor(resource));
   const [mode, setMode] = useState<ViewerMode>('idle');
   const [annotationTool, setAnnotationTool] = useState<AnnotationTool>('brush');
-  const [annotationColor, setAnnotationColor] = useState(annotationColors[0]!);
+  const [annotationColor, setAnnotationColor] = useState('#dc2626');
   const [annotationWidth, setAnnotationWidth] = useState(7);
   const [shape, setShape] = useState<ShapeValue>('rectangle');
-  const [eraseWidth, setEraseWidth] = useState(70);
   const [menu, setMenu] = useState<Menu>(null);
   const [draft, setDraft] = useState<DraftStroke | null>(null);
-  const [eraseStrokes, setEraseStrokes] = useState<ImagePoint[][]>([]);
   const [pendingComment, setPendingComment] = useState<ImagePoint | null>(null);
   const [commentText, setCommentText] = useState('');
+  const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
+  const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
+  const [editingCommentText, setEditingCommentText] = useState('');
   const [pendingText, setPendingText] = useState<ImagePoint | null>(null);
   const [annotationText, setAnnotationText] = useState('');
   const [selectedAnnotation, setSelectedAnnotation] = useState<string | null>(null);
@@ -162,7 +369,7 @@ export function ImageViewer({
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [toolbarOffset, setToolbarOffset] = useState({ x: 0, y: 0 });
-  const [busy, setBusy] = useState<'remove-background' | 'resize' | 'side' | null>(null);
+  const [busy, setBusy] = useState<'side' | 'save-annotations' | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const canvas = useRef<HTMLDivElement>(null);
@@ -173,23 +380,55 @@ export function ImageViewer({
   const annotationInput = useRef<HTMLInputElement>(null);
   const panDrag = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
   const toolbarDrag = useRef<{ x: number; y: number; offsetX: number; offsetY: number } | null>(null);
+  const annotationBaselineRef = useRef<AnnotationBaseline | null>(null);
+  const skipTextBlurRef = useRef(false);
+  const selectionDragRef = useRef<{
+    id: string;
+    startPoint: ImagePoint;
+    lastPoint: ImagePoint;
+    originAnnotations: Annotation[];
+    moved: boolean;
+  } | null>(null);
+  const widthDragRef = useRef<{
+    id: string;
+    originAnnotations: Annotation[];
+    changed: boolean;
+  } | null>(null);
+
   const scale = fitZoom
     ? (naturalSize && canvasSize.width && canvasSize.height
       ? Math.min(1, canvasSize.width / naturalSize.width, canvasSize.height / naturalSize.height)
       : 0.85)
     : zoom;
   const displayedZoom = Math.max(1, Math.round(scale * 100));
+  const strokeWidthForDisplaySize = useCallback(
+    (size: number) => Math.max(1, Math.round((size / Math.max(scale, 0.1)) * 10) / 10),
+    [scale],
+  );
+  const effectiveStrokeWidth = strokeWidthForDisplaySize(annotationWidth);
+  const minUndoCount = mode === 'annotate' && annotationBaselineRef.current
+    ? annotationBaselineRef.current.undo.length
+    : 0;
+  const canUndo = editor.undo.length > minUndoCount;
+  const hasAnnotationChanges = editor.annotations.length > 0 || Boolean(pendingText && annotationText.trim());
+  const isCustomColor = !presetColors.includes(annotationColor.toLowerCase());
 
   useEffect(() => {
     setEditor(initialEditor(resource));
     setMode('idle');
     setMenu(null);
     setPendingComment(null);
+    setActiveCommentId(null);
+    setEditingCommentId(null);
     setPendingText(null);
-    setEraseStrokes([]);
+    setAnnotationText('');
+    setSelectedAnnotation(null);
     setDraft(null);
     setFitZoom(true);
     setPan({ x: 0, y: 0 });
+    annotationBaselineRef.current = null;
+    selectionDragRef.current = null;
+    widthDragRef.current = null;
   }, [requestKey]);
 
   useEffect(() => {
@@ -238,6 +477,7 @@ export function ImageViewer({
 
   useEffect(() => {
     if (!pendingText) return;
+    skipTextBlurRef.current = false;
     requestAnimationFrame(() => annotationInput.current?.focus());
   }, [pendingText]);
 
@@ -259,7 +499,12 @@ export function ImageViewer({
   }, []);
 
   const undo = useCallback(() => {
+    if (busy === 'save-annotations') return;
     setEditor((current) => {
+      const floor = mode === 'annotate' && annotationBaselineRef.current
+        ? annotationBaselineRef.current.undo.length
+        : 0;
+      if (current.undo.length <= floor) return current;
       const previous = current.undo.at(-1);
       if (!previous) return current;
       return {
@@ -269,10 +514,11 @@ export function ImageViewer({
       };
     });
     setDraft(null);
-    setEraseStrokes([]);
-  }, []);
+    setSelectedAnnotation(null);
+  }, [busy, mode]);
 
   const redo = useCallback(() => {
+    if (busy === 'save-annotations') return;
     setEditor((current) => {
       const next = current.redo[0];
       if (!next) return current;
@@ -282,17 +528,35 @@ export function ImageViewer({
         redo: current.redo.slice(1),
       };
     });
-  }, []);
+    setSelectedAnnotation(null);
+  }, [busy]);
 
-  function leaveMode() {
+  const leaveMode = useCallback(() => {
     setDraft(null);
-    setEraseStrokes([]);
     setPendingComment(null);
     setPendingText(null);
+    setAnnotationText('');
     setSelectedAnnotation(null);
+    setActiveCommentId(null);
+    setEditingCommentId(null);
     setMenu(null);
+    selectionDragRef.current = null;
+    widthDragRef.current = null;
     setMode('idle');
-  }
+  }, []);
+
+  const cancelAnnotation = useCallback(() => {
+    const baseline = annotationBaselineRef.current;
+    if (baseline) {
+      setEditor({
+        ...baseline.snapshot,
+        undo: baseline.undo,
+        redo: baseline.redo,
+      });
+      annotationBaselineRef.current = null;
+    }
+    leaveMode();
+  }, [leaveMode]);
 
   const close = useCallback(() => {
     if (menu) {
@@ -304,9 +568,23 @@ export function ImageViewer({
       setCommentText('');
       return;
     }
+    if (editingCommentId) {
+      setEditingCommentId(null);
+      setEditingCommentText('');
+      return;
+    }
+    if (activeCommentId) {
+      setActiveCommentId(null);
+      return;
+    }
     if (pendingText) {
+      skipTextBlurRef.current = true;
       setPendingText(null);
       setAnnotationText('');
+      return;
+    }
+    if (mode === 'annotate') {
+      cancelAnnotation();
       return;
     }
     if (mode !== 'idle') {
@@ -314,83 +592,24 @@ export function ImageViewer({
       return;
     }
     onClose?.();
-  }, [menu, mode, onClose, pendingComment, pendingText]);
-
-  useEffect(() => {
-    if (!active) return;
-    const keydown = (event: KeyboardEvent) => {
-      const target = event.target;
-      const typing = target instanceof HTMLInputElement
-        || target instanceof HTMLTextAreaElement
-        || (target instanceof HTMLElement && target.isContentEditable);
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        close();
-        return;
-      }
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
-        event.preventDefault();
-        void saveImage();
-        return;
-      }
-      if (typing) return;
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'c') {
-        event.preventDefault();
-        void copyImage();
-        return;
-      }
-      if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'z') {
-        event.preventDefault();
-        redo();
-        return;
-      }
-      if (event.metaKey && event.key.toLowerCase() === 'z') {
-        event.preventDefault();
-        undo();
-        return;
-      }
-      if ((event.metaKey || event.ctrlKey) && (event.key === '+' || event.key === '=')) {
-        event.preventDefault();
-        setZoom(current => clamp((fitZoom ? scale : current) * 1.1, 0.05, 8));
-        setFitZoom(false);
-        return;
-      }
-      if ((event.metaKey || event.ctrlKey) && event.key === '-') {
-        event.preventDefault();
-        setZoom(current => clamp((fitZoom ? scale : current) / 1.1, 0.05, 8));
-        setFitZoom(false);
-        return;
-      }
-      if (event.key === '0') {
-        setFitZoom(true);
-        setPan({ x: 0, y: 0 });
-        return;
-      }
-      if (event.key === '1') {
-        setZoom(1);
-        setFitZoom(false);
-        return;
-      }
-      if (event.key === 'Delete' || event.key === 'Backspace') {
-        if (!selectedAnnotation) return;
-        event.preventDefault();
-        mutate(current => ({
-          ...current,
-          annotations: current.annotations.filter(annotation => annotation.id !== selectedAnnotation),
-        }));
-        setSelectedAnnotation(null);
-      }
-    };
-    window.addEventListener('keydown', keydown);
-    return () => window.removeEventListener('keydown', keydown);
-  }, [active, close, editor, fitZoom, mutate, redo, scale, selectedAnnotation, undo]);
+  }, [
+    activeCommentId,
+    cancelAnnotation,
+    editingCommentId,
+    leaveMode,
+    menu,
+    mode,
+    onClose,
+    pendingComment,
+    pendingText,
+  ]);
 
   useEffect(() => {
     if (!menu) return;
     const pointer = (event: PointerEvent) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
-      if (target.closest('.image-viewer-menu, .image-viewer-action')) return;
+      if (target.closest('.image-viewer-menu, .image-viewer-action, .image-viewer-menu-trigger')) return;
       setMenu(null);
     };
     document.addEventListener('pointerdown', pointer);
@@ -408,10 +627,10 @@ export function ImageViewer({
   }
 
   function onWheel(event: React.WheelEvent<HTMLDivElement>) {
-    if (mode === 'annotate' || mode === 'comment' || mode === 'erase') return;
+    if (mode === 'annotate' || mode === 'comment') return;
     if (!event.ctrlKey && !event.metaKey) return;
     event.preventDefault();
-    const next = clamp(scale * (event.deltaY < 0 ? 1.08 : 0.92), 0.05, 2);
+    const next = clamp(scale * (event.deltaY < 0 ? 1.08 : 0.92), 0.05, 8);
     const element = imageFrame.current;
     if (element) {
       const bounds = element.getBoundingClientRect();
@@ -430,7 +649,9 @@ export function ImageViewer({
   function startPan(event: ReactPointerEvent<HTMLDivElement>) {
     if (event.button !== 0 || mode !== 'idle') return;
     const target = event.target as Element;
-    if (target.closest('button, .image-viewer-menu, .image-viewer-toolbar')) return;
+    if (target.closest('button, input, .image-viewer-menu, .image-viewer-toolbar, .image-viewer-comment-card, .image-viewer-comment-bubble')) return;
+    setActiveCommentId(null);
+    setEditingCommentId(null);
     if (!target.closest('.image-viewer-image-frame')) {
       onClose?.();
       return;
@@ -454,33 +675,47 @@ export function ImageViewer({
     delete event.currentTarget.dataset.dragging;
   }
 
+  function commitPendingText(): boolean {
+    if (!pendingText || busy === 'save-annotations') return false;
+    const trimmed = annotationText.trim();
+    const position = pendingText;
+    skipTextBlurRef.current = true;
+    setPendingText(null);
+    setAnnotationText('');
+    if (!trimmed) return false;
+    mutate(current => ({
+      ...current,
+      annotations: [
+        ...current.annotations,
+        textAnnotation(position, trimmed, annotationColor, effectiveStrokeWidth),
+      ],
+    }));
+    return true;
+  }
+
   function beginAnnotation(event: ReactPointerEvent<HTMLDivElement>) {
-    if (!naturalSize || mode !== 'annotate') return;
+    if (!naturalSize || mode !== 'annotate' || busy === 'save-annotations') return;
     const point = pointInImage(event, naturalSize.width, naturalSize.height);
+    if (pendingText) commitPendingText();
     setSelectedAnnotation(null);
     if (annotationTool === 'select') {
-      const selected = [...editor.annotations].reverse().find(annotation => {
-        if (annotation.kind === 'text') {
-          const width = Math.max(annotation.width * 5, annotation.text.length * annotation.width * 3);
-          return point.x >= annotation.x
-            && point.x <= annotation.x + width
-            && point.y >= annotation.y - annotation.width * 5
-            && point.y <= annotation.y + annotation.width * 2;
-        }
-        if (annotation.kind === 'stroke') {
-          return annotation.points.some(candidate =>
-            Math.hypot(candidate.x - point.x, candidate.y - point.y) <= annotation.width * 2);
-        }
-        const minimumX = Math.min(annotation.start.x, annotation.end.x);
-        const maximumX = Math.max(annotation.start.x, annotation.end.x);
-        const minimumY = Math.min(annotation.start.y, annotation.end.y);
-        const maximumY = Math.max(annotation.start.y, annotation.end.y);
-        return point.x >= minimumX - annotation.width
-          && point.x <= maximumX + annotation.width
-          && point.y >= minimumY - annotation.width
-          && point.y <= maximumY + annotation.width;
-      });
+      const tolerance = Math.max(8, 8 / Math.max(scale, 0.25));
+      const reversed = [...editor.annotations].reverse();
+      const selected = reversed.find(annotation => hitTestAnnotationBoundary(annotation, point, tolerance))
+        ?? reversed.find(annotation => hitTestAnnotation(annotation, point, tolerance));
       setSelectedAnnotation(selected?.id ?? null);
+      if (selected) {
+        setAnnotationWidth(clamp(Math.round(selected.width * Math.max(scale, 0.1)), 2, 32));
+        event.preventDefault();
+        event.currentTarget.setPointerCapture(event.pointerId);
+        selectionDragRef.current = {
+          id: selected.id,
+          startPoint: point,
+          lastPoint: point,
+          originAnnotations: editor.annotations,
+          moved: false,
+        };
+      }
       return;
     }
     if (annotationTool === 'text') {
@@ -491,14 +726,30 @@ export function ImageViewer({
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
     setDraft({
-      kind: annotationTool === 'shape' ? 'shape' : 'stroke',
+      kind: annotationTool === 'shape' ? 'shape' : annotationTool === 'eraser' ? 'eraser' : 'stroke',
       points: [point],
     });
   }
 
   function moveAnnotation(event: ReactPointerEvent<HTMLDivElement>) {
-    if (!draft || !naturalSize) return;
+    if (!naturalSize || mode !== 'annotate' || busy === 'save-annotations') return;
     const point = pointInImage(event, naturalSize.width, naturalSize.height);
+    if (selectionDragRef.current) {
+      const activeDrag = selectionDragRef.current;
+      const dx = point.x - activeDrag.lastPoint.x;
+      const dy = point.y - activeDrag.lastPoint.y;
+      if (Math.hypot(point.x - activeDrag.startPoint.x, point.y - activeDrag.startPoint.y) > 1) {
+        activeDrag.moved = true;
+      }
+      activeDrag.lastPoint = point;
+      setEditor(current => ({
+        ...current,
+        annotations: current.annotations.map(annotation =>
+          annotation.id === activeDrag.id ? translateAnnotation(annotation, dx, dy) : annotation),
+      }));
+      return;
+    }
+    if (!draft) return;
     setDraft(current => {
       if (!current) return current;
       if (current.kind === 'shape') return { ...current, points: [current.points[0]!, point] };
@@ -507,40 +758,33 @@ export function ImageViewer({
   }
 
   function endAnnotation(event: ReactPointerEvent<HTMLDivElement>) {
+    if (busy === 'save-annotations') return;
+    if (selectionDragRef.current) {
+      event.currentTarget.releasePointerCapture?.(event.pointerId);
+      const completedDrag = selectionDragRef.current;
+      selectionDragRef.current = null;
+      if (completedDrag.moved) {
+        setEditor(current => ({
+          ...current,
+          ...recordAnnotationsUndo(current, completedDrag.originAnnotations),
+        }));
+      }
+      return;
+    }
     if (!draft) return;
     event.currentTarget.releasePointerCapture?.(event.pointerId);
     const completed = draft;
     setDraft(null);
-    if (annotationTool === 'eraser') {
+    if (completed.kind === 'eraser') {
       const eraserPoints = completed.points;
       if (!eraserPoints.length) return;
-      const threshold = annotationWidth * 2;
-      const hitsAnnotation = (annotation: Annotation): boolean => {
-        if (annotation.kind === 'text') {
-          return eraserPoints.some(point =>
-            Math.hypot(annotation.x - point.x, annotation.y - point.y) <= threshold);
-        }
-        const points = annotation.kind === 'stroke'
-          ? annotation.points
-          : [annotation.start, annotation.end];
-        return points.some(point => eraserPoints.some((end, index) => {
-          const start = index === 0 ? end : eraserPoints[index - 1]!;
-          const dx = end.x - start.x;
-          const dy = end.y - start.y;
-          const lengthSquared = dx * dx + dy * dy;
-          const ratio = lengthSquared === 0 ? 0 : clamp(
-            ((point.x - start.x) * dx + (point.y - start.y) * dy) / lengthSquared,
-            0,
-            1,
-          );
-          return Math.hypot(point.x - (start.x + ratio * dx), point.y - (start.y + ratio * dy)) < threshold;
-        }));
-      };
-      if (!editor.annotations.some(hitsAnnotation)) return;
+      const threshold = Math.max(12, effectiveStrokeWidth * 2);
+      if (!editor.annotations.some(annotation => eraserHitsAnnotation(annotation, eraserPoints, threshold))) return;
       mutate(current => ({
         ...current,
-        annotations: current.annotations.filter(annotation => !hitsAnnotation(annotation)),
+        annotations: current.annotations.filter(annotation => !eraserHitsAnnotation(annotation, eraserPoints, threshold)),
       }));
+      setSelectedAnnotation(null);
       return;
     }
     if (completed.kind === 'stroke') {
@@ -552,7 +796,7 @@ export function ImageViewer({
           kind: 'stroke',
           points: completed.points,
           color: annotationColor,
-          width: annotationWidth,
+          width: effectiveStrokeWidth,
         }],
       }));
       return;
@@ -568,14 +812,71 @@ export function ImageViewer({
         start: completed.points[0]!,
         end,
         color: annotationColor,
-        width: annotationWidth,
+        width: effectiveStrokeWidth,
       }],
+    }));
+  }
+
+  function applyAnnotationColor(nextColor: string, closeMenu: boolean) {
+    setAnnotationColor(nextColor);
+    if (annotationTool === 'select' && selectedAnnotation && busy !== 'save-annotations') {
+      mutate(current => ({
+        ...current,
+        annotations: current.annotations.map(annotation =>
+          annotation.id === selectedAnnotation ? { ...annotation, color: nextColor } : annotation),
+      }));
+    }
+    if (closeMenu) setMenu(null);
+  }
+
+  function handleSizeDragStart() {
+    if (mode !== 'annotate' || annotationTool !== 'select' || !selectedAnnotation || busy === 'save-annotations') {
+      widthDragRef.current = null;
+      return;
+    }
+    widthDragRef.current = {
+      id: selectedAnnotation,
+      originAnnotations: editor.annotations,
+      changed: false,
+    };
+  }
+
+  function handleSizeChange(nextValue: number, viaDrag: boolean) {
+    setAnnotationWidth(nextValue);
+    if (mode !== 'annotate' || annotationTool !== 'select' || !selectedAnnotation || busy === 'save-annotations') return;
+    const nextWidth = strokeWidthForDisplaySize(nextValue);
+    const activeDrag = widthDragRef.current;
+    if (viaDrag && activeDrag && activeDrag.id === selectedAnnotation) {
+      activeDrag.changed = true;
+      setEditor(current => ({
+        ...current,
+        annotations: current.annotations.map(annotation =>
+          annotation.id === activeDrag.id ? { ...annotation, width: nextWidth } : annotation),
+      }));
+      return;
+    }
+    mutate(current => ({
+      ...current,
+      annotations: current.annotations.map(annotation =>
+        annotation.id === selectedAnnotation ? { ...annotation, width: nextWidth } : annotation),
+    }));
+  }
+
+  function handleSizeDragEnd() {
+    const completed = widthDragRef.current;
+    widthDragRef.current = null;
+    if (!completed?.changed) return;
+    setEditor(current => ({
+      ...current,
+      ...recordAnnotationsUndo(current, completed.originAnnotations),
     }));
   }
 
   function clickForComment(event: ReactPointerEvent<HTMLDivElement>) {
     if (mode !== 'comment' || !naturalSize) return;
-    if ((event.target as Element).closest('button, input, .image-viewer-comment-bubble')) return;
+    if ((event.target as Element).closest('button, input, .image-viewer-comment-bubble, .image-viewer-comment-card')) return;
+    setActiveCommentId(null);
+    setEditingCommentId(null);
     const point = pointInImage(event, naturalSize.width, naturalSize.height);
     setPendingComment(point);
     setCommentText('');
@@ -583,7 +884,7 @@ export function ImageViewer({
 
   function submitComment() {
     if (!pendingComment || !commentText.trim()) return;
-    const comment = {
+    const comment: ImageComment = {
       id: crypto.randomUUID(),
       x: pendingComment.x,
       y: pendingComment.y,
@@ -597,97 +898,58 @@ export function ImageViewer({
     setCommentText('');
   }
 
-  function submitAnnotationText() {
-    if (!pendingText || !annotationText.trim()) return;
+  function saveEditedComment() {
+    if (!editingCommentId || !editingCommentText.trim()) return;
+    const nextText = editingCommentText.trim();
+    const targetId = editingCommentId;
     mutate(current => ({
       ...current,
-      annotations: [...current.annotations, {
-        id: crypto.randomUUID(),
-        kind: 'text',
-        x: pendingText.x,
-        y: pendingText.y,
-        text: annotationText.trim(),
-        color: annotationColor,
-        width: annotationWidth,
-      }],
+      comments: current.comments.map(comment =>
+        comment.id === targetId ? { ...comment, text: nextText } : comment),
     }));
-    setPendingText(null);
-    setAnnotationText('');
+    setEditingCommentId(null);
+    setEditingCommentText('');
   }
 
-  function beginErase(event: ReactPointerEvent<HTMLDivElement>) {
-    if (mode !== 'erase' || !naturalSize) return;
-    event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    const point = pointInImage(event, naturalSize.width, naturalSize.height);
-    setEraseStrokes(current => [...current, [point]]);
+  function deleteComment(id: string) {
+    mutate(current => ({
+      ...current,
+      comments: current.comments.filter(comment => comment.id !== id),
+    }));
+    if (activeCommentId === id) setActiveCommentId(null);
+    if (editingCommentId === id) {
+      setEditingCommentId(null);
+      setEditingCommentText('');
+    }
   }
 
-  function moveErase(event: ReactPointerEvent<HTMLDivElement>) {
-    if (mode !== 'erase' || !naturalSize || !eraseStrokes.length) return;
-    const point = pointInImage(event, naturalSize.width, naturalSize.height);
-    setEraseStrokes(current => {
-      if (!current.length) return current;
-      const next = [...current];
-      next[next.length - 1] = [...next[next.length - 1]!, point];
-      return next;
-    });
-  }
-
-  function endErase(event: ReactPointerEvent<HTMLDivElement>) {
-    event.currentTarget.releasePointerCapture?.(event.pointerId);
-  }
-
-  async function applyErase() {
-    if (!eraseStrokes.length) return;
+  async function saveAnnotations() {
+    if (busy === 'save-annotations') return;
+    const trimmed = annotationText.trim();
+    const nextAnnotations: Annotation[] = pendingText && trimmed
+      ? [
+          ...editor.annotations,
+          textAnnotation(pendingText, trimmed, annotationColor, effectiveStrokeWidth),
+        ]
+      : editor.annotations;
+    if (!nextAnnotations.length) return;
+    setBusy('save-annotations');
     setError(null);
     try {
-      const src = await eraseImageArea(
-        editor.src,
-        eraseStrokes,
-        eraseWidth / Math.max(scale, 0.01),
-      );
-      mutate(current => ({ ...current, src }));
+      const flattened = await flattenImage(editor.src, nextAnnotations);
+      const baseline = annotationBaselineRef.current;
+      setEditor(current => ({
+        src: flattened,
+        annotations: [],
+        comments: current.comments,
+        undo: baseline
+          ? [...baseline.undo, baseline.snapshot].slice(-80)
+          : [...current.undo, snapshot(current)].slice(-80),
+        redo: [],
+      }));
+      annotationBaselineRef.current = null;
       leaveMode();
-      setNotice('已移除涂抹区域');
-    } catch (cause) {
-      setError(String(cause));
-    }
-  }
-
-  async function removeEditorBackground() {
-    setError(null);
-    setBusy('remove-background');
-    try {
-      const src = await removeBackground(editor.src);
-      mutate(current => ({ ...current, src }));
-      setNotice('已移除背景');
-    } catch (cause) {
-      setError(String(cause));
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function applyAspect(aspect: number) {
-    setMenu(null);
-    setBusy('resize');
-    setError(null);
-    try {
-      const flattened = await flattenImage(editor.src, editor.annotations);
-      const src = await resizeImageToAspect(flattened, aspect);
-      mutate(current => ({ ...current, src, annotations: [] }));
-      setFitZoom(true);
-      setPan({ x: 0, y: 0 });
-      if (onResizeCompleted) {
-        onResizeCompleted({
-          ...activeResource,
-          src,
-          mimeType: resourceMimeType(src, activeResource.mimeType),
-        });
-      } else {
-        setNotice('已调整画幅');
-      }
+      setNotice('已保存标注');
     } catch (cause) {
       setError(String(cause));
     } finally {
@@ -768,6 +1030,13 @@ export function ImageViewer({
     setError(null);
     setMenu(null);
     setSelectedAnnotation(null);
+    setActiveCommentId(null);
+    setEditingCommentId(null);
+    annotationBaselineRef.current = {
+      snapshot: snapshot(editor),
+      undo: editor.undo,
+      redo: editor.redo,
+    };
     setAnnotationTool('brush');
     setMode('annotate');
   }
@@ -788,12 +1057,14 @@ export function ImageViewer({
     if (!toolbarDrag.current) return;
     const element = toolbar.current;
     if (!element) return;
-    const bounds = element.parentElement!.getBoundingClientRect();
+    const container = viewerRoot.current?.getBoundingClientRect() ?? element.parentElement!.getBoundingClientRect();
+    const maxOffsetX = Math.max(0, (container.width - element.offsetWidth) / 2 - 16);
+    const minOffsetY = -Math.max(0, container.height - element.offsetHeight - 72);
     const nextX = toolbarDrag.current.offsetX + event.clientX - toolbarDrag.current.x;
     const nextY = toolbarDrag.current.offsetY + event.clientY - toolbarDrag.current.y;
     setToolbarOffset({
-      x: clamp(nextX, -bounds.width / 2, bounds.width / 2),
-      y: clamp(nextY, -bounds.height, 0),
+      x: clamp(nextX, -maxOffsetX, maxOffsetX),
+      y: clamp(nextY, minOffsetY, 16),
     });
   }
 
@@ -818,15 +1089,88 @@ export function ImageViewer({
     setToolbarOffset(current => ({ x: current.x + offset.x, y: current.y + offset.y }));
   }
 
+  useEffect(() => {
+    if (!active) return;
+    const keydown = (event: KeyboardEvent) => {
+      const target = event.target;
+      const typing = target instanceof HTMLInputElement
+        || target instanceof HTMLTextAreaElement
+        || (target instanceof HTMLElement && target.isContentEditable);
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        close();
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+        event.preventDefault();
+        if (mode === 'annotate' && hasAnnotationChanges) {
+          void saveAnnotations();
+        } else {
+          void saveImage();
+        }
+        return;
+      }
+      if (typing) return;
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'c') {
+        event.preventDefault();
+        void copyImage();
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'z') {
+        event.preventDefault();
+        redo();
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
+        event.preventDefault();
+        undo();
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && (event.key === '+' || event.key === '=')) {
+        event.preventDefault();
+        setZoom(current => clamp((fitZoom ? scale : current) * 1.1, 0.05, 8));
+        setFitZoom(false);
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && event.key === '-') {
+        event.preventDefault();
+        setZoom(current => clamp((fitZoom ? scale : current) / 1.1, 0.05, 8));
+        setFitZoom(false);
+        return;
+      }
+      if (event.key === '0') {
+        setFitZoom(true);
+        setPan({ x: 0, y: 0 });
+        return;
+      }
+      if (event.key === '1') {
+        setZoom(1);
+        setFitZoom(false);
+        return;
+      }
+      if (event.key === 'Delete' || event.key === 'Backspace') {
+        if (busy === 'save-annotations' || mode !== 'annotate' || annotationTool !== 'select' || !selectedAnnotation) return;
+        event.preventDefault();
+        mutate(current => ({
+          ...current,
+          annotations: current.annotations.filter(annotation => annotation.id !== selectedAnnotation),
+        }));
+        setSelectedAnnotation(null);
+      }
+    };
+    window.addEventListener('keydown', keydown);
+    return () => window.removeEventListener('keydown', keydown);
+  }, [active, annotationTool, busy, close, editor, fitZoom, hasAnnotationChanges, mode, mutate, redo, scale, selectedAnnotation, undo]);
+
   const draftAnnotation = useMemo<Annotation | null>(() => {
-    if (!draft) return null;
+    if (!draft || draft.kind === 'eraser') return null;
     if (draft.kind === 'stroke') {
       return {
         id: 'draft',
         kind: 'stroke',
         points: draft.points,
         color: annotationColor,
-        width: annotationWidth,
+        width: effectiveStrokeWidth,
       };
     }
     const end = draft.points[1];
@@ -838,23 +1182,29 @@ export function ImageViewer({
       start: draft.points[0]!,
       end,
       color: annotationColor,
-      width: annotationWidth,
+      width: effectiveStrokeWidth,
     };
-  }, [annotationColor, annotationWidth, draft, shape]);
+  }, [annotationColor, draft, effectiveStrokeWidth, shape]);
+
+  const selectedBounds = useMemo(() => {
+    if (mode !== 'annotate' || annotationTool !== 'select' || !selectedAnnotation) return null;
+    const target = editor.annotations.find(annotation => annotation.id === selectedAnnotation);
+    return target ? annotationBounds(target) : null;
+  }, [annotationTool, editor.annotations, mode, selectedAnnotation]);
 
   const cursor = mode === 'annotate'
     ? annotationTool === 'select'
-      ? 'default'
+      ? (selectionDragRef.current ? 'grabbing' : 'default')
       : annotationTool === 'text'
         ? 'text'
         : 'crosshair'
     : mode === 'comment'
       ? 'crosshair'
-      : mode === 'erase'
-        ? 'none'
-        : panDrag.current
-          ? 'grabbing'
-          : 'grab';
+      : panDrag.current
+        ? 'grabbing'
+        : 'grab';
+
+  const selectionPad = 4 / Math.max(scale, 0.25);
 
   return (
     <section
@@ -873,6 +1223,18 @@ export function ImageViewer({
     >
       <h2 className="sr-only">图片预览</h2>
       <div className="image-viewer-layout">
+        {mode === 'annotate' && (
+          <VerticalSizeSlider
+            label={annotationTool === 'text' ? '文字大小' : '笔画宽度'}
+            min={2}
+            max={32}
+            value={annotationWidth}
+            previewColor={annotationColor}
+            onDragStart={handleSizeDragStart}
+            onChange={handleSizeChange}
+            onDragEnd={handleSizeDragEnd}
+          />
+        )}
         <div className="image-viewer-left-spacer" onClick={() => { if (mode === 'idle') onClose?.(); }} />
         <div
           className="image-viewer-stage"
@@ -901,54 +1263,93 @@ export function ImageViewer({
           }}
         >
           <header className="image-viewer-header">
-            <button
-              type="button"
-              className="image-viewer-title image-viewer-action"
-              aria-label={`${activeResource.name} 的文件操作`}
-              aria-haspopup="menu"
-              aria-expanded={menu === 'file'}
-              onClick={() => setMenu(menu === 'file' ? null : 'file')}
-            >
-              <Icon name="image-viewer-headerFileIcon" size={16} />
-              <span className="image-viewer-title-label">图像</span>
-              <Icon name="image-viewer-headerChevron" size={16} />
-            </button>
-            <div className="image-viewer-header-actions">
+            <div className="image-viewer-popover-anchor">
               <button
                 type="button"
-                className="image-viewer-pill image-viewer-zoom image-viewer-action"
+                className="image-viewer-title image-viewer-action"
+                aria-label={`${activeResource.name} 的文件操作`}
                 aria-haspopup="menu"
-                aria-expanded={menu === 'zoom'}
-                aria-label={`缩放 ${displayedZoom}%`}
-                onClick={() => setMenu(menu === 'zoom' ? null : 'zoom')}
+                aria-expanded={menu === 'file'}
+                onClick={() => setMenu(menu === 'file' ? null : 'file')}
               >
-                <span>{displayedZoom}%</span>
-                <Icon name="image-viewer-zoomChevron" size={16} />
+                <Icon name="image-viewer-headerFileIcon" size={16} />
+                <span className="image-viewer-title-label">图像</span>
+                <Icon name="image-viewer-headerChevron" size={16} />
               </button>
-              <span className="image-viewer-open-group image-viewer-action">
+              {menu === 'file' && (
+                <div className="image-viewer-menu image-viewer-file-menu" role="menu" aria-label="图像操作">
+                  <div className="image-viewer-menu-file-row">
+                    <Icon name="image-viewer-headerFileIcon" size={16} />
+                    <span className="image-viewer-menu-heading">{activeResource.name}</span>
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className="image-viewer-header-actions">
+              <div className="image-viewer-popover-anchor">
                 <button
                   type="button"
-                  className="image-viewer-open"
-                  aria-label="在默认应用中打开"
-                  onClick={() => void openImage()}
-                >
-                  <img
-                    src={new URL('reference/icons/image-viewer-open.png', window.location.href).href}
-                    alt=""
-                  />
-                  <span>打开</span>
-                </button>
-                <button
-                  type="button"
-                  className="image-viewer-open-chevron"
-                  aria-label="打开选项菜单"
+                  className="image-viewer-pill image-viewer-zoom image-viewer-action"
                   aria-haspopup="menu"
-                  aria-expanded={menu === 'open'}
-                  onClick={() => setMenu(menu === 'open' ? null : 'open')}
+                  aria-expanded={menu === 'zoom'}
+                  aria-label={`缩放 ${displayedZoom}%`}
+                  onClick={() => setMenu(menu === 'zoom' ? null : 'zoom')}
                 >
-                  <Icon name="image-viewer-openMenu" size={20} />
+                  <span>{displayedZoom}%</span>
+                  <Icon name="image-viewer-zoomChevron" size={16} />
                 </button>
-              </span>
+                {menu === 'zoom' && (
+                  <div className="image-viewer-menu image-viewer-zoom-menu" role="menu" aria-label="缩放">
+                    {zoomOptions.map(option => (
+                      <button type="button" role="menuitemradio" key={option}
+                        aria-checked={!fitZoom && Math.abs(zoom - option) < 0.0001}
+                        onClick={() => selectZoom(option)}>
+                        <span>{Math.round(option * 100)}%</span>
+                        {!fitZoom && Math.abs(zoom - option) < 0.0001 && <span className="image-viewer-menu-check">✓</span>}
+                      </button>
+                    ))}
+                    <button type="button" role="menuitemradio" aria-checked={fitZoom} onClick={() => selectZoom('fit')}>
+                      <span>缩放至适合窗口</span>
+                      {fitZoom && <span className="image-viewer-menu-check">✓</span>}
+                    </button>
+                  </div>
+                )}
+              </div>
+              <div className="image-viewer-popover-anchor">
+                <span className="image-viewer-open-group image-viewer-action">
+                  <button
+                    type="button"
+                    className="image-viewer-open"
+                    aria-label="在默认应用中打开"
+                    onClick={() => void openImage()}
+                  >
+                    <img
+                      src={new URL('reference/icons/image-viewer-open.png', window.location.href).href}
+                      alt=""
+                    />
+                    <span>打开</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="image-viewer-open-chevron"
+                    aria-label="打开选项菜单"
+                    aria-haspopup="menu"
+                    aria-expanded={menu === 'open'}
+                    onClick={() => setMenu(menu === 'open' ? null : 'open')}
+                  >
+                    <Icon name="image-viewer-openMenu" size={20} />
+                  </button>
+                </span>
+                {menu === 'open' && (
+                  <div className="image-viewer-menu image-viewer-open-menu" role="menu" aria-label="打开选项">
+                    <button type="button" role="menuitem" onClick={() => void openImage()}>在默认应用中打开</button>
+                    <button type="button" role="menuitem" onClick={() => void revealImage()}>打开所在文件夹</button>
+                    <span className="image-viewer-menu-separator" />
+                    <button type="button" role="menuitem" onClick={() => void copyImage()}>复制图片</button>
+                    <button type="button" role="menuitem" onClick={() => void saveImage()}>另存为…</button>
+                  </div>
+                )}
+              </div>
               <button
                 type="button"
                 className="image-viewer-pill image-viewer-round image-viewer-action"
@@ -986,25 +1387,6 @@ export function ImageViewer({
               )}
             </div>
           </header>
-          {(mode === 'annotate' || mode === 'erase') && (
-            <label className="image-viewer-annotation-size">
-              <input
-                className="image-viewer-size-range"
-                type="range"
-                aria-label={mode === 'erase'
-                  ? '画笔大小'
-                  : annotationTool === 'text' ? '文字大小' : '笔画宽度'}
-                min={mode === 'erase' ? 5 : 2}
-                max={mode === 'erase' ? 130 : 24}
-                value={mode === 'erase' ? eraseWidth : annotationWidth}
-                onChange={event => {
-                  const value = Number(event.target.value);
-                  if (mode === 'erase') setEraseWidth(value);
-                  else setAnnotationWidth(value);
-                }}
-              />
-            </label>
-          )}
           <div className="image-viewer-canvas" ref={canvas}>
             {naturalSize && (
               <div
@@ -1032,6 +1414,18 @@ export function ImageViewer({
                 >
                   {[...editor.annotations, ...(draftAnnotation ? [draftAnnotation] : [])].map(annotation => {
                     if (annotation.kind === 'stroke') {
+                      if (annotation.points.length === 1) {
+                        const point = annotation.points[0]!;
+                        return (
+                          <circle
+                            key={annotation.id}
+                            cx={point.x}
+                            cy={point.y}
+                            r={annotation.width / 2}
+                            fill={annotation.color}
+                          />
+                        );
+                      }
                       return (
                         <polyline
                           key={annotation.id}
@@ -1054,13 +1448,7 @@ export function ImageViewer({
                           fontFamily="-apple-system, system-ui, sans-serif"
                           fontSize={annotation.width * 5}
                           fontWeight="600"
-                          pointerEvents={annotationTool === 'select' ? 'all' : 'none'}
-                          onPointerDown={annotationTool === 'select'
-                            ? (event) => {
-                                event.stopPropagation();
-                                setSelectedAnnotation(annotation.id);
-                              }
-                            : undefined}
+                          dominantBaseline="middle"
                         >
                           {annotation.text}
                         </text>
@@ -1082,12 +1470,14 @@ export function ImageViewer({
                         {...common} />;
                     }
                     if (annotation.shape === 'rectangle') {
+                      const rectWidth = Math.abs(annotation.end.x - annotation.start.x);
+                      const rectHeight = Math.abs(annotation.end.y - annotation.start.y);
                       return <rect key={annotation.id}
                         x={Math.min(annotation.start.x, annotation.end.x)}
                         y={Math.min(annotation.start.y, annotation.end.y)}
-                        width={Math.abs(annotation.end.x - annotation.start.x)}
-                        height={Math.abs(annotation.end.y - annotation.start.y)}
-                        rx={annotation.width} {...common} />;
+                        width={rectWidth}
+                        height={rectHeight}
+                        rx={rectangleCornerRadius(rectWidth, rectHeight, annotation.width)} {...common} />;
                     }
                     if (annotation.shape === 'line') {
                       return <line key={annotation.id} x1={annotation.start.x} y1={annotation.start.y}
@@ -1120,54 +1510,155 @@ export function ImageViewer({
                       </g>
                     );
                   })}
-                  {eraseStrokes.map((points, index) => (
-                    <polyline
-                      key={`erase-${index}`}
-                      points={points.map(point => `${point.x},${point.y}`).join(' ')}
+                  {selectedBounds && (
+                    <rect
+                      className="image-viewer-selection-box"
+                      x={selectedBounds.minX - selectionPad}
+                      y={selectedBounds.minY - selectionPad}
+                      width={Math.max(1, selectedBounds.maxX - selectedBounds.minX + selectionPad * 2)}
+                      height={Math.max(1, selectedBounds.maxY - selectedBounds.minY + selectionPad * 2)}
                       fill="none"
-                      stroke="rgba(255, 255, 255, .36)"
-                      strokeWidth={eraseWidth / Math.max(scale, 0.01)}
+                      stroke="#3b82f6"
+                      strokeWidth={1.5}
+                      strokeDasharray="4 3"
+                      vectorEffect="non-scaling-stroke"
+                    />
+                  )}
+                  {draft?.kind === 'eraser' && (
+                    <polyline
+                      className="image-viewer-annotation-eraser-trail"
+                      points={draft.points.map(point => `${point.x},${point.y}`).join(' ')}
+                      fill="none"
+                      stroke="rgba(255, 255, 255, .45)"
+                      strokeWidth={effectiveStrokeWidth * 1.5}
                       strokeLinecap="round"
                       strokeLinejoin="round"
-                      strokeDasharray="12 8"
+                      strokeDasharray="6 4"
                     />
-                  ))}
+                  )}
                 </svg>
                 <div
                   className="image-viewer-interaction-layer"
+                  style={busy === 'save-annotations' ? { pointerEvents: 'none' } : undefined}
                   onPointerDown={(event) => {
                     if (mode === 'annotate') beginAnnotation(event);
-                    else if (mode === 'erase') beginErase(event);
                     else if (mode === 'comment') clickForComment(event);
                   }}
                   onPointerMove={(event) => {
                     if (mode === 'annotate') moveAnnotation(event);
-                    else if (mode === 'erase') moveErase(event);
                   }}
                   onPointerUp={(event) => {
                     if (mode === 'annotate') endAnnotation(event);
-                    else if (mode === 'erase') endErase(event);
                   }}
                   onPointerCancel={(event) => {
                     if (mode === 'annotate') endAnnotation(event);
-                    else if (mode === 'erase') endErase(event);
                   }}
                 />
-                {editor.comments.map((comment, index) => (
-                  <button
-                    type="button"
-                    key={comment.id}
-                    className="image-viewer-comment-pin"
-                    aria-label={`评论 ${index + 1}: ${comment.text}`}
-                    title={comment.text}
-                    style={{
-                      left: `${(comment.x / naturalSize.width) * 100}%`,
-                      top: `${(comment.y / naturalSize.height) * 100}%`,
-                    }}
-                  >
-                    {index + 1}
-                  </button>
-                ))}
+                {editor.comments.map((comment, index) => {
+                  const flipped = comment.x / naturalSize.width > 0.65;
+                  const isOpen = activeCommentId === comment.id;
+                  const isEditing = editingCommentId === comment.id;
+                  return (
+                    <div key={comment.id}>
+                      <button
+                        type="button"
+                        className={`image-viewer-comment-pin ${isOpen ? 'is-active' : ''}`}
+                        aria-label={`评论 ${index + 1}: ${comment.text}`}
+                        aria-expanded={isOpen}
+                        title={comment.text}
+                        style={{
+                          left: `${(comment.x / naturalSize.width) * 100}%`,
+                          top: `${(comment.y / naturalSize.height) * 100}%`,
+                        }}
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setPendingComment(null);
+                          setEditingCommentId(null);
+                          setActiveCommentId(current => (current === comment.id ? null : comment.id));
+                        }}
+                      >
+                        {index + 1}
+                      </button>
+                      {isOpen && (
+                        <div
+                          className={`image-viewer-comment-card ${flipped ? 'is-flipped' : ''}`}
+                          style={{
+                            left: `${(comment.x / naturalSize.width) * 100}%`,
+                            top: `${(comment.y / naturalSize.height) * 100}%`,
+                          }}
+                          onPointerDown={(event) => event.stopPropagation()}
+                        >
+                          {isEditing ? (
+                            <div className="image-viewer-comment-edit">
+                              <input
+                                aria-label="编辑评论"
+                                value={editingCommentText}
+                                autoFocus
+                                onChange={event => setEditingCommentText(event.target.value)}
+                                onKeyDown={(event) => {
+                                  if (event.key === 'Escape') {
+                                    event.preventDefault();
+                                    setEditingCommentId(null);
+                                    setEditingCommentText('');
+                                  } else if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                                    event.preventDefault();
+                                    saveEditedComment();
+                                  }
+                                }}
+                              />
+                              <button
+                                type="button"
+                                className="image-viewer-comment-action"
+                                aria-label="保存评论"
+                                disabled={!editingCommentText.trim()}
+                                onClick={saveEditedComment}
+                              >
+                                <Check size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                className="image-viewer-comment-action"
+                                aria-label="取消编辑评论"
+                                onClick={() => {
+                                  setEditingCommentId(null);
+                                  setEditingCommentText('');
+                                }}
+                              >
+                                <X size={14} />
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="image-viewer-comment-view">
+                              <span className="image-viewer-comment-text">{comment.text}</span>
+                              <button
+                                type="button"
+                                className="image-viewer-comment-action"
+                                aria-label="编辑评论"
+                                title="编辑评论"
+                                onClick={() => {
+                                  setEditingCommentId(comment.id);
+                                  setEditingCommentText(comment.text);
+                                }}
+                              >
+                                <Pencil size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                className="image-viewer-comment-action is-danger"
+                                aria-label="删除评论"
+                                title="删除评论"
+                                onClick={() => deleteComment(comment.id)}
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
                 {pendingComment && (
                   <>
                     <span
@@ -1176,13 +1667,16 @@ export function ImageViewer({
                         left: `${(pendingComment.x / naturalSize.width) * 100}%`,
                         top: `${(pendingComment.y / naturalSize.height) * 100}%`,
                       }}
-                    >+</span>
+                    >
+                      {editor.comments.length + 1}
+                    </span>
                     <div
-                      className="image-viewer-comment-bubble"
+                      className={`image-viewer-comment-bubble ${pendingComment.x / naturalSize.width > 0.65 ? 'is-flipped' : ''}`}
                       style={{
                         left: `${(pendingComment.x / naturalSize.width) * 100}%`,
                         top: `${(pendingComment.y / naturalSize.height) * 100}%`,
                       }}
+                      onPointerDown={(event) => event.stopPropagation()}
                     >
                       <input
                         ref={commentInput}
@@ -1202,7 +1696,7 @@ export function ImageViewer({
                 )}
                 {pendingText && (
                   <div
-                    className="image-viewer-text-bubble"
+                    className={`image-viewer-text-bubble ${pendingText.x / naturalSize.width > 0.65 ? 'is-flipped' : ''}`}
                     style={{
                       left: `${(pendingText.x / naturalSize.width) * 100}%`,
                       top: `${(pendingText.y / naturalSize.height) * 100}%`,
@@ -1214,38 +1708,37 @@ export function ImageViewer({
                       placeholder="添加文本…"
                       value={annotationText}
                       onChange={event => setAnnotationText(event.target.value)}
+                      onBlur={() => {
+                        if (skipTextBlurRef.current) {
+                          skipTextBlurRef.current = false;
+                          return;
+                        }
+                        commitPendingText();
+                      }}
                       onKeyDown={(event) => {
                         if (event.key === 'Escape') {
                           event.preventDefault();
+                          skipTextBlurRef.current = true;
                           setPendingText(null);
                           setAnnotationText('');
                         } else if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
                           event.preventDefault();
-                          submitAnnotationText();
+                          commitPendingText();
                         }
                       }}
                     />
                   </div>
-                )}
-                {mode === 'erase' && eraseWidth > 0 && (
-                  <span
-                    className="image-viewer-brush-size"
-                    aria-label="画笔大小"
-                    style={{ width: 32, height: 32 }}
-                  >
-                    <span style={{ width: Math.max(6, eraseWidth / 4), height: Math.max(6, eraseWidth / 4) }} />
-                  </span>
                 )}
               </div>
             )}
             {!naturalSize && <div className="image-viewer-loading"><LoaderCircle className="spin" />正在加载图片…</div>}
           </div>
           <div
-            className={`image-viewer-toolbar-wrap ${mode === 'comment' || mode === 'erase' ? 'is-working' : ''}`}
+            className="image-viewer-toolbar-wrap"
           >
             <div
               ref={toolbar}
-              className={`image-viewer-toolbar ${mode === 'comment' ? 'is-comment' : mode === 'erase' ? 'is-erase' : ''}`}
+              className={`image-viewer-toolbar ${mode === 'comment' ? 'is-comment' : ''}`}
               role="toolbar"
               aria-label="图像编辑工具"
               style={{ transform: `translate(${toolbarOffset.x}px, ${toolbarOffset.y}px)` }}
@@ -1274,52 +1767,105 @@ export function ImageViewer({
                     onClick={() => { setMode('comment'); setMenu(null); }}>
                     <Icon name="image-viewer-commentMenu" size={16} /><span>添加评论</span>
                   </button>
-                  <button type="button" className="image-viewer-tool" aria-label="移除背景" title="移除背景"
-                    disabled={busy === 'remove-background'} onClick={() => void removeEditorBackground()}>
-                    {busy === 'remove-background'
-                      ? <LoaderCircle className="spin" size={16} />
-                      : <Icon name="image-viewer-removeBackgroundMenu" size={16} />}
-                    <span>移除背景</span>
-                  </button>
-                  <button type="button" className="image-viewer-tool" aria-label="擦除" title="擦除"
-                    onClick={() => { setMode('erase'); setEraseStrokes([]); setMenu(null); }}>
-                    <Icon name="image-viewer-eraseMenu" size={16} /><span>擦除</span>
-                  </button>
-                  <button type="button" className="image-viewer-tool" aria-label="调整大小" title="调整大小"
-                    disabled={busy === 'resize'} aria-haspopup="menu" aria-expanded={menu === 'resize'}
-                    onClick={() => setMenu(menu === 'resize' ? null : 'resize')}>
-                    {busy === 'resize'
-                      ? <LoaderCircle className="spin" size={16} />
-                      : <Icon name="image-viewer-resizeMenu" size={20} />}
-                    <span>调整大小</span>
-                  </button>
                 </div>
               )}
               {mode === 'annotate' && (
                 <div className="image-viewer-toolbar-items annotation">
                   <IconButton icon="image-viewer-select" label="选择" pressed={annotationTool === 'select'} className="compact"
-                    onClick={() => setAnnotationTool('select')} />
+                    onClick={() => { setAnnotationTool('select'); setMenu(null); }} />
                   <IconButton icon="image-viewer-brush" label="画笔" pressed={annotationTool === 'brush'} className="compact"
-                    onClick={() => setAnnotationTool('brush')} />
+                    onClick={() => { setAnnotationTool('brush'); setMenu(null); }} />
                   <IconButton icon="image-viewer-text" label="文本" pressed={annotationTool === 'text'} className="compact"
-                    onClick={() => setAnnotationTool('text')} />
-                  <button type="button" className="image-viewer-tool compact" aria-label="形状" title="形状"
-                    aria-haspopup="dialog" aria-expanded={menu === 'shapes'}
-                    onClick={() => setMenu(menu === 'shapes' ? null : 'shapes')}>
-                    <Icon name="image-viewer-shape" size={20} />
-                  </button>
-                  <button type="button" className="image-viewer-tool compact" aria-label="墨迹颜色" title="墨迹颜色"
-                    aria-haspopup="dialog" aria-expanded={menu === 'colors'}
-                    onClick={() => setMenu(menu === 'colors' ? null : 'colors')}>
-                    <span className="image-viewer-color-dot" style={{ backgroundColor: annotationColor }} />
-                  </button>
+                    onClick={() => { setAnnotationTool('text'); setMenu(null); }} />
+                  <div className="image-viewer-popover-anchor">
+                    <button
+                      type="button"
+                      className={`image-viewer-tool compact image-viewer-menu-trigger ${annotationTool === 'shape' || menu === 'shapes' ? 'is-active' : ''}`}
+                      aria-label="形状"
+                      title="形状"
+                      aria-haspopup="menu"
+                      aria-expanded={menu === 'shapes'}
+                      aria-pressed={annotationTool === 'shape'}
+                      onClick={() => setMenu(menu === 'shapes' ? null : 'shapes')}
+                    >
+                      <Icon name="image-viewer-shape" size={20} />
+                    </button>
+                    {menu === 'shapes' && (
+                      <div className="image-viewer-menu image-viewer-shapes" role="menu" aria-label="形状">
+                        {shapeOptions.map(({ value, label }) => (
+                          <button
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={annotationTool === 'shape' && shape === value}
+                            aria-label={label}
+                            title={label}
+                            key={value}
+                            className={annotationTool === 'shape' && shape === value ? 'is-selected' : ''}
+                            onClick={() => { setShape(value); setAnnotationTool('shape'); setMenu(null); }}
+                          >
+                            <ShapeIcon shape={value} />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <div className="image-viewer-popover-anchor">
+                    <button
+                      type="button"
+                      className={`image-viewer-tool compact image-viewer-menu-trigger ${menu === 'colors' ? 'is-active' : ''}`}
+                      aria-label="墨迹颜色"
+                      title="墨迹颜色"
+                      aria-haspopup="menu"
+                      aria-expanded={menu === 'colors'}
+                      onClick={() => setMenu(menu === 'colors' ? null : 'colors')}
+                    >
+                      <span className="image-viewer-color-dot" style={{ backgroundColor: annotationColor }} />
+                    </button>
+                    {menu === 'colors' && (
+                      <div className="image-viewer-menu image-viewer-colors" role="menu" aria-label="墨迹颜色">
+                        <label
+                          className={`image-viewer-color-swatch is-wheel ${isCustomColor ? 'is-selected' : ''}`}
+                          title="自定义颜色"
+                        >
+                          <input
+                            type="color"
+                            aria-label="自定义颜色"
+                            value={annotationColor}
+                            onChange={(event) => applyAnnotationColor(event.target.value, false)}
+                          />
+                        </label>
+                        {presetColors.map(color => (
+                          <button
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={annotationColor.toLowerCase() === color}
+                            key={color}
+                            aria-label={`颜色 ${color}`}
+                            className={`image-viewer-color-swatch ${annotationColor.toLowerCase() === color ? 'is-selected' : ''}`}
+                            onClick={() => applyAnnotationColor(color, true)}
+                          >
+                            <span style={{ backgroundColor: color }} />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                   <IconButton icon="image-viewer-annotationEraser" label="橡皮擦"
                     pressed={annotationTool === 'eraser'} className="compact"
-                    onClick={() => setAnnotationTool('eraser')} />
-                  <IconButton icon="image-viewer-undo" label="撤销" className="compact" disabled={!editor.undo.length} onClick={undo} />
+                    onClick={() => { setAnnotationTool('eraser'); setMenu(null); }} />
+                  <span className="image-viewer-toolbar-divider" aria-hidden="true" />
+                  <IconButton icon="image-viewer-undo" label="撤销" className="compact" disabled={!canUndo} onClick={undo} />
                   <IconButton icon="image-viewer-redo" label="重做" className="compact" disabled={!editor.redo.length} onClick={redo} />
+                  <button
+                    type="button"
+                    className="image-viewer-send image-viewer-save"
+                    disabled={!hasAnnotationChanges || busy === 'save-annotations'}
+                    onClick={() => void saveAnnotations()}
+                  >
+                    Save
+                  </button>
                   <IconButton icon="image-viewer-cancelAnnotation" label="取消标注" className="compact"
-                    onClick={leaveMode} />
+                    onClick={cancelAnnotation} />
                 </div>
               )}
               {mode === 'comment' && (
@@ -1330,84 +1876,8 @@ export function ImageViewer({
                   <IconButton icon="image-viewer-cancel" label="取消" className="compact" onClick={leaveMode} />
                 </>
               )}
-              {mode === 'erase' && (
-                <>
-                  <span className="image-viewer-toolbar-hint">在要移除的内容上涂抹</span>
-                  <button type="button" className="image-viewer-send" disabled={!eraseStrokes.length}
-                    onClick={() => void applyErase()}>发送</button>
-                  <IconButton icon="image-viewer-cancel" label="取消" className="compact" onClick={leaveMode} />
-                </>
-              )}
             </div>
           </div>
-          {menu === 'zoom' && (
-            <div className="image-viewer-menu image-viewer-zoom-menu" role="menu" aria-label="缩放">
-              {zoomOptions.map(option => (
-                <button type="button" role="menuitemradio" key={option}
-                  aria-checked={!fitZoom && Math.abs(zoom - option) < 0.0001}
-                  onClick={() => selectZoom(option)}>
-                  <span>{Math.round(option * 100)}%</span>
-                  {!fitZoom && Math.abs(zoom - option) < 0.0001 && <span className="image-viewer-menu-check">✓</span>}
-                </button>
-              ))}
-              <button type="button" role="menuitemradio" aria-checked={fitZoom} onClick={() => selectZoom('fit')}>
-                <span>缩放至适合窗口</span>
-                {fitZoom && <span className="image-viewer-menu-check">✓</span>}
-              </button>
-            </div>
-          )}
-          {menu === 'open' && (
-            <div className="image-viewer-menu image-viewer-open-menu" role="menu" aria-label="打开选项">
-              <button type="button" role="menuitem" onClick={() => void openImage()}>在默认应用中打开</button>
-              <button type="button" role="menuitem" onClick={() => void revealImage()}>打开所在文件夹</button>
-              <span className="image-viewer-menu-separator" />
-              <button type="button" role="menuitem" onClick={() => void saveImage()}>另存为…</button>
-            </div>
-          )}
-          {menu === 'file' && (
-            <div className="image-viewer-menu image-viewer-file-menu" role="menu" aria-label="图像操作">
-              <span className="image-viewer-menu-heading">{activeResource.name}</span>
-            </div>
-          )}
-          {menu === 'resize' && (
-            <div className="image-viewer-menu image-viewer-resize-menu" role="menu" aria-label="调整大小">
-              {resizeOptions.map(option => (
-                <button type="button" role="menuitem" key={option.detail}
-                  onClick={() => void applyAspect(option.aspect)}>
-                  <span>{option.label}</span><small>{option.detail}</small>
-                </button>
-              ))}
-            </div>
-          )}
-          {menu === 'colors' && (
-            <div className="image-viewer-menu image-viewer-colors" role="menu" aria-label="墨迹颜色">
-              {annotationColors.map(color => (
-                <button type="button" role="menuitemradio" aria-checked={annotationColor === color} key={color}
-                  aria-label={`颜色 ${color}`} onClick={() => { setAnnotationColor(color); setMenu(null); }}>
-                  <span style={{ backgroundColor: color }} />
-                </button>
-              ))}
-            </div>
-          )}
-          {menu === 'shapes' && (
-            <div className="image-viewer-menu image-viewer-shapes" role="menu" aria-label="形状">
-              {[
-                ['line', '直线'],
-                ['arrow', '箭头'],
-                ['rectangle', '矩形'],
-                ['ellipse', '椭圆'],
-                ['triangle', '三角形'],
-                ['diamond', '菱形'],
-                ['star', '星形'],
-                ['heart', '心形'],
-              ].map(([value, label]) => (
-                <button type="button" role="menuitemradio" aria-checked={shape === value} key={value}
-                  onClick={() => { setShape(value as ShapeValue); setAnnotationTool('shape'); setMenu(null); }}>
-                  {label}
-                </button>
-              ))}
-            </div>
-          )}
         </div>
       </div>
       {(notice || error) && (

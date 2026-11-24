@@ -1,8 +1,15 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { CircleAlert, FileText, LoaderCircle, Sparkles } from 'lucide-react';
 import type { TranscriptEntry } from './model';
 import { AssistantMarkdown } from './AssistantMarkdown';
 import { Icon } from './Icon';
+import {
+  createConversationScrollState,
+  handleConversationScroll,
+  nextAutoFollowScrollTop,
+  pauseConversationFollow,
+  syncConversationFollowAfterCollapse,
+} from './conversation-scroll';
 import {
   conversationBlocks,
   describeActivity,
@@ -21,17 +28,24 @@ function ToolDetailPanel({ label, text }: { label: string; text: string }) {
   );
 }
 
-function ShellToolPanel({ command, output, status }: {
+function ShellToolPanel({ command, output, status, onExpand, onCollapse }: {
   command: string;
   output: string;
   status: ToolEntry['status'];
+  onExpand: () => void;
+  onCollapse: () => void;
 }) {
   const [copyError, setCopyError] = useState<string | null>(null);
   return (
     <div className="tool-shell-panel">
       <div className="tool-detail-label">Shell</div>
       <div className="tool-shell-command">
-        <details>
+        <details
+          onToggle={(event) => {
+            if (event.currentTarget.open) onExpand();
+            else onCollapse();
+          }}
+        >
           <summary><span aria-hidden="true">$</span>{command}</summary>
         </details>
         <button
@@ -60,13 +74,28 @@ function ShellToolPanel({ command, output, status }: {
   );
 }
 
-const ToolItem = memo(function ToolItem({ tool }: { tool: ToolEntry }) {
+const ToolItem = memo(function ToolItem({
+  tool,
+  onExpand,
+  onCollapse,
+}: {
+  tool: ToolEntry;
+  onExpand: () => void;
+  onCollapse: () => void;
+}) {
   const description = describeTool(tool);
   const file = tool.name === 'read' || tool.name === 'write' || tool.name === 'edit';
   const output = tool.result.replace(/\r?\n$/, '');
   return (
-    <details className={`tool-card ${tool.status}`} data-tool-name={tool.name}>
-      <summary className="tool-row-summary" title={description.target}>
+    <details
+      className={`tool-card ${tool.status}`}
+      data-tool-name={tool.name}
+      onToggle={(event) => {
+        if (event.currentTarget.open) onExpand();
+        else onCollapse();
+      }}
+    >
+      <summary className="tool-row-summary">
         <span className="tool-row-content">
           <Icon name={description.icon} />
           <span className="tool-row-label">
@@ -83,14 +112,28 @@ const ToolItem = memo(function ToolItem({ tool }: { tool: ToolEntry }) {
       </summary>
       <div className={description.category === 'command' ? 'tool-details shell' : 'tool-details'}>
         {description.category === 'command'
-          ? <ShellToolPanel command={description.command} output={output} status={tool.status} />
+          ? (
+              <ShellToolPanel
+                command={description.command}
+                output={output}
+                status={tool.status}
+                onExpand={onExpand}
+                onCollapse={onCollapse}
+              />
+            )
           : <ToolDetailPanel
               label="纯文本"
               text={output || (tool.status === 'running' ? '等待输出…' : '（无输出）')}
             />
         }
         {tool.args && (
-          <details className="tool-arguments">
+          <details
+            className="tool-arguments"
+            onToggle={(event) => {
+              if (event.currentTarget.open) onExpand();
+              else onCollapse();
+            }}
+          >
             <summary aria-label="查看工具参数" title="查看工具参数">
               <Icon name="markdown-code" size={12} />
             </summary>
@@ -102,7 +145,15 @@ const ToolItem = memo(function ToolItem({ tool }: { tool: ToolEntry }) {
   );
 });
 
-function ToolGroup({ group }: { group: ToolGroupBlock }) {
+function ToolGroup({
+  group,
+  onExpand,
+  onCollapse,
+}: {
+  group: ToolGroupBlock;
+  onExpand: () => void;
+  onCollapse: () => void;
+}) {
   const [disclosure, setDisclosure] = useState<'unopened' | 'open' | 'closed'>('unopened');
   const open = disclosure === 'open';
   const summary = describeActivity(group);
@@ -117,7 +168,15 @@ function ToolGroup({ group }: { group: ToolGroupBlock }) {
         className="tool-group-toggle"
         aria-expanded={open}
         disabled={group.tools.length === 0}
-        onClick={() => setDisclosure(open ? 'closed' : 'open')}
+        onClick={() => {
+          if (!open) {
+            onExpand();
+            setDisclosure('open');
+          } else {
+            setDisclosure('closed');
+            onCollapse();
+          }
+        }}
       >
         {summary.icon && <Icon name={summary.icon} />}
         <span className="truncate">{summary.text}</span>
@@ -126,7 +185,10 @@ function ToolGroup({ group }: { group: ToolGroupBlock }) {
         )}
       </button>
       <div className="tool-group-body" hidden={!open}>
-        {disclosure !== 'unopened' && group.tools.map((tool) => <ToolItem key={tool.id} tool={tool} />)}
+        {disclosure !== 'unopened' &&
+          group.tools.map((tool) => (
+            <ToolItem key={tool.id} tool={tool} onExpand={onExpand} onCollapse={onCollapse} />
+          ))}
       </div>
       {summary.duration && <div className="tool-group-duration">用时 {summary.duration}</div>}
     </section>
@@ -145,17 +207,49 @@ export const Conversation = memo(function Conversation({
   label?: string;
 }) {
   const scroll = useRef<HTMLDivElement>(null);
-  const follow = useRef(true);
-  useEffect(() => {
-    if (follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
-  }, [entries]);
+  const scrollState = useRef(createConversationScrollState());
+  const initializedUsers = useRef(false);
+  const lastUserEntryId = useRef<string | null>(null);
+  const [collapseSync, setCollapseSync] = useState(0);
+
+  const handleExpand = useCallback(() => {
+    pauseConversationFollow(scrollState.current);
+  }, []);
+
+  const handleCollapse = useCallback(() => {
+    setCollapseSync((count) => count + 1);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (loading || !scroll.current) return;
+    const latestUserId = entries.findLast((entry) => entry.kind === 'user')?.id ?? null;
+    if (!initializedUsers.current) {
+      initializedUsers.current = true;
+      lastUserEntryId.current = latestUserId;
+    } else if (latestUserId !== null && latestUserId !== lastUserEntryId.current) {
+      lastUserEntryId.current = latestUserId;
+      scrollState.current.follow = true;
+    }
+    const target = nextAutoFollowScrollTop(scrollState.current, scroll.current);
+    if (target !== null) {
+      scroll.current.scrollTop = target;
+      const actual = scroll.current.scrollTop;
+      scrollState.current.programmaticScrollTop = actual;
+      scrollState.current.lastScrollTop = actual;
+    }
+  }, [entries, loading]);
+
+  useLayoutEffect(() => {
+    if (collapseSync === 0 || !scroll.current) return;
+    syncConversationFollowAfterCollapse(scrollState.current, scroll.current);
+  }, [collapseSync]);
+
   return (
     <div
       className="conversation"
       ref={scroll}
       onScroll={() => {
-        const element = scroll.current!;
-        follow.current = element.scrollHeight - element.scrollTop - element.clientHeight < 100;
+        if (scroll.current) handleConversationScroll(scrollState.current, scroll.current);
       }}
       aria-label={`${label}消息`}
     >
@@ -218,7 +312,14 @@ export const Conversation = memo(function Conversation({
                   {entry.references.length > 0 && (
                     <div className="message-references">
                       {entry.references.map((reference) => (
-                        <details key={reference.path} className="message-reference">
+                        <details
+                          key={reference.path}
+                          className="message-reference"
+                          onToggle={(event) => {
+                            if (event.currentTarget.open) handleExpand();
+                            else handleCollapse();
+                          }}
+                        >
                           <summary>
                             <FileText size={12} />
                             {reference.path}
@@ -241,7 +342,14 @@ export const Conversation = memo(function Conversation({
                 </article>
               );
             if (entry.kind === 'tool_group')
-              return <ToolGroup key={entry.id} group={entry} />;
+              return (
+                <ToolGroup
+                  key={entry.id}
+                  group={entry}
+                  onExpand={handleExpand}
+                  onCollapse={handleCollapse}
+                />
+              );
             return (
               <div key={entry.id} className={`event-notice ${entry.error ? 'error' : ''}`}>
                 <CircleAlert size={13} />

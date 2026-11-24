@@ -1,7 +1,5 @@
 .pull-requests-page {
-  --cr-bg: var(--ref-surface);
   --cr-surface: var(--ref-surface);
-  --cr-sidebar: var(--ref-sidebar-surface);
   --cr-ink: var(--ref-text);
   --cr-muted: var(--ref-text-secondary);
   --cr-faint: var(--ref-text-tertiary);
@@ -53,9 +51,7 @@
 }
 
 [data-theme='dark'] .pull-requests-page {
-  --cr-bg: var(--ref-surface);
   --cr-surface: var(--ref-surface);
-  --cr-sidebar: var(--ref-sidebar-surface);
   --cr-ink: var(--ref-text);
   --cr-muted: var(--ref-text-secondary);
   --cr-faint: var(--ref-text-tertiary);

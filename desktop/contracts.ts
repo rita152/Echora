@@ -223,7 +223,6 @@ export interface DesktopBridge {
   projectRepository(path: string): Promise<ProjectRepository | null>;
   projectBranchContext(path: string): Promise<ProjectBranchContext | null>;
   checkoutProjectBranch(path: string, branch: string, create: boolean): Promise<ProjectBranchContext>;
-  listPullRequests(path: string): Promise<PullRequestList>;
   listGitHubInbox(path: string): Promise<GitHubInboxList>;
   prepareTaskWorkspace(
     path: string,

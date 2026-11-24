@@ -11,11 +11,10 @@ from PIL import Image
 
 
 MINIMUM_SIMILARITY = 0.99
-SIDEBAR_REGION = (0, 0, 240, 900)
+SIDEBAR_REGION = (0, 0, 340, 900)
 SIDEBAR_PARTS = {
-    "header": (0, 0, 240, 223),
-    "content": (0, 223, 240, 854),
-    "footer": (0, 854, 240, 900),
+    "header": (0, 0, 340, 223),
+    "content": (0, 223, 340, 900),
 }
 OVERLAY_REGIONS = {
     "options-menu": (150, 220, 590, 450),
@@ -131,7 +130,7 @@ def main():
     passed = not missing and passed_scenes == len(expected) and electron_manifest.get("completedAt") is not None
     sidebar_ssim = [scene["sidebar"]["metrics"]["ssimRgb"] for scene in scenes]
     report = {"createdAt": datetime.now(timezone.utc).isoformat(), "passed": passed,
-              "criterion": "Every complete sidebar, header, content, footer and applicable overlay/dialog region has exact RGBA pixel ratio >= 0.99 AND RGB SSIM >= 0.99; no state differences; completed original 1440x900 DPR1 capture",
+              "criterion": "Every complete sidebar, header, content and applicable overlay/dialog region has exact RGBA pixel ratio >= 0.99 AND RGB SSIM >= 0.99; no state differences; completed original 1440x900 DPR1 capture",
               "thresholds": {"exactPixelRatioRgba": MINIMUM_SIMILARITY, "ssimRgb": MINIMUM_SIMILARITY},
               "sidebarRegion": list(SIDEBAR_REGION), "sidebarParts": SIDEBAR_PARTS, "overlayRegions": OVERLAY_REGIONS,
               "dialogRegions": DIALOG_REGIONS,
@@ -146,7 +145,7 @@ def main():
     (actual / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     lines = [f"99% 像素验收：{'通过' if passed else '未通过'}，{passed_scenes}/{len(expected)} 个场景通过；{identical} 个场景的目标 RGBA 像素完全一致且状态相同。", "",
              f"单独看指标：{ssim_passing_scenes}/{len(expected)} 个场景的所有目标区域 SSIM ≥0.99；{exact_passing_scenes}/{len(expected)} 个场景的所有目标区域 RGBA 完全一致率 ≥99%。", "",
-             "原图均为 1440×900、DPR 1。完整侧栏固定为 x=[0,240)、y=[0,900)，并独立检查顶部 y=[0,223)、项目/最近 y=[223,854)、底部 y=[854,900)。菜单、悬停卡和对话框另检查固定扩展矩形。所有区域比较原图相同坐标；没有缩放、平移、遮罩或排除差异像素。", "",
+             "原图均为 1440×900、DPR 1。完整侧栏固定为 x=[0,340)、y=[0,900)，并独立检查顶部 y=[0,223) 与项目/最近 y=[223,900)。菜单、悬停卡和对话框另检查固定扩展矩形。所有区域比较原图相同坐标；没有缩放、平移、遮罩或排除差异像素。", "",
              "每个区域必须同时达到 RGBA 像素完全一致率 ≥99% 和 RGB SSIM ≥0.99。前者要求该比例的像素四个通道全部相同；后者衡量局部结构相似度。两项分别判定，任一区域不通过即该场景不通过，不使用平均值替代。状态差异单独列出并阻止严格通过。", "",
              "| 场景 | 区域 | RGBA 一致率 | RGB SSIM | RGB MAE | RGBA ≥99% | SSIM ≥0.99 |",
              "| --- | --- | ---: | ---: | ---: | --- | --- |"]

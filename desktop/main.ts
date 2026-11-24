@@ -20,7 +20,6 @@ import {
   projectRepository,
   projectRepositoryPathSchema,
 } from './project-repository.js';
-import { listPullRequests } from './pull-requests.js';
 import {
   addGitHubItemComment,
   applyPullRequestAction,
@@ -72,9 +71,9 @@ const pullRequestTargetSchema = z.object({
   path: projectRepositoryPathSchema,
   number: z.number().int().positive(),
 }).strict();
+const imageExportDataUrl = /^data:image\/(png|jpeg|webp|gif|avif);base64,([A-Za-z0-9+/=]+)$/;
 const imageExportSchema = z.object({
-  dataUrl: z.string().min(1).max(48 * 1024 * 1024)
-    .regex(/^data:image\/(?:png|jpeg|webp|gif|avif);base64,[A-Za-z0-9+/=]+$/),
+  dataUrl: z.string().min(1).max(48 * 1024 * 1024).regex(imageExportDataUrl),
   fileName: z.string().trim().min(1).max(32_768),
 }).strict();
 
@@ -240,8 +239,7 @@ function closeSessionResources(sessionId: string): void {
 
 function imageExport(input: unknown): { bytes: Buffer; fileName: string; extension: string; mimeType: string } {
   const payload = imageExportSchema.parse(input);
-  const match = /^data:image\/(png|jpeg|webp|gif|avif);base64,(.+)$/.exec(payload.dataUrl);
-  if (!match) throw new Error('Unsupported image data');
+  const match = imageExportDataUrl.exec(payload.dataUrl)!;
   const mimeType = `image/${match[1]}`;
   const bytes = Buffer.from(match[2]!, 'base64');
   if (!bytes.length) throw new Error('Image data is empty');
@@ -374,10 +372,6 @@ function registerDesktopApi(): void {
       join(app.getPath('userData'), 'worktrees'),
       input.baseRef,
     );
-  });
-  ipcMain.handle('desktop:pull-requests', (event, raw: unknown) => {
-    assertSender(event);
-    return listPullRequests(projectRepositoryPathSchema.parse(raw));
   });
   ipcMain.handle('desktop:github-inbox', (event, raw: unknown) => {
     assertSender(event);

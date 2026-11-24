@@ -303,6 +303,26 @@ export function SidebarProjects({ homeDirectory, sessions, tasks, preferences, v
       </div>
     </div>;
   }
+  function syncSessionTitleOverflow(row: HTMLElement) {
+    const title = row.querySelector<HTMLElement>('.session-title');
+    if (!title) return;
+    const text = title.firstElementChild as HTMLElement | null;
+    const overflow = Math.max(0, (text?.getBoundingClientRect().width ?? title.scrollWidth) - title.getBoundingClientRect().width);
+    const distance = overflow > 0.5 ? Math.ceil(overflow) : 0;
+    if (distance > 0) row.dataset.titleOverflow = 'true';
+    else delete row.dataset.titleOverflow;
+    row.style.setProperty('--marquee-distance', `${-distance}px`);
+    row.style.setProperty('--marquee-duration', `${Math.max(0.001, distance / 28)}s`);
+  }
+  function clearSessionTitleOverflow(row: HTMLElement, reason: 'leave' | 'blur', relatedTarget?: EventTarget | null) {
+    if (reason === 'leave') {
+      if (!row.querySelector(':focus-visible')) delete row.dataset.titleOverflow;
+      return;
+    }
+    if (!row.contains(relatedTarget as Node | null) && !row.matches(':hover')) {
+      delete row.dataset.titleOverflow;
+    }
+  }
   function sessionRow(session: SessionRecord, indented = false, pinned = false, activity = false) {
     const task = latestTasks.get(session.id);
     const running = activeSessionIds.has(session.id);
@@ -327,12 +347,15 @@ export function SidebarProjects({ homeDirectory, sessions, tasks, preferences, v
       }}
       onMouseEnter={event => {
         const row = event.currentTarget, bounds = row.getBoundingClientRect();
-        const title = row.querySelector<HTMLElement>('.session-title')!;
-        const distance = Math.max(0, title.scrollWidth - title.clientWidth);
-        row.style.setProperty('--marquee-distance', `${-distance}px`);
-        row.style.setProperty('--marquee-duration', `${Math.max(0.001, distance / 28)}s`);
+        syncSessionTitleOverflow(row);
         if (project || activity) scheduleHover({ kind: 'thread', session, project: project ?? null, x: bounds.right + 3, y: bounds.top + 1 });
-      }} onMouseLeave={leaveHover}
+      }}
+      onMouseLeave={event => {
+        leaveHover();
+        clearSessionTitleOverflow(event.currentTarget, 'leave');
+      }}
+      onFocus={event => syncSessionTitleOverflow(event.currentTarget)}
+      onBlur={event => clearSessionTitleOverflow(event.currentTarget, 'blur', event.relatedTarget)}
       onContextMenu={event => { event.preventDefault(); if (!pending) threadOptions(session, event.currentTarget.querySelector('button')!, event.clientX, event.clientY); }}>
       <button className="session-open" aria-label={session.title} aria-current={selectedId === session.id ? 'page' : undefined} disabled={pending}
         onClick={() => { clearHover(); if (archivedOpen) onCloseArchived(); onOpen(session.id); }} onDoubleClick={() => openRenameDialog(session)}>

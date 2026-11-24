@@ -216,7 +216,7 @@ for (const theme of ['light', 'dark']) {
       await page.clock.setFixedTime(new Date(referenceManifest.scenes.find(referenceScene => referenceScene.name === `${scene}-${theme}`)!.capturedAt));
       const echora = page.locator('.project-group').filter({ has: page.getByRole('button', { name: 'Echora', exact: true }) }).first();
       if (scene === 'nav-tasks' || scene === 'nav-plugins' || scene === 'nav-pull-requests') {
-        const label = scene === 'nav-tasks' ? '任务面板' : scene === 'nav-plugins' ? 'Custom' : '拉取请求';
+        const label = scene === 'nav-tasks' ? '任务面板' : scene === 'nav-plugins' ? '插件' : '拉取请求';
         await click(cdp, page.getByRole('button', { name: label, exact: true }));
         await expect(page.getByRole('button', { name: label, exact: true })).toHaveClass(/active/);
       }
@@ -225,7 +225,7 @@ for (const theme of ['light', 'dark']) {
         await page.waitForTimeout(450);
       }
       if (scene === 'profile-menu') {
-        await click(cdp, page.locator('.sidebar-footer .settings-button'));
+        await click(cdp, page.locator('.navigation-rail-settings'));
         await page.getByRole('heading', { name: '设置', exact: true }).waitFor();
       }
       if (scene === 'search-empty' || scene === 'search-actions') {

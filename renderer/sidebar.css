@@ -143,12 +143,12 @@
 .session-item .session-open { padding-left: 24px; }
 .session-title { display: block; flex: 1; min-width: 0; height: 20px; overflow: hidden; text-overflow: clip; }
 .session-title > span { display: inline-block; min-width: 100%; }
-.session-item:hover .session-title,
-.recent-item:hover .session-title,
-.session-item:has(.session-open:focus-visible) .session-title,
-.recent-item:has(.session-open:focus-visible) .session-title,
-.session-item:has(.row-actions :focus-visible) .session-title,
-.recent-item:has(.row-actions :focus-visible) .session-title {
+.session-item[data-title-overflow='true']:hover .session-title,
+.recent-item[data-title-overflow='true']:hover .session-title,
+.session-item[data-title-overflow='true']:has(.session-open:focus-visible) .session-title,
+.recent-item[data-title-overflow='true']:has(.session-open:focus-visible) .session-title,
+.session-item[data-title-overflow='true']:has(.row-actions :focus-visible) .session-title,
+.recent-item[data-title-overflow='true']:has(.row-actions :focus-visible) .session-title {
   mask-image: linear-gradient(to right, transparent, #000 12px, #000 calc(100% - 12px), transparent);
 }
 .session-item .row-actions, .recent-item .row-actions { position: absolute; top: 5px; right: 8px; margin: 0; }
@@ -157,11 +157,15 @@
 .recent-item:has(.session-open:focus-visible) .session-open,
 .session-item:has(.row-actions :focus-visible) .session-open,
 .recent-item:has(.row-actions :focus-visible) .session-open { margin-right: 51px; }
-.session-item:hover .session-title > span, .recent-item:hover .session-title > span {
+.session-item[data-title-overflow='true']:hover .session-title > span,
+.recent-item[data-title-overflow='true']:hover .session-title > span {
   animation: sidebar-title-scroll var(--marquee-duration, 1s) 350ms cubic-bezier(.5,.6,.7,1) forwards;
 }
 @keyframes sidebar-title-scroll { from { transform: translateX(0); } to { transform: translateX(var(--marquee-distance, 0)); } }
-@media (prefers-reduced-motion: reduce) { .session-item:hover .session-title > span, .recent-item:hover .session-title > span { animation: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .session-item[data-title-overflow='true']:hover .session-title > span,
+  .recent-item[data-title-overflow='true']:hover .session-title > span { animation: none; }
+}
 .session-status { position: absolute; right: 8px; top: 5px; width: 20px; height: 20px; display: flex; align-items: center; justify-content: center; color: var(--ref-sidebar-icon-muted); }
 .session-item:hover .session-status, .recent-item:hover .session-status { visibility: hidden; }
 .project-show-more {

@@ -55,9 +55,9 @@ const report = {
     project: '/Volumes/ExternalSSD/Echora', renderer: 'GPUI native', nativeControlledOverCdp: false,
     expectations: [
       { source: 'src/app/sidebar.rs::toggle_sidebar', behavior: 'Toggling hides and restores the sidebar without changing the selected chat or preferred width' },
-      { source: 'src/app/sidebar.rs::sidebar_resize_handle; src/app.rs::SIDEBAR_MAX_WIDTH', behavior: 'Pointer dragging clamps sidebar width between 240 and 480 pixels at the standard viewport' },
-      { source: 'src/components/sidebar.rs::header; src/components/sidebar.rs::footer', behavior: 'New conversation creates a draft; header and footer remain fixed while history scrolls; help has no destination' },
-      { source: 'src/components/sidebar.rs::footer', behavior: 'The Electron footer exposes a direct Settings button using the shared gear icon and label' },
+      { source: 'src/app/sidebar.rs::sidebar_resize_handle; src/app.rs::SIDEBAR_MAX_WIDTH', behavior: 'Pointer dragging clamps sidebar width between 288 and 480 pixels at the standard viewport' },
+      { source: 'src/components/sidebar.rs::header', behavior: 'New conversation creates a draft; the sidebar header remains fixed while history scrolls' },
+      { source: 'src/components/navigation.rs::settings', behavior: 'The Electron navigation rail exposes a direct Settings button' },
       { source: 'src/components/chat_search.rs::open; src/components/chat_search.rs::close', behavior: 'Search opens focused with a clean query; dismissal clears the query; choosing a result opens its chat' },
       { source: 'src/components/sidebar.rs::marquee_offset; src/components/sidebar.rs::start_marquee', behavior: 'Overflowing titles start scrolling after 350ms at a 28px/s base speed; short titles stay still; leaving resets the title; reduced motion suppresses scrolling' },
     ],
@@ -235,13 +235,11 @@ try {
     assert.equal(sessions.length, 16);
   });
   await screenshot('cdp-populated-light');
-  await check('sidebar list fills the space above the fixed footer', async () => {
-    const footer = await page.locator('.sidebar-footer').boundingBox();
+  await check('sidebar list fills the available height', async () => {
+    const sidebar = await page.locator('.sidebar').boundingBox();
     const scroll = await page.locator('.project-list').boundingBox();
-    assert(footer && scroll);
-    assert.equal(footer.y, 854);
-    assert.equal(footer.height, 46);
-    assert.equal(scroll.y + scroll.height, footer.y);
+    assert(sidebar && scroll);
+    assert.equal(Math.round(scroll.y + scroll.height), Math.round(sidebar.y + sidebar.height));
   });
   await writeFile(join(output, 'cdp-layout.json'), `${JSON.stringify(await page.evaluate(() => {
     const selectors = ['.sidebar', '.project-list', '.project-section .project-heading', '.recent-section .project-heading',
@@ -637,13 +635,12 @@ try {
   });
   await check('archived chats open in the sidebar subpage and can be restored without selecting them', async () => {
     const target = primary[3]!;
-    await page.locator('.sidebar-footer .settings-button').click();
+    await page.locator('.navigation-rail-settings').click();
     await page.getByRole('button', { name: '管理已归档聊天', exact: true }).click();
     const archived = page.getByRole('region', { name: '已归档聊天', exact: true });
     await expect(archived).toBeVisible();
     await expect(page.getByRole('dialog', { name: '已归档聊天', exact: true })).toHaveCount(0);
     await expect(page.locator('.sidebar-brand')).toBeHidden();
-    await expect(page.locator('.sidebar-footer')).toBeHidden();
     const row = archived.locator(`[data-session-id="${target.id}"]`);
     await row.hover();
     await row.getByRole('button', { name: `取消归档 ${target.title}`, exact: true }).click();
@@ -651,7 +648,6 @@ try {
     await expect(page.locator('.chat-header')).toContainText('Renamed through CDP');
     await page.getByRole('button', { name: '返回侧边栏', exact: true }).click();
     await expect(page.locator('.sidebar-brand')).toBeVisible();
-    await expect(page.locator('.sidebar-footer')).toBeVisible();
     await expect(recent(target.id)).toBeVisible();
     await recent(target.id).hover();
     await recent(target.id).getByRole('button', { name: `归档 ${target.title}`, exact: true }).click();
@@ -746,9 +742,6 @@ try {
     await page.mouse.wheel(0, 5000);
     await expect.poll(() => page.locator('.recent-section .recent-item').count()).toBeGreaterThan(20);
     await expect.poll(() => history.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
-    const footer = await page.locator('.sidebar-footer').boundingBox();
-    assert(footer);
-    assert.equal(footer.y, 854);
     await screenshot('cdp-long-history-light');
   });
   await check('the scrolled header rule appears without shifting list content and disappears at the top', async () => {
@@ -757,7 +750,7 @@ try {
     await page.mouse.wheel(0, -5000);
     await expect.poll(() => history.evaluate(element => element.scrollTop)).toBe(0);
     await expect(history).not.toHaveClass(/scrolled/);
-    const offset = () => history.evaluate(element => element.querySelector('.main-nav')!.getBoundingClientRect().top + element.scrollTop);
+    const offset = () => history.evaluate(element => element.querySelector('.project-heading')!.getBoundingClientRect().top + element.scrollTop);
     const before = await offset();
     await page.mouse.wheel(0, 40);
     await expect(history).toHaveClass(/scrolled/);
@@ -769,19 +762,16 @@ try {
     assert.equal(rule.content, '""');
     assert.equal(rule.height, '1px');
     assert.equal(rule.position, 'absolute');
-    assert.equal(rule.top, '120px');
+    assert.equal(rule.top, '130px');
     await page.mouse.wheel(0, -5000);
     await expect.poll(() => history.evaluate(element => element.scrollTop)).toBe(0);
     await expect(history).not.toHaveClass(/scrolled/);
     assert.equal(await page.locator('.sidebar').evaluate(element => getComputedStyle(element, '::after').content), 'none');
-    const footer = await page.locator('.sidebar-footer').boundingBox();
-    assert(footer);
-    assert.equal(footer.y, 854);
   });
   await check('hover cards stay inside a small window at minimum and maximum sidebar widths', async () => {
     await desktop!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(980, 680));
     await page.waitForFunction(() => innerWidth === 980 && innerHeight === 680);
-    for (const width of [480, 240]) {
+    for (const width of [480, 288]) {
       await page.mouse.move(900, 100);
       await expect(page.getByRole('tooltip')).toHaveCount(0);
       await dragSidebar(width, width);
@@ -892,11 +882,11 @@ try {
   await check('the top navigation changes pages and new conversation returns to a draft without creating a chat', async () => {
     const before = await page.evaluate(() => window.echora.request<SessionRecord[]>('GET', '/sessions'));
     await page.getByRole('button', { name: '任务面板', exact: true }).click();
-    await expect(page.getByRole('heading', { name: '任务面板', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Kanban', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: '任务面板', exact: true })).toHaveClass(/active/);
-    await page.getByRole('button', { name: 'Custom', exact: true }).click();
+    await page.getByRole('button', { name: '插件', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Custom', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Custom', exact: true })).toHaveClass(/active/);
+    await expect(page.getByRole('button', { name: '插件', exact: true })).toHaveClass(/active/);
     await page.getByRole('button', { name: '新建会话', exact: true }).click();
     await expect(page.locator('.home-page')).toBeVisible();
     assert.deepEqual((await page.evaluate(() => window.echora.request<SessionRecord[]>('GET', '/sessions'))).map(session => session.id),
@@ -940,14 +930,14 @@ try {
     await expect(page.locator('.home-page')).toBeVisible();
     await expect(page.getByRole('button', { name: '切换项目：Echora', exact: true })).toHaveText('Echora');
     await page.getByRole('button', { name: '任务面板', exact: true }).click();
-    await expect(page.getByRole('heading', { name: '任务面板', exact: true })).toBeVisible();
-    await page.getByRole('button', { name: 'Custom', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Kanban', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: '插件', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Custom', exact: true })).toBeVisible();
     const back = page.getByRole('button', { name: '返回', exact: true });
     const forward = page.getByRole('button', { name: '前进', exact: true });
     await expect(forward).toBeDisabled();
     await back.click();
-    await expect(page.getByRole('heading', { name: '任务面板', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Kanban', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: '任务面板', exact: true })).toHaveClass(/active/);
     await back.click();
     await expect(page.locator('.home-page')).toBeVisible();
@@ -955,13 +945,13 @@ try {
     await expect(projectGroup().locator('.project-row')).toHaveClass(/active/);
     await expect(page.locator('.sidebar [aria-current="page"]')).toHaveCount(0);
     await forward.click();
-    await expect(page.getByRole('heading', { name: '任务面板', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Kanban', exact: true })).toBeVisible();
     await forward.click();
     await expect(page.getByRole('heading', { name: 'Custom', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Custom', exact: true })).toHaveClass(/active/);
+    await expect(page.getByRole('button', { name: '插件', exact: true })).toHaveClass(/active/);
     await expect(forward).toBeDisabled();
     await back.click();
-    await expect(page.getByRole('heading', { name: '任务面板', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Kanban', exact: true })).toBeVisible();
     await back.click();
     await expect(page.locator('.home-page')).toBeVisible();
     assert.deepEqual((await page.evaluate(() => window.echora.request<SessionRecord[]>('GET', '/sessions'))).map(session => session.id),
@@ -980,7 +970,7 @@ try {
       sessionsBefore.map(session => session.id));
   });
   await check('real pointer resizing clamps both ends and sidebar toggling preserves its width and selection', async () => {
-    await dragSidebar(120, 240);
+    await dragSidebar(120, 288);
     await dragSidebar(720, 480);
     await dragSidebar(360, 360);
     const selected = await page.locator('.sidebar [aria-current="page"]').allTextContents();
@@ -992,7 +982,7 @@ try {
     await expect.poll(async () => (await page.locator('.sidebar').boundingBox())!.width).toBe(360);
     assert.equal(await page.evaluate(() => localStorage.getItem('echora.sidebar.v1')), state);
     assert.deepEqual(await page.locator('.sidebar [aria-current="page"]').allTextContents(), selected);
-    await dragSidebar(240, 240);
+    await dragSidebar(240, 288);
   });
   await check('long titles wait before scrolling, reset on pointer leave and respect reduced motion', async () => {
     const longTitle = 'Long sidebar title checks the complete overflow scrolling behavior '.repeat(3);
@@ -1043,33 +1033,25 @@ try {
     await page.mouse.click(1100, 100);
     await expect(dialog).toHaveCount(0);
   });
-  await check('the fixed footer keeps help inert while settings opens directly', async () => {
-    const title = await page.locator('.chat-header').innerText();
-    const help = page.getByRole('button', { name: '帮助', exact: true });
-    await expect(help).toBeDisabled();
-    const helpBounds = await help.boundingBox();
-    assert(helpBounds);
-    await page.mouse.click(helpBounds.x + helpBounds.width / 2, helpBounds.y + helpBounds.height / 2);
-    await expect(page.locator('.app')).not.toHaveClass(/settings-open/);
-    assert.equal(await page.locator('.chat-header').innerText(), title);
-    await page.locator('.sidebar-footer .settings-button').click();
+  await check('settings opens directly from the navigation rail', async () => {
+    await page.locator('.navigation-rail-settings').click();
     await expect(page.getByRole('heading', { name: '设置', exact: true })).toBeVisible();
     await page.getByRole('button', { name: '返回应用', exact: true }).click();
     await expect(page.locator('.chat-header')).toContainText('Long sidebar title');
   });
-  await check('dark theme preserves sidebar actions, hover cards, header and footer through scrolling', async () => {
+  await check('dark theme preserves sidebar actions, hover cards, header and navigation rail through scrolling', async () => {
     await page.evaluate(() => localStorage.setItem('echora.theme', 'dark'));
     await reload();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await expect(page.locator('.sidebar-brand')).toBeVisible();
     const beforeHeader = await page.locator('.sidebar-brand').boundingBox();
-    const beforeFooter = await page.locator('.sidebar-footer').boundingBox();
+    const beforeSettings = await page.locator('.navigation-rail-settings').boundingBox();
     const history = page.locator('.project-list');
     await history.hover();
     await page.mouse.wheel(0, 5000);
     await expect.poll(() => history.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
     assert.deepEqual(await page.locator('.sidebar-brand').boundingBox(), beforeHeader);
-    assert.deepEqual(await page.locator('.sidebar-footer').boundingBox(), beforeFooter);
+    assert.deepEqual(await page.locator('.navigation-rail-settings').boundingBox(), beforeSettings);
     await page.mouse.wheel(0, -5000);
     await expect.poll(() => history.evaluate(element => element.scrollTop)).toBe(0);
     await openOptions('项目');

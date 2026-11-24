@@ -35,6 +35,10 @@ export function getImageViewerResource(id: string): ImageViewerResource | null {
   return resources.get(id) ?? null;
 }
 
+export function releaseImageViewerResource(id: string): void {
+  resources.delete(id);
+}
+
 export function useImageViewer(): ImageViewerContextValue {
   const viewer = useContext(ImageViewerContext);
   if (!viewer) throw new Error('ImageViewerContext is missing');

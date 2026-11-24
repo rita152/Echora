@@ -39,7 +39,7 @@ React renderer
 
 内置浏览器为每个标签使用独立的 `WebContentsView` 和共享的 `persist:echora-browser` Session，支持 HTTP/HTTPS、前进、后退、刷新与持久化登录。它不加载应用 preload。网页的系统权限申请和弹出窗口会被拒绝，文件下载由主进程记录并发布列表；跨出 HTTP/HTTPS 的导航被阻止。浏览器标签隐藏时从窗口移除视图，恢复时重新挂载；关闭窗口时明确关闭网页的 `webContents`。
 
-桌面只连接本机设备。远端部署、连接和凭据管理按第 16 阶段实现；cookies 导入和 agent CDP 控制按第 15 阶段扩展。这里的 Chromium renderer sandbox 仅隔离页面，与第 3 阶段限制 agent 文件和命令访问的 OS sandbox 是两项能力。
+桌面只连接本机设备。远端部署、连接和凭据管理按第 17 阶段实现；cookies 导入和 agent CDP 控制按第 5 阶段扩展。这里的 Chromium renderer sandbox 仅隔离页面，与第 11 阶段限制 agent 文件和命令访问的 OS sandbox 是两项能力。
 
 ## 原版页面与主题
 

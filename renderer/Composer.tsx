@@ -474,7 +474,7 @@ function ComposerEditor({
                     setImages((current) => current.filter((item) => item.id !== image.id))
                   }
                 >
-                  <X size={12} />
+                  <X size={10} strokeWidth={2.5} />
                 </button>
               </div>
             ))}
@@ -560,7 +560,7 @@ function ComposerEditor({
             </button>
             <button
               className="permission-indicator"
-              title="当前工具使用本机用户权限；权限配置将在第 3 阶段接入"
+              title="当前工具使用本机用户权限；权限配置将在第 11 阶段接入"
               aria-label="当前权限：完全访问"
             >
               <Icon name="permission" />

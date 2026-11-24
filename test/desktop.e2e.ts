@@ -1,12 +1,13 @@
 import { execFile } from 'node:child_process';
 import { copyFile, mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { createServer, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { _electron, type ElectronApplication, type Locator, type Page } from 'playwright';
 import { expect, test } from '@playwright/test';
-import type { SessionRecord } from '../src/domain.js';
+import { ConversationProjector } from '../src/conversation.js';
+import type { EventRecord, SessionRecord, TaskRecord } from '../src/domain.js';
 import { SERVER_API_VERSION } from '../src/server-protocol.js';
 import { addSidebarProject, defaultSidebarPreferences } from '../renderer/sidebar-state.js';
 import { isolatedEnvironment, modelConfiguration, startLocalModel } from './fixtures/local-model.js';
@@ -368,7 +369,7 @@ test('home context rail mirrors the ChatGPT app controls in both themes', async 
     const attachment = page.locator('.composer-attachment-image');
     await expect(attachment).toBeVisible();
     await expect(attachment.locator('img')).toHaveAttribute('alt', 'drop-preview.png');
-    expect(await attachment.boundingBox()).toMatchObject({ width: 100, height: 100 });
+    expect(await attachment.boundingBox()).toMatchObject({ width: 112, height: 112 });
     await expect(page.getByRole('button', { name: '发送消息', exact: true })).toBeEnabled();
     expect((await rail.boundingBox())!.y).toBeLessThan(initialRailTop - 80);
     await attachment.hover();
@@ -822,6 +823,7 @@ async function runDesktopFlow(page: Page, desktop: ElectronApplication, cwd: str
   await expect(firstTool).toHaveAttribute('open', '');
   await expect(firstTool.locator('.tool-details')).toContainText('after desktop');
   const firstSummary = firstTool.locator(':scope > summary');
+  expect(await firstSummary.getAttribute('title')).toBeNull();
   const readPanel = firstTool.locator('.tool-details > .tool-detail-panel');
   const readSource = readPanel.locator('.tool-detail-source');
   const headerBox = (await groupToggle.boundingBox())!;
@@ -1135,3 +1137,598 @@ async function addWorkspaceTool(page: Page, name: string): Promise<void> {
   if (name === '终端') await expect(page.getByLabel('内置终端', { exact: true })).toBeVisible();
   else await expect(page.getByRole('tab', { name: name === '讨论' ? '侧边聊天' : toolName, exact: true })).toHaveAttribute('aria-selected', 'true');
 }
+
+test('running tool groups expand without jitter and command details expand downward without hover titles', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'echora-tool-scroll-'));
+  const now = new Date().toISOString();
+  const session: SessionRecord = {
+    id: '88d7c6b1-9275-4d85-a7f1-61b5b9e84001',
+    cwd: root,
+    title: 'Running tool group test',
+    kind: 'orchestrator',
+    parentSessionId: null,
+    sessionFile: null,
+    model: null,
+    modelOverride: null,
+    thinkingLevel: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  let task: TaskRecord = {
+    id: 'task-running-1',
+    sessionId: session.id,
+    clientId: 'desktop',
+    kind: 'prompt',
+    text: '深入分析当前项目',
+    status: 'running',
+    error: null,
+    createdAt: now,
+    finishedAt: null,
+  };
+  const projector = new ConversationProjector();
+  const events: EventRecord[] = [];
+  const sseClients = new Set<ServerResponse>();
+  let lastListUpdateId: number | null = null;
+
+  const pushEvent = (type: string, data: unknown) => {
+    const event: EventRecord = {
+      id: events.length + 1,
+      sessionId: session.id,
+      taskId: task.id,
+      type,
+      data,
+      createdAt: new Date().toISOString(),
+    };
+    events.push(event);
+    projector.apply(event);
+    if (type.startsWith('task.') || type === 'session.updated') {
+      lastListUpdateId = event.id;
+    }
+    const payload = `id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
+    for (const client of sseClients) {
+      if (!client.writableEnded) client.write(payload);
+    }
+  };
+
+  pushEvent('task.queued', { ...task, status: 'queued' });
+  pushEvent('task.started', task);
+  for (let i = 1; i <= 24; i++) {
+    const toolCallId = `bash-${i}`;
+    pushEvent('pi.tool_execution_start', {
+      toolCallId,
+      toolName: 'bash',
+      args: { command: `cd ${root} && grep -n "pattern-${i}" renderer/Conversation.tsx` },
+    });
+    pushEvent('pi.tool_execution_end', {
+      toolCallId,
+      result: `match-${i}\nline-${i}`,
+      isError: false,
+    });
+  }
+  pushEvent('pi.tool_execution_start', {
+    toolCallId: 'bash-25',
+    toolName: 'bash',
+    args: { command: `cd ${root} && grep -n "active-command" renderer/Conversation.tsx` },
+  });
+  pushEvent('pi.message_start', {
+    message: {
+      role: 'assistant',
+      timestamp: 100,
+      content: [{ type: 'thinking', thinking: '**正在检查项目文件**' }],
+    },
+  });
+
+  const server = createServer((request, reply) => {
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    if (url.pathname === '/health') {
+      reply.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ status: 'ok', apiVersion: SERVER_API_VERSION }));
+      return;
+    }
+    if (url.pathname === '/sessions') {
+      reply.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify([session]));
+      return;
+    }
+    if (url.pathname === '/tasks') {
+      reply.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify([{
+        id: task.id,
+        sessionId: task.sessionId,
+        kind: task.kind,
+        status: task.status,
+        error: task.error,
+        createdAt: task.createdAt,
+        finishedAt: task.finishedAt,
+        title: task.text,
+      }]));
+      return;
+    }
+    if (url.pathname === '/models') {
+      reply.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ models: [], defaultModel: null, defaultThinkingLevel: 'off' }));
+      return;
+    }
+    if (url.pathname === `/sessions/${session.id}/conversation`) {
+      const history = { ...projector.snapshot(), cursor: events.length, lastListUpdateId };
+      reply.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(history));
+      return;
+    }
+    if (url.pathname === `/sessions/${session.id}/events/stream`) {
+      const after = Number(url.searchParams.get('after') ?? '0');
+      reply.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache',
+        connection: 'keep-alive',
+      });
+      reply.write(': connected\n\n');
+      for (const event of events) {
+        if (event.id > after) {
+          reply.write(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+        }
+      }
+      sseClients.add(reply);
+      request.on('close', () => { sseClients.delete(reply); });
+      return;
+    }
+    reply.writeHead(404).end();
+  });
+
+  let desktop: ElectronApplication | null = null;
+  try {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address !== 'object') throw new Error('Expected local server TCP address');
+    await writeFile(join(root, 'server.json'), JSON.stringify({
+      url: `http://127.0.0.1:${address.port}`,
+      token: 'echora-tool-scroll-test-token-0123456789',
+      pid: process.pid,
+    }));
+    desktop = await _electron.launch({
+      args: [resolve('.')],
+      env: isolatedEnvironment({ ECHORA_DATA_DIR: root, ECHORA_USER_DATA_DIR: join(root, 'desktop') }),
+    });
+    const page = await desktop.firstWindow();
+    await page.getByRole('button', { name: '新建会话', exact: true }).waitFor();
+    await page.evaluate(id => localStorage.setItem('echora.activeSession', id), session.id);
+    await page.reload();
+
+    const transcript = page.getByLabel('主会话消息');
+    const toolGroup = transcript.locator('.tool-group');
+    const groupToggle = toolGroup.locator('.tool-group-toggle');
+    await expect(groupToggle).toHaveText('正在检查项目文件');
+    await expect.poll(() => sseClients.size).toBeGreaterThan(0);
+
+    // Bug 1: Expanding a running tool group must not jitter or jump to the bottom on live updates.
+    const initialMetrics = await transcript.evaluate(el => ({
+      scrollTop: el.scrollTop,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+    }));
+    expect(initialMetrics.scrollTop).toBe(0);
+    expect(initialMetrics.scrollHeight).toBeLessThanOrEqual(initialMetrics.clientHeight + 1);
+    const toggleBoxBefore = (await groupToggle.boundingBox())!;
+
+    await groupToggle.click();
+    pushEvent('pi.message_update', {
+      message: {
+        role: 'assistant',
+        timestamp: 100,
+        content: [{ type: 'thinking', thinking: '**正在检查项目文件**\n\n第一行思考内容' }],
+      },
+    });
+    pushEvent('pi.message_update', {
+      message: {
+        role: 'assistant',
+        timestamp: 100,
+        content: [{ type: 'thinking', thinking: '**正在检查项目文件**\n\n第一行思考内容\n第二行思考内容' }],
+      },
+    });
+    await expect(groupToggle).toHaveText('正在检查项目文件…');
+    await expect(toolGroup.locator('.tool-card')).toHaveCount(25);
+
+    const expandedMetrics = await transcript.evaluate(el => ({
+      scrollTop: el.scrollTop,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+    }));
+    expect(expandedMetrics.scrollTop).toBe(0);
+    expect(expandedMetrics.scrollHeight).toBeGreaterThan(expandedMetrics.clientHeight);
+    const toggleBoxAfter = (await groupToggle.boundingBox())!;
+    expect(Math.abs(toggleBoxAfter.y - toggleBoxBefore.y)).toBeLessThanOrEqual(1);
+
+    // Bug 3: Collapsed tool call rows must not expose native hover tooltip titles.
+    const summaries = toolGroup.locator('.tool-row-summary');
+    expect(await summaries.evaluateAll(nodes => nodes.every(node => node.getAttribute('title') === null))).toBe(true);
+
+    // Bug 2: Scroll to bottom so auto-follow re-engages, then expand a visible command row
+    // while live events stream; it must expand downward without pushing upward.
+    await transcript.evaluate(el => { el.scrollTop = el.scrollHeight - el.clientHeight; });
+    await expect.poll(async () => transcript.evaluate(el =>
+      Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight))).toBeLessThanOrEqual(8);
+
+    const middleCard = toolGroup.locator('.tool-card').nth(18);
+    const middleSummary = middleCard.locator(':scope > summary');
+    const middleBefore = (await middleSummary.boundingBox())!;
+    const transcriptBox = (await transcript.boundingBox())!;
+    expect(middleBefore.y).toBeGreaterThanOrEqual(transcriptBox.y);
+    expect(middleBefore.y + middleBefore.height).toBeLessThanOrEqual(transcriptBox.y + transcriptBox.height);
+    const scrollTopBeforeMiddle = await transcript.evaluate(el => el.scrollTop);
+
+    await middleSummary.click();
+    pushEvent('pi.message_update', {
+      message: {
+        role: 'assistant',
+        timestamp: 100,
+        content: [{ type: 'thinking', thinking: '**正在检查项目文件 — 更新中**\n\n继续排查' }],
+      },
+    });
+    pushEvent('pi.tool_execution_update', {
+      toolCallId: 'bash-25',
+      partialResult: 'streaming-line-1\nstreaming-line-2\n',
+    });
+    await expect(middleCard).toHaveAttribute('open', '');
+    await expect(groupToggle).toHaveText('正在检查项目文件 — 更新中…');
+
+    const scrollTopAfterMiddle = await transcript.evaluate(el => el.scrollTop);
+    expect(Math.abs(scrollTopAfterMiddle - scrollTopBeforeMiddle)).toBeLessThanOrEqual(1);
+    const middleAfter = (await middleSummary.boundingBox())!;
+    expect(Math.abs(middleAfter.y - middleBefore.y)).toBeLessThanOrEqual(1);
+    const middlePanelBox = (await middleCard.locator('.tool-shell-panel').boundingBox())!;
+    expect(middlePanelBox.y).toBeGreaterThanOrEqual(middleAfter.y + middleAfter.height);
+
+    // Also test expanding the actively running last command itself and streaming output lines.
+    await transcript.evaluate(el => { el.scrollTop = el.scrollHeight - el.clientHeight; });
+    await expect.poll(async () => transcript.evaluate(el =>
+      Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight))).toBeLessThanOrEqual(8);
+
+    const lastCard = toolGroup.locator('.tool-card').nth(24);
+    const lastSummary = lastCard.locator(':scope > summary');
+    const lastBefore = (await lastSummary.boundingBox())!;
+    const scrollTopBeforeLast = await transcript.evaluate(el => el.scrollTop);
+
+    await lastSummary.click();
+    pushEvent('pi.tool_execution_update', {
+      toolCallId: 'bash-25',
+      partialResult: 'line-1\nline-2\nline-3\nline-4\nline-5\nline-6\nline-7\nline-8',
+    });
+    pushEvent('pi.message_update', {
+      message: {
+        role: 'assistant',
+        timestamp: 100,
+        content: [{ type: 'thinking', thinking: '**正在检查项目文件 — 收尾**\n\n等待命令完成' }],
+      },
+    });
+    await expect(lastCard.locator('.tool-shell-output')).toContainText('line-8');
+
+    const scrollTopAfterLast = await transcript.evaluate(el => el.scrollTop);
+    expect(Math.abs(scrollTopAfterLast - scrollTopBeforeLast)).toBeLessThanOrEqual(1);
+    const lastAfter = (await lastSummary.boundingBox())!;
+    expect(Math.abs(lastAfter.y - lastBefore.y)).toBeLessThanOrEqual(1);
+    const lastPanelBox = (await lastCard.locator('.tool-shell-panel').boundingBox())!;
+    expect(lastPanelBox.y).toBeGreaterThanOrEqual(lastAfter.y + lastAfter.height);
+
+    // Collapse the tool group and stream a long final assistant reply; auto-follow resumes.
+    await transcript.evaluate(el => { el.scrollTop = 0; });
+    await groupToggle.click();
+    await expect(toolGroup.locator('.tool-group-body')).toBeHidden();
+    await expect.poll(async () => transcript.evaluate(el => el.scrollHeight <= el.clientHeight + 1)).toBe(true);
+
+    pushEvent('pi.tool_execution_end', {
+      toolCallId: 'bash-25',
+      result: 'line-1\nline-2\nline-3\nline-4\nline-5\nline-6\nline-7\nline-8',
+      isError: false,
+    });
+    const paragraphs = Array.from({ length: 24 }, (_, i) => `Paragraph ${i + 1}: detailed analysis result.`).join('\n\n');
+    pushEvent('pi.message_end', {
+      message: {
+        role: 'assistant',
+        timestamp: 100,
+        content: [{ type: 'text', text: paragraphs }],
+      },
+    });
+    task = { ...task, status: 'completed', finishedAt: new Date().toISOString() };
+    pushEvent('task.completed', task);
+
+    await expect(transcript).toContainText('Paragraph 24: detailed analysis result.');
+    await expect.poll(async () => transcript.evaluate(el =>
+      Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight))).toBeLessThanOrEqual(8);
+    expect(await transcript.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+
+    // Verify conversation overlaps cleanly behind the top 22px of composer with no blur/fade mask,
+    // leaks no text below or beside composer, aligns horizontally, adapts to dynamic composer height,
+    // and leaves the home page composer placement intact.
+    const workspace = page.locator('.workspace');
+    const composerWrap = workspace.locator('> .composer-wrap');
+    const workspaceBox = (await workspace.boundingBox())!;
+    const transcriptBottomBox = (await transcript.boundingBox())!;
+    const composerInitialBox = (await composerWrap.boundingBox())!;
+    const initialOverlap = (transcriptBottomBox.y + transcriptBottomBox.height) - composerInitialBox.y;
+    expect(initialOverlap).toBeGreaterThanOrEqual(18);
+    expect(initialOverlap).toBeLessThanOrEqual(26);
+    expect((composerInitialBox.y + composerInitialBox.height) - (transcriptBottomBox.y + transcriptBottomBox.height)).toBeGreaterThan(50);
+    expect((workspaceBox.y + workspaceBox.height) - (composerInitialBox.y + composerInitialBox.height)).toBeGreaterThanOrEqual(14);
+    expect((workspaceBox.y + workspaceBox.height) - (composerInitialBox.y + composerInitialBox.height)).toBeLessThanOrEqual(18);
+
+    const maskImage = await transcript.evaluate(el => {
+      const style = getComputedStyle(el);
+      return style.maskImage || style.webkitMaskImage;
+    });
+    expect(maskImage).toBe('none');
+
+    // Scroll so a mid-scroll paragraph straddles the composer's top edge while keeping an opaque reference above it.
+    const sampleGeometry = await transcript.evaluate((el, composerTop) => {
+      const paragraphs = Array.from(el.querySelectorAll('.markdown > p'));
+      const maxScrollTop = el.scrollHeight - el.clientHeight;
+      const desiredMid = maxScrollTop / 2;
+      let bestIndex = -1;
+      let bestScrollTop = 0;
+      let bestDistance = Number.POSITIVE_INFINITY;
+      for (let index = 3; index < paragraphs.length; index += 1) {
+        const rect = paragraphs[index]!.getBoundingClientRect();
+        const candidate = el.scrollTop + (rect.top + rect.height / 2) - composerTop;
+        if (candidate > 10 && candidate < maxScrollTop - 10) {
+          const distance = Math.abs(candidate - desiredMid);
+          if (distance < bestDistance) {
+            bestDistance = distance;
+            bestIndex = index;
+            bestScrollTop = candidate;
+          }
+        }
+      }
+      if (bestIndex < 3) {
+        throw new Error(`Could not find a mid-scroll paragraph (maxScrollTop=${maxScrollTop})`);
+      }
+      el.scrollTop = bestScrollTop;
+      const target = paragraphs[bestIndex]!;
+      const reference = paragraphs[bestIndex - 3]!;
+      const updatedElRect = el.getBoundingClientRect();
+      const updatedTargetRect = target.getBoundingClientRect();
+      const updatedRefRect = reference.getBoundingClientRect();
+      return {
+        scrollTop: el.scrollTop,
+        maxScrollTop,
+        elRect: { x: updatedElRect.x, y: updatedElRect.y, width: updatedElRect.width, height: updatedElRect.height, bottom: updatedElRect.bottom },
+        targetRect: { x: updatedTargetRect.x, y: updatedTargetRect.y, width: updatedTargetRect.width, height: updatedTargetRect.height },
+        refRect: { x: updatedRefRect.x, y: updatedRefRect.y, width: updatedRefRect.width, height: updatedRefRect.height },
+      };
+    }, composerInitialBox.y);
+    expect(sampleGeometry.scrollTop).toBeGreaterThan(0);
+    expect(sampleGeometry.scrollTop).toBeLessThan(sampleGeometry.maxScrollTop);
+
+    const transcriptMidBox = (await transcript.boundingBox())!;
+    const composerMidBox = (await composerWrap.boundingBox())!;
+    expect(sampleGeometry.targetRect.x).toBeGreaterThanOrEqual(composerMidBox.x - 1);
+
+    const workspacePngBase64 = (await workspace.screenshot({ animations: 'disabled' })).toString('base64');
+    const pixelStats = await page.evaluate(async ({
+      pngBase64,
+      wsBox,
+      trBox,
+      cmpBox,
+      targetBox,
+      refBox,
+    }) => {
+      const binary = atob(pngBase64);
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+      const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+      const canvas = document.createElement('canvas');
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const ctx = canvas.getContext('2d')!;
+      ctx.drawImage(bitmap, 0, 0);
+      const scaleX = bitmap.width / wsBox.width;
+      const scaleY = bitmap.height / wsBox.height;
+
+      const sampleColor = (cssX: number, cssY: number) => {
+        const px = Math.max(0, Math.min(bitmap.width - 1, Math.round((cssX - wsBox.x) * scaleX)));
+        const py = Math.max(0, Math.min(bitmap.height - 1, Math.round((cssY - wsBox.y) * scaleY)));
+        return ctx.getImageData(px, py, 1, 1).data;
+      };
+      const bg = sampleColor(trBox.x + 8, trBox.y + 8);
+
+      const maxDiffInCssRect = (x0: number, y0: number, x1: number, y1: number) => {
+        const startX = Math.max(0, Math.floor((x0 - wsBox.x) * scaleX));
+        const endX = Math.min(bitmap.width, Math.ceil((x1 - wsBox.x) * scaleX));
+        const startY = Math.max(0, Math.floor((y0 - wsBox.y) * scaleY));
+        const endY = Math.min(bitmap.height, Math.ceil((y1 - wsBox.y) * scaleY));
+        if (endX <= startX || endY <= startY) return 0;
+        const data = ctx.getImageData(startX, startY, endX - startX, endY - startY).data;
+        let maxDiff = 0;
+        for (let index = 0; index < data.length; index += 4) {
+          const diff = Math.max(
+            Math.abs(data[index]! - bg[0]!),
+            Math.abs(data[index + 1]! - bg[1]!),
+            Math.abs(data[index + 2]! - bg[2]!),
+          );
+          if (diff > maxDiff) maxDiff = diff;
+        }
+        return maxDiff;
+      };
+
+      const textStartX = targetBox.x;
+      const textEndX = Math.min(targetBox.x + 220, targetBox.x + targetBox.width);
+      const opaquePeakDiff = maxDiffInCssRect(refBox.x, refBox.y, Math.min(refBox.x + 220, refBox.x + refBox.width), refBox.y + refBox.height);
+      const nearComposerPeakDiff = maxDiffInCssRect(textStartX, cmpBox.y - 10, textEndX, cmpBox.y - 2);
+      const belowPeakDiff = maxDiffInCssRect(cmpBox.x - 8, cmpBox.y + cmpBox.height + 4, cmpBox.x + cmpBox.width + 8, wsBox.y + wsBox.height - 1);
+      const leftLeakPeakDiff = maxDiffInCssRect(cmpBox.x - 10, cmpBox.y + 24, cmpBox.x - 2, cmpBox.y + cmpBox.height);
+
+      return { opaquePeakDiff, nearComposerPeakDiff, belowPeakDiff, leftLeakPeakDiff };
+    }, {
+      pngBase64: workspacePngBase64,
+      wsBox: workspaceBox,
+      trBox: transcriptMidBox,
+      cmpBox: composerMidBox,
+      targetBox: sampleGeometry.targetRect,
+      refBox: sampleGeometry.refRect,
+    });
+
+    expect(pixelStats.opaquePeakDiff).toBeGreaterThan(100);
+    expect(pixelStats.nearComposerPeakDiff).toBeGreaterThanOrEqual(pixelStats.opaquePeakDiff * 0.85);
+    expect(pixelStats.belowPeakDiff).toBeLessThan(20);
+    expect(pixelStats.leftLeakPeakDiff).toBeLessThan(20);
+
+    // Growing the composer dynamically (e.g. image attachment) keeps overlap and full bottom visibility.
+    const pixelPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9V0AAAAASUVORK5CYII=';
+    await composerWrap.locator('input[type="file"]').setInputFiles({
+      name: 'fade-check.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from(pixelPngBase64, 'base64'),
+    });
+    await expect(composerWrap.locator('.composer-attachment-image')).toBeVisible();
+    const transcriptGrownBox = (await transcript.boundingBox())!;
+    const composerGrownBox = (await composerWrap.boundingBox())!;
+    expect(composerGrownBox.height).toBeGreaterThan(composerInitialBox.height + 80);
+    const grownOverlap = (transcriptGrownBox.y + transcriptGrownBox.height) - composerGrownBox.y;
+    expect(grownOverlap).toBeGreaterThanOrEqual(18);
+    expect(grownOverlap).toBeLessThanOrEqual(26);
+    expect((workspaceBox.y + workspaceBox.height) - (composerGrownBox.y + composerGrownBox.height)).toBeGreaterThanOrEqual(14);
+    expect((workspaceBox.y + workspaceBox.height) - (composerGrownBox.y + composerGrownBox.height)).toBeLessThanOrEqual(18);
+
+    const lastParagraphBottom = await transcript.evaluate(el => {
+      el.scrollTop = el.scrollHeight - el.clientHeight;
+      const last = el.querySelectorAll('.markdown > p');
+      return last[last.length - 1]!.getBoundingClientRect().bottom;
+    });
+    expect(lastParagraphBottom).toBeLessThan(composerGrownBox.y);
+
+    // Home page composer positioning remains unchanged.
+    await page.getByRole('button', { name: '新建会话', exact: true }).click();
+    const homePage = page.locator('.home-page');
+    const homeComposerWrap = homePage.locator('> .composer-wrap');
+    await expect(homeComposerWrap).toBeVisible();
+    const homeBox = (await homePage.boundingBox())!;
+    const homeComposerBox = (await homeComposerWrap.boundingBox())!;
+    expect((homeBox.y + homeBox.height) - (homeComposerBox.y + homeComposerBox.height)).toBeGreaterThanOrEqual(14);
+    expect((homeBox.y + homeBox.height) - (homeComposerBox.y + homeComposerBox.height)).toBeLessThanOrEqual(18);
+  } finally {
+    for (const client of sseClients) client.end();
+    await desktop?.close();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('sidebar thread title fade mask applies only to overflowing titles', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'echora-sidebar-title-fade-'));
+  const now = new Date().toISOString();
+  const shortSession: SessionRecord = {
+    id: '99e8d7c6-1122-4a33-9b44-112233445501',
+    cwd: root,
+    title: '深入分析当前项目',
+    kind: 'orchestrator',
+    parentSessionId: null,
+    sessionFile: null,
+    model: null,
+    modelOverride: null,
+    thinkingLevel: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const longSession: SessionRecord = {
+    id: '99e8d7c6-1122-4a33-9b44-112233445502',
+    cwd: root,
+    title: '深入分析当前项目，仅仅阅读即可，不必运行命令，这是一段超出侧边栏宽度的长标题',
+    kind: 'orchestrator',
+    parentSessionId: null,
+    sessionFile: null,
+    model: null,
+    modelOverride: null,
+    thinkingLevel: null,
+    createdAt: new Date(Date.now() - 1000).toISOString(),
+    updatedAt: new Date(Date.now() - 1000).toISOString(),
+  };
+
+  const server = createServer((request, reply) => {
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    if (url.pathname === '/health') {
+      reply.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ status: 'ok', apiVersion: SERVER_API_VERSION }));
+      return;
+    }
+    if (url.pathname === '/sessions') {
+      reply.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify([shortSession, longSession]));
+      return;
+    }
+    if (url.pathname === '/tasks') {
+      reply.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify([]));
+      return;
+    }
+    if (url.pathname === '/models') {
+      reply.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ models: [], defaultModel: null, defaultThinkingLevel: 'off' }));
+      return;
+    }
+    reply.writeHead(404).end();
+  });
+
+  let desktop: ElectronApplication | null = null;
+  try {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address !== 'object') throw new Error('Expected local server TCP address');
+    await writeFile(join(root, 'server.json'), JSON.stringify({
+      url: `http://127.0.0.1:${address.port}`,
+      token: 'echora-title-fade-test-token-0123456789',
+      pid: process.pid,
+    }));
+    desktop = await _electron.launch({
+      args: [resolve('.')],
+      env: isolatedEnvironment({ ECHORA_DATA_DIR: root, ECHORA_USER_DATA_DIR: join(root, 'desktop') }),
+    });
+    const page = await desktop.firstWindow();
+    const shortRow = page.locator(`.sidebar [data-session-id="${shortSession.id}"]`);
+    const longRow = page.locator(`.sidebar [data-session-id="${longSession.id}"]`);
+    await expect(shortRow).toBeVisible();
+    await expect(longRow).toBeVisible();
+
+    const shortTitle = shortRow.locator('.session-title');
+    const shortSpan = shortTitle.locator('> span');
+    const shortBefore = (await shortSpan.boundingBox())!;
+    await shortRow.hover();
+    await expect(shortRow).not.toHaveAttribute('data-title-overflow', 'true');
+    expect(await shortTitle.evaluate(el => {
+      const style = getComputedStyle(el);
+      return style.maskImage || style.webkitMaskImage;
+    })).toBe('none');
+    await page.waitForTimeout(500);
+    expect((await shortSpan.boundingBox())!.x).toBe(shortBefore.x);
+
+    // Keyboard focus (:focus-visible) on a short title must not apply a fade mask either.
+    await page.mouse.move(900, 100);
+    await page.getByRole('button', { name: '新建会话', exact: true }).focus();
+    const shortOpen = shortRow.locator('.session-open');
+    for (let step = 0; step < 20; step += 1) {
+      await page.keyboard.press('Tab');
+      if (await shortOpen.evaluate(el => document.activeElement === el)) break;
+    }
+    await expect(shortOpen).toBeFocused();
+    await expect(shortRow).not.toHaveAttribute('data-title-overflow', 'true');
+    expect(await shortTitle.evaluate(el => {
+      const style = getComputedStyle(el);
+      return style.maskImage || style.webkitMaskImage;
+    })).toBe('none');
+
+    // Hovering an overflowing title applies the left/right fade mask and marquee scroll.
+    const longTitle = longRow.locator('.session-title');
+    const longSpan = longTitle.locator('> span');
+    const longBefore = (await longSpan.boundingBox())!;
+    await longRow.hover();
+    await expect(longRow).toHaveAttribute('data-title-overflow', 'true');
+    const longMask = await longTitle.evaluate(el => {
+      const style = getComputedStyle(el);
+      return style.maskImage || style.webkitMaskImage;
+    });
+    expect(longMask).toBe('linear-gradient(90deg, rgba(0, 0, 0, 0), rgb(0, 0, 0) 12px, rgb(0, 0, 0) calc(100% - 12px), rgba(0, 0, 0, 0))');
+    await expect.poll(async () => (await longSpan.boundingBox())!.x, { timeout: 3000 }).toBeLessThan(longBefore.x - 1);
+
+    // Leaving the overflowing row clears the overflow state and removes the mask.
+    await page.mouse.move(900, 100);
+    await expect(longRow).not.toHaveAttribute('data-title-overflow', 'true');
+    expect(await longTitle.evaluate(el => {
+      const style = getComputedStyle(el);
+      return style.maskImage || style.webkitMaskImage;
+    })).toBe('none');
+  } finally {
+    await desktop?.close();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+});
