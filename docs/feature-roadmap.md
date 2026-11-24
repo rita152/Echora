@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | 1 | 本地 Server 与单 agent 基础 | 已完成 | `local` 模式、CLI、SQLite 持久化、SSE 重放、图片输入与重启恢复 |
 | 2 | Electron 桌面布局 | 已完成 | 三栏工作台、导航栏、首页项目上下文栏、工作区多标签及验证体系 |
-| 3 | GitHub Issue / PR 面板 | 主体已实现 | 基于 `gh` 的收件箱、详情、Review 写操作、交接与侧边提问；待接入纯 API 与自动同步 |
+| 3 | GitHub Issue / PR 面板 | 已完成 | 直连 GitHub API 与独立凭据、ETag 后台自动同步、`Issue → Session → PR` 生命周期绑定及会话环境栏（协议已支持跨端同步，远端设备与手机客户端界面见第 17/18 节） |
 | 4 | 图片应用内预览与标注 | 主体已实现 | 统一查看器、缩放平移、矢量标注、图钉评论与导出；待补直接加入输入区与非破坏图层持久化 |
 | 5 | 内置 Browser | 部分实现 | `WebContentsView` 多标签浏览、下载与清理；待实现 Chrome Cookie 导入与 Agent CDP 控制 |
 | 6 | Composer：Slash Command 与 @ 引用 | 部分实现 | 内置 `/` 命令、`@` 本地文件/目录搜索与图片文本附件；待扩展 Skills/模板/扩展命令与行范围引用 |
@@ -71,22 +71,18 @@
 
 ## 3. GitHub Issue / PR 面板
 
-主体已实现。细节与验收见 [拉取请求与 Automations 面板对齐](review-tasks-parity.md)。
+已完成。细节与验收见 [拉取请求与 Automations 面板对齐](review-tasks-parity.md)。
 
 **已实现**
 
-- 左侧图标栏“拉取请求”页通过本机 `gh` CLI 与项目 Git origin 读取 Pull requests 和 Issues 列表。
-- 列表支持 All / PRs / Issues 切换、搜索及粘贴 GitHub 链接直达、Newest / Recently updated 排序，以及 Status、Involvement、Projects、Labels 筛选，支持 Pin、分组、每次增展 10 条（Show more / Show less）、加载骨架、部分仓库失败告警与窄屏自适应布局。
-- 详情包含 Summary、Changes（split / wrapped diff）与 Timeline（合并提交、评论、评审与状态事件），展示检查（CI checks）、标签、负责人、评审人、合并能力与 Stacked PR 链信息。
+- 支持通过 GitHub REST + GraphQL API 直接同步仓库数据与独立凭据接入（凭据以 `0600` 权限保存在服务端 `github-credentials.json` 中，支持个人访问令牌与企业版域名验证、脱敏快照、环境变量接入、`gh CLI` 导入与移除，并在 `auto` 模式下无令牌或 `gh` 时自动适配回退）。
+- 列表、详情与写操作全部通过服务端统一路由提供（桌面主进程通过受限 IPC 委托本地 Server，同时天然供远端与手机客户端复用）：支持 All / PRs / Issues 切换、搜索及粘贴 GitHub 链接直达、Newest / Recently updated 排序，以及 Status、Involvement、Projects、Labels 筛选，支持 Pin、分组、每次增展 10 条（Show more / Show less）、加载骨架、部分仓库失败告警与窄屏自适应布局。
+- 详情包含 Summary、Changes（split / wrapped diff）与 Timeline（合并提交、评论、评审与状态事件），展示检查（CI checks）、标签、负责人、评审人、Linked work 关联会话卡片、同步来源与 Stacked PR 链信息。
+- 支持 ETag 条件缓存（`304 Not Modified`）与写后自动失效，以及评论、提交和 CI 状态的后台自动刷新：存在运行中 CI 检查时服务端与桌面界面自动加速至 15 秒轮询，通过 `session.github_updated` SSE 事件实时推送至所有活跃客户端，并在页面隐藏时暂停前端轮询、恢复可见后按 30 秒节流刷新。
 - 支持用户明确触发的 GitHub 写操作：Merge（支持 merge / squash / rebase 及 Stack merge）、Ready for review / Draft、Close / Reopen、PR/Issue 评论、Submit review（Approve / Request changes / Comment）、行内评审回复、Resolve / Unresolve review thread 及请求 reviewers。
-- 支持通过 `Send to agent`、`Fix findings` 与 `Resolve conflicts` 生成可编辑的主聊天草稿，或在详情内置的 `Ask` 侧边聊天 dock（独立 `side_chat` 会话）中保留当前 PR/Issue 上下文进行问答。
-
-**待实现**
-
-- 通过 GitHub API 直接同步仓库数据与独立凭据接入。
-- 评论、提交与 CI 状态的后台自动刷新。
-- Issue 与关联会话、修复进度到关联 PR 的持久化生命周期绑定追踪。
-- 在会话环境栏展示关联仓库与 PR 检查状态，并支持远端设备与手机端同步。
+- 支持通过 `Send to agent`、`Fix findings` 与 `Resolve conflicts` 生成可编辑的主聊天草稿，并在创建会话后自动写入持久化生命周期绑定（SQLite `github_links` 表），结合分支匹配与 `Fixes/Closes/Resolves #N` 关键字持续将 Issue、关联会话、修复进度与关联 PR 合并跟踪；`worker` 会话保持只读（`403`），手动取消关联会记录 tombstone 避免后续轮询重复自动绑定；另可在详情内置 `Ask` 侧边聊天 dock（独立 `side_chat` 会话）中保留当前 PR/Issue 上下文进行问答。
+- 支持在聊天顶部「会话环境栏」（`ChatEnvironmentBar`）及右侧工作区「变更」标签顶部横幅展示执行设备、关联仓库、当前分支与未提交文件数、`Issue → Session → PR` 阶段标签及可展开的 CI 检查详情，支持弹窗内直接跳转对应 Issue/PR 或手动关联/解绑，并在“设置 → 常规 → 环境面板”（`Repository` / `Pull request` 开关）和“设置 → Git”及 Code Review 凭据弹窗中管理偏好与凭据。
+- 与远端 Device（第 17 节）及手机客户端（第 18 节）的 UI 配对连接属于对应阶段工作，本阶段已完成 `apiVersion: 3` 的完整服务端 HTTP + SSE 多端同步契约。
 
 ## 4. 图片应用内预览与标注
 

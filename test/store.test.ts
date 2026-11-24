@@ -199,9 +199,108 @@ test('refuses unknown schema versions instead of overwriting a newer database', 
   try {
     store.close();
     const db = new DatabaseSync(path);
-    db.exec('PRAGMA user_version = 8');
+    db.exec('PRAGMA user_version = 9');
     db.close();
-    assert.throws(() => new Store(path), /Unsupported database schema version: 8/);
+    assert.throws(() => new Store(path), /Unsupported database schema version: 9/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('persists github_links lifecycle, merges issue and PR onto one link, respects unlink tombstones, and upgrades v7', () => {
+  const { dir, path, store } = fixture();
+  try {
+    store.createSession(session());
+    store.close();
+    const v7 = new DatabaseSync(path);
+    v7.exec('DROP TABLE github_links; PRAGMA user_version = 7');
+    v7.close();
+
+    const upgraded = new Store(path);
+    try {
+      const first = upgraded.upsertGitHubLink({
+        sessionId: 'session-1',
+        repository: 'team/Echora',
+        host: 'github.com',
+        issueNumber: 7,
+        issueTitle: 'Fix login bug',
+        issueUrl: 'https://github.com/team/Echora/issues/7',
+        issueState: 'OPEN',
+        linkSource: 'handoff',
+        syncedAt: createdAt,
+      });
+      assert.equal(first.changed, true);
+      assert.equal(first.record?.issueNumber, 7);
+      assert.equal(first.record?.prNumber, null);
+
+      const merged = upgraded.upsertGitHubLink({
+        sessionId: 'session-1',
+        repository: 'team/Echora',
+        host: 'github.com',
+        prNumber: 42,
+        prTitle: 'Fix login bug (#7)',
+        prUrl: 'https://github.com/team/Echora/pull/42',
+        prState: 'OPEN',
+        prHeadRef: 'fix/login',
+        prBaseRef: 'main',
+        linkSource: 'branch',
+        checksSummary: {
+          total: 1,
+          success: 0,
+          failure: 0,
+          pending: 1,
+          neutral: 0,
+          skipped: 0,
+          items: [{ name: 'ci', status: 'pending', url: null }],
+        },
+        syncedAt: createdAt,
+      });
+      assert.equal(merged.changed, true);
+      assert.equal(merged.record?.id, first.record?.id);
+      assert.equal(merged.record?.issueNumber, 7);
+      assert.equal(merged.record?.prNumber, 42);
+      assert.equal(merged.record?.linkSource, 'handoff');
+
+      const identical = upgraded.upsertGitHubLink({
+        sessionId: 'session-1',
+        repository: 'team/Echora',
+        host: 'github.com',
+        prNumber: 42,
+        prState: 'OPEN',
+        linkSource: 'branch',
+        syncedAt: '2026-11-18T02:00:00.000Z',
+      });
+      assert.equal(identical.changed, false);
+
+      assert.equal(upgraded.listSessionGitHubLinks('session-1').length, 1);
+      assert.equal(upgraded.listRepositoryGitHubLinks('team/echora', 'github.com').length, 1);
+      assert.equal(upgraded.unlinkGitHubLink('session-1', first.record!.id), true);
+      assert.equal(upgraded.listSessionGitHubLinks('session-1').length, 0);
+
+      const autoIgnored = upgraded.upsertGitHubLink({
+        sessionId: 'session-1',
+        repository: 'team/Echora',
+        host: 'github.com',
+        prNumber: 42,
+        linkSource: 'branch',
+      });
+      assert.equal(autoIgnored.changed, false);
+      assert.equal(autoIgnored.record, null);
+
+      const manualReenabled = upgraded.upsertGitHubLink({
+        sessionId: 'session-1',
+        repository: 'team/Echora',
+        host: 'github.com',
+        issueNumber: 7,
+        prNumber: 42,
+        linkSource: 'manual',
+      });
+      assert.equal(manualReenabled.changed, true);
+      assert.equal(upgraded.listSessionGitHubLinks('session-1').length, 1);
+
+      upgraded.deleteSession('session-1');
+      assert.equal(upgraded.listAllActiveGitHubLinks().length, 0);
+    } finally {
+      upgraded.close();
+    }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

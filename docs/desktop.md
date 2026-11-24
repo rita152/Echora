@@ -60,7 +60,7 @@ Side chat 使用独立 Pi 会话与历史；交接只发送用户确认填写的
 
 左侧图标栏的“文件”进入独立文件页：左侧目录树浏览工作区，右侧一次查看或编辑一个文件。
 
-点击左侧图标栏底部的“设置”。“外观”支持浅色、深色、跟随系统和字号；“常规”设置工作区默认展开；“配置”展示执行设备、数据目录、桌面客户端 ID、版本和认证操作说明。桌面与 CLI 使用各自的 clientId。账号管理与 Token 统计在第 9 阶段接入。
+点击左侧图标栏底部的“设置”。“外观”支持浅色、深色、跟随系统和字号；“常规”支持配置环境面板工作区默认展开及顶部环境栏 `Repository`、`Pull request` 展示开关；“Git”支持选择 GitHub 同步方式（`auto` / `api` / `gh`）、后台自动刷新频率及配置或导入独立 GitHub API Token（也可在 Code Review 页面的“GitHub API 与凭据配置”弹窗中直接配置）；“配置”展示执行设备、数据目录、桌面客户端 ID、版本和认证操作说明。桌面与 CLI 使用各自的 clientId。账号管理与 Token 统计在第 9 阶段接入。
 
 ## 运行目录
 
@@ -70,6 +70,9 @@ Side chat 使用独立 Pi 会话与历史；交接只发送用户确认填写的
 | `ECHORA_AGENT_DIR` | 新启动 server 的 Pi 配置目录，默认沿用 SDK 配置 |
 | `ECHORA_USER_DATA_DIR` | 桌面客户端身份与 Chromium 数据目录，默认 Electron userData |
 | `ECHORA_RENDERER_URL` | 开发时加载本机 HTTP 界面，正常启动使用构建后的本地文件 |
+| `ECHORA_GITHUB_TOKEN` | 可选，向本地 server 提供 GitHub API 访问令牌 |
+| `ECHORA_GITHUB_API_URL` | 仅服务端/测试使用的 GitHub API 基础地址覆盖 |
+| `ECHORA_GITHUB_POLL_MS` | 覆盖服务端 GitHub 后台轮询周期（毫秒） |
 
 桌面连接已有 server 时会检查 API 版本。版本不兼容时，桌面会停止旧 server，并使用当前构建和同一个数据目录启动。复用兼容的 server 时会沿用它的启动环境和 Pi 配置。更换认证或 `ECHORA_AGENT_DIR` 后，使用相同数据目录执行 `node dist/cli.js stop --data-dir /absolute/data`，再启动桌面端。
 

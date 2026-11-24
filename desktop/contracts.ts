@@ -1,5 +1,68 @@
-import type { EventRecord } from '../src/domain.js';
+import type {
+  EventRecord,
+  GitHubAccountsSnapshot,
+  GitHubActor,
+  GitHubChangedFile,
+  GitHubCheck,
+  GitHubChecksSummary,
+  GitHubComment,
+  GitHubCommit,
+  GitHubHostAccount,
+  GitHubInboxItem,
+  GitHubInboxList,
+  GitHubIssueDetail,
+  GitHubIssueSummary,
+  GitHubLabel,
+  GitHubLifecycleItem,
+  GitHubLifecycleStage,
+  GitHubLinkSource,
+  GitHubSessionLinkRecord,
+  GitHubTransportPreference,
+  PullRequestAction,
+  PullRequestDetail,
+  PullRequestDiff,
+  PullRequestList,
+  PullRequestListItem,
+  PullRequestMergeMethod,
+  PullRequestReviewEvent,
+  PullRequestStack,
+  PullRequestStackEntry,
+  PullRequestSummary,
+  SessionEnvironmentSnapshot,
+} from '../src/domain.js';
 import type { ConversationHistory } from '../src/conversation.js';
+
+export type {
+  GitHubAccountsSnapshot,
+  GitHubActor,
+  GitHubChangedFile,
+  GitHubCheck,
+  GitHubChecksSummary,
+  GitHubComment,
+  GitHubCommit,
+  GitHubHostAccount,
+  GitHubInboxItem,
+  GitHubInboxList,
+  GitHubIssueDetail,
+  GitHubIssueSummary,
+  GitHubLabel,
+  GitHubLifecycleItem,
+  GitHubLifecycleStage,
+  GitHubLinkSource,
+  GitHubSessionLinkRecord,
+  GitHubTransportPreference,
+  PullRequestAction,
+  PullRequestDetail,
+  PullRequestDiff,
+  PullRequestList,
+  PullRequestListItem,
+  PullRequestMergeMethod,
+  PullRequestReviewEvent,
+  PullRequestStack,
+  PullRequestStackEntry,
+  PullRequestSummary,
+  SessionEnvironmentSnapshot,
+};
 
 export interface DesktopBootstrap {
   clientId: string;
@@ -69,142 +132,6 @@ export interface ProjectBranchContext {
   currentBranch: string | null;
   branches: string[];
   dirtyFileCount: number;
-}
-export interface GitHubActor {
-  login: string;
-  name: string | null;
-  avatarUrl: string | null;
-}
-export interface GitHubLabel { name: string; color: string | null }
-export interface GitHubCheck {
-  name: string;
-  status: 'success' | 'failure' | 'pending' | 'neutral' | 'skipped';
-  url: string | null;
-}
-export interface GitHubComment {
-  id: string;
-  author: GitHubActor | null;
-  body: string;
-  createdAt: string;
-  updatedAt: string | null;
-  url: string | null;
-  kind: 'comment' | 'review';
-  path: string | null;
-  line: number | null;
-  reviewState: 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' | null;
-  threadId: string | null;
-  isResolved: boolean | null;
-}
-export interface GitHubCommit {
-  oid: string;
-  headline: string;
-  author: string | null;
-  committedDate: string;
-}
-export interface GitHubChangedFile {
-  path: string;
-  additions: number;
-  deletions: number;
-}
-export interface PullRequestStackEntry {
-  number: number;
-  title: string;
-  url: string;
-  state: 'OPEN' | 'CLOSED' | 'MERGED';
-  isDraft: boolean;
-  headRefName: string;
-  baseRefName: string;
-}
-export interface PullRequestStack {
-  position: number;
-  size: number;
-  baseBranch: string;
-  entries: PullRequestStackEntry[];
-}
-export interface PullRequestSummary {
-  number: number; title: string; url: string; state: 'OPEN' | 'CLOSED' | 'MERGED'; isDraft: boolean;
-  author: string | null; createdAt: string; updatedAt: string; headRefName: string; baseRefName: string;
-  stack?: PullRequestStack;
-}
-export type PullRequestList = { status: 'ready'; repository: string; items: PullRequestSummary[] }
-  | { status: 'unavailable'; reason: 'not-repository' | 'no-origin' };
-export type PullRequestMergeMethod = 'merge' | 'squash' | 'rebase';
-export type PullRequestAction = 'merge' | 'ready' | 'draft' | 'close' | 'reopen';
-export type PullRequestReviewEvent = 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT';
-export interface PullRequestDetail extends PullRequestSummary {
-  kind: 'pullRequest';
-  repository: string;
-  actor: GitHubActor | null;
-  commentCount: number;
-  body: string;
-  closedAt: string | null;
-  additions: number;
-  deletions: number;
-  changedFiles: number;
-  mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN';
-  mergeStateStatus: string | null;
-  mergeMethods: PullRequestMergeMethod[];
-  labels: GitHubLabel[];
-  assignees: GitHubActor[];
-  reviewers: GitHubActor[];
-  reviewDecision: 'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED' | null;
-  checks: GitHubCheck[];
-  commits: GitHubCommit[];
-  comments: GitHubComment[];
-  commentsIncomplete?: boolean;
-  stackMetadataIncomplete?: boolean;
-  files: GitHubChangedFile[];
-}
-export interface GitHubIssueSummary {
-  kind: 'issue';
-  repository: string;
-  number: number;
-  title: string;
-  url: string;
-  state: 'OPEN' | 'CLOSED';
-  stateReason?: 'COMPLETED' | 'NOT_PLANNED' | 'REOPENED' | null;
-  author: GitHubActor | null;
-  createdAt: string;
-  updatedAt: string;
-  closedAt: string | null;
-  labels: GitHubLabel[];
-  assignees: GitHubActor[];
-  commentCount: number;
-  viewerInvolved?: boolean;
-  viewerReviewRequested?: boolean;
-  viewerAuthored?: boolean;
-  viewerAssigned?: boolean;
-}
-export interface GitHubIssueDetail extends GitHubIssueSummary {
-  body: string;
-  comments: GitHubComment[];
-}
-export type PullRequestListItem = PullRequestSummary & {
-  kind: 'pullRequest';
-  repository: string;
-  actor: GitHubActor | null;
-  labels: GitHubLabel[];
-  commentCount: number;
-  viewerInvolved?: boolean;
-  viewerReviewRequested?: boolean;
-  viewerAuthored?: boolean;
-  viewerAssigned?: boolean;
-};
-export type GitHubInboxItem =
-  | (Omit<GitHubIssueSummary, 'kind'> & { kind: 'issue' })
-  | PullRequestListItem;
-export type GitHubInboxList = {
-  status: 'ready';
-  repository: string;
-  viewer: string | null;
-  items: GitHubInboxItem[];
-  warnings?: string[];
-  truncated?: string[];
-} | { status: 'unavailable'; reason: 'not-repository' | 'no-origin' };
-export interface PullRequestDiff {
-  repository: string;
-  patch: string;
-  truncated: boolean;
 }
 
 export interface DesktopBridge {

@@ -16,7 +16,7 @@ Echora 的拉取请求页复刻本机 Synara 1.6.4 的 Code review 面板；Auto
 - Ask、Send to agent 和 Fix findings 会打开可编辑的 Echora 聊天草稿，不会自动发送。
 - 页面在详情宽度小于 832px 时折叠信息栏，在窗口小于 768px 时切换为列表/详情单页导航。
 
-GitHub 数据由 `desktop/github-items.ts` 通过 `gh` 读取。列表同时读取 Pull requests 和 Issues；详情读取审查、提交、检查、标签、负责人和 review threads；diff 与写操作使用独立命令。
+GitHub 数据由 Electron 主进程委托本地 server 的 `GitHubSyncService`（`src/github-client.ts` 与 `src/github-sync.ts`）读取，优先通过直连 GitHub REST + GraphQL API（支持 `0600` 本地独立凭据与 ETag 缓存）同步并在需要时回退 `gh` CLI；同时内置自适应后台轮询、`session.github_updated` SSE 实时更新、侧栏 `Linked work` 生命周期绑定，以及聊天顶部的「会话环境栏」与「变更」面板联动展示。`desktop/github-items.ts` 与 `desktop/pull-requests.ts` 保留对应单元测试覆盖。
 
 ## Tasks / Automations
 

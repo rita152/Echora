@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { lifecycleStageLabel, useSessionEnvironment, type OpenReviewTarget } from './ChatEnvironmentBar';
 import { Icon } from './Icon';
 import { FileGlyph } from './WorkspaceFiles';
 import { changedFiles, diffHunkHeader } from './workspace-diff';
@@ -6,7 +7,23 @@ import './workspace-changes.css';
 
 const scopeLabels = { uncommitted: '未提交', unstaged: '未暂存', staged: '已暂存' } as const;
 
-export function WorkspaceChanges({ sessionId, onOpenFile }: { sessionId: string; onOpenFile(path: string): void }) {
+export function WorkspaceChanges({
+  sessionId,
+  cwd,
+  showRepository = true,
+  showPullRequest = true,
+  lastGitHubUpdateId = null,
+  onOpenFile,
+  onOpenReviewItem,
+}: {
+  sessionId: string;
+  cwd?: string;
+  showRepository?: boolean;
+  showPullRequest?: boolean;
+  lastGitHubUpdateId?: number | null;
+  onOpenFile(path: string): void;
+  onOpenReviewItem?(target: OpenReviewTarget): void;
+}) {
   const [scope, setScope] = useState<'uncommitted' | 'unstaged' | 'staged'>('uncommitted');
   const [patch, setPatch] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -18,6 +35,7 @@ export function WorkspaceChanges({ sessionId, onOpenFile }: { sessionId: string;
   const [menu, setMenu] = useState<'options' | 'jump' | 'scope' | null>(null);
   const [query, setQuery] = useState('');
   const root = useRef<HTMLDivElement>(null);
+  const { environment } = useSessionEnvironment(sessionId, lastGitHubUpdateId, null);
   const files = useMemo(() => changedFiles(patch ?? ''), [patch]);
   const adds = files.reduce((sum, file) => sum + file.additions, 0), dels = files.reduce((sum, file) => sum + file.deletions, 0);
   useEffect(() => {
@@ -66,6 +84,53 @@ export function WorkspaceChanges({ sessionId, onOpenFile }: { sessionId: string;
         <button role="menuitem" onClick={() => { void navigator.clipboard.writeText(`git apply <<'ECHORA_PATCH'\n${patch ?? ''}ECHORA_PATCH\n`).catch(cause => setError(String(cause))); setMenu(null); }}><Icon name="review-copy-apply" />复制 git apply 命令</button>
       </> : <><input autoFocus aria-label="查找更改文件" placeholder="查找文件…" value={query} onChange={event => setQuery(event.target.value)} />{files.filter(file => file.path.toLowerCase().includes(query.toLowerCase())).map(file => <button key={file.path} role="menuitem" onClick={() => jump(file.path)}><FileGlyph path={file.path} />{file.path}</button>)}</>}
     </div>}
+    {environment && (environment.repository || environment.links.length > 0) && (showRepository || showPullRequest) && (
+      <div className="changes-env-banner" aria-label="仓库与 PR 状态">
+        {showRepository && environment.repository && (
+          <button
+            type="button"
+            className="changes-env-badge"
+            onClick={() => void window.echora.openExternal(environment.repository!.url)}
+          >
+            <Icon name="markdown-github" size={12} />
+            <span>{environment.repository.label}</span>
+            {environment.git.currentBranch && <span>· {environment.git.currentBranch}</span>}
+          </button>
+        )}
+        {showPullRequest && environment.links.map(link => (
+          <button
+            key={link.id}
+            type="button"
+            className="changes-env-badge"
+            onClick={() => {
+              if (onOpenReviewItem && (link.prNumber !== null || link.issueNumber !== null)) {
+                onOpenReviewItem({
+                  kind: link.prNumber !== null ? 'pullRequest' : 'issue',
+                  repository: link.repository,
+                  number: link.prNumber ?? link.issueNumber!,
+                  projectPath: cwd ?? link.sessionCwd,
+                });
+              } else if (link.prUrl ?? link.issueUrl) {
+                void window.echora.openExternal((link.prUrl ?? link.issueUrl)!);
+              }
+            }}
+          >
+            <Icon name={link.prNumber !== null ? 'pull-request' : 'review-issue'} size={12} />
+            <span>{link.prNumber !== null ? `PR #${link.prNumber}` : `Issue #${link.issueNumber}`}</span>
+            <span>· {lifecycleStageLabel(link.stage)}</span>
+            {link.checksSummary && link.checksSummary.total > 0 && (
+              <span>
+                · {link.checksSummary.failure > 0
+                  ? `${link.checksSummary.failure} 失败`
+                  : link.checksSummary.pending > 0
+                    ? `${link.checksSummary.pending} 运行中`
+                    : `${link.checksSummary.success}/${link.checksSummary.total} 通过`}
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
+    )}
     <div className="changes-body">
       <div className={`changes-diffs ${wrap ? 'wrap' : ''} ${split ? 'split' : ''}`}>
         {error && !files.length ? <div className="changes-empty changes-failed" role="alert" title={error}><h3>无法加载更改</h3><p>刷新以尝试重新加载更改</p><button onClick={() => setGeneration(value => value + 1)}>重试</button></div>

@@ -235,8 +235,9 @@ curl -fsS "$ECHORA_URL/usage?clientId=api-example" \
 | `server.json` | 当前 server 的连接信息，权限 `0600` |
 | `server.log` | local 自动启动的 server 日志 |
 | `client-id` | 默认 CLI 客户端 UUID，重启后保持一致 |
+| `github-credentials.json` | 独立 GitHub API 凭据及传输/刷新偏好，权限 `0600`（不返回原始 token） |
 | `server.lock.sqlite` | 数据目录的进程独占锁；文件保留，锁在 server 退出时自动释放 |
-| `server.sqlite` 及 WAL 文件 | 会话索引、任务、事件和用量 |
+| `server.sqlite` 及 WAL 文件 | 会话索引、任务、事件、用量与 `github_links` 生命周期绑定（`user_version = 8`） |
 | `sessions/<sessionId>/` | Pi JSONL 历史和 runtime.log |
 
 Pi 的 `agentDir` 独立保存认证、模型、settings 和全局资源，不与 Echora 会话存储混用。备份完整 Echora 数据时先停止 server，再复制数据目录；需要迁移认证时另外处理 Pi 配置目录。
@@ -297,3 +298,34 @@ TerminalRecord 包含 `id`、`sessionId`、`command`、`status`、`exitCode`、`
 | `terminal.error` | `{terminalId,error}`，终止命令失败时报告原因 |
 
 终端记录、输出与退出事件持久化保存。关闭桌面不会终止命令；server 关闭会停止其进程树，重启时将遗留 running 记录标为 aborted，并补写终态事件。
+
+## GitHub 同步、独立凭据与会话环境（`apiVersion: 3`）
+
+server 内置 `GitHubClient`、`GitHubCredentials` 与 `GitHubSyncService`，统一通过 Bearer API 与 SSE 对桌面及远端客户端提供 GitHub 数据同步、独立凭据管理与 `Issue → Session → PR` 生命周期追踪：
+
+- **传输方式与凭据解析**：支持 `auto` / `api` / `gh` 三种偏好。`DirectGitHubApi` 直连 GitHub REST 与 GraphQL API，使用有界（500 条目）ETag 条件缓存并在写操作后按仓库失效；凭据支持 `github-credentials.json`（`0600`）、环境变量（`ECHORA_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN` / `GH_ENTERPRISE_TOKEN`）以及 `gh CLI` 导入，响应与报错严格脱敏，从不返回原始 token。
+- **服务端环境变量**：支持 `ECHORA_GITHUB_TOKEN`、仅限服务端配置/测试夹具使用的 `ECHORA_GITHUB_API_URL`（覆盖 GitHub API 基础地址，拒绝从 HTTP 请求体传入）及 `ECHORA_GITHUB_POLL_MS`（覆盖轮询周期）。
+
+| 方法与路径 | 请求内容或查询 | 响应与说明 |
+| --- | --- | --- |
+| `GET /github/accounts` | 可选 `?host=` | 各 GitHub host 的脱敏连接状态、`transport` 与 `autoRefreshSeconds` |
+| `POST /github/accounts/token` | `{host?, token, label?}` | 校验 `/user` 后保存到 `github-credentials.json`，返回脱敏快照 |
+| `POST /github/accounts/import-gh` | `{host?}` | 通过本机 `gh auth token` 导入并校验保存 |
+| `POST /github/accounts/logout` | `{host?}` | 移除指定 host 的已存独立凭据 |
+| `PATCH /github/preferences` | `{transport?, autoRefreshSeconds?}` | 更新接入方式与轮询周期并即时重排后台轮询 |
+| `GET /github/inbox` | `?cwd=` | 返回当前项目所在 GitHub 仓库的 PR / Issue 列表 |
+| `GET /github/pull-request` | `?cwd=&number=` | PR 详情、Checks、Commits、Review threads 与合并能力 |
+| `GET /github/pull-request/diff` | `?cwd=&number=` | PR Unified Diff 文本 |
+| `POST /github/pull-request/action` | `{cwd, number, action, method?}` | 执行 `merge` / `ready` / `draft` / `close` / `reopen` |
+| `GET /github/issue` | `?cwd=&number=` | Issue 详情与评论列表 |
+| `POST /github/comment` | `{cwd, kind, number, body}` | 发表 Issue 或 PR 评论 |
+| `POST /github/review/submit` | `{cwd, number, event, body?}` | 提交 `APPROVE` / `REQUEST_CHANGES` / `COMMENT` 评审 |
+| `POST /github/review/reply` | `{cwd, number, commentId, body}` | 回复指定行内评审评论 |
+| `POST /github/review/thread` | `{cwd, threadId, resolved}` | Resolve 或 Unresolve review thread |
+| `POST /github/review/request` | `{cwd, number, reviewers}` | 请求指定 reviewers |
+| `GET /github/links` | `?cwd=` | 当前仓库全部活跃的会话生命周期绑定及 `stage` |
+| `GET /sessions/:id/environment` | 可选 `?refresh=1` | 会话关联设备、Git 分支与脏文件数、仓库及 `links` 快照 |
+| `POST /sessions/:id/github/links` | `{kind?, number?, urlOrRef?, ...}` | 关联 `#N` / GitHub URL；`worker` 会话返回 `403` |
+| `POST /sessions/:id/github/links/:linkId/unlink` | 无 | 写入 `unlinked = 1` tombstone 解除绑定；`worker` 返回 `403` |
+
+`GitHubSyncService` 在任务结束（`task.completed` / `failed` / `interrupted`）及后台自适应轮询（存在运行中 PR checks 时加速至 `15s`）中自动同步分支同名 PR 与 `Fixes/Closes/Resolves #N` 关联，并将变更通过 `session.github_updated` 事件写入对应会话的 SSE 流，由桌面或远端客户端实时刷新环境栏与代码评审详情。

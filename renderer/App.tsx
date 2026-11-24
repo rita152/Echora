@@ -33,8 +33,9 @@ import { SidebarProjects } from './SidebarProjects';
 import { ChatSearch, type ChatSearchMode } from './ChatSearch';
 import { NavigationRail } from './NavigationRail';
 import { SidebarTooltipLayer } from './SidebarTooltip';
-import { PullRequestsPage } from './PullRequestsPage';
+import { PullRequestsPage, type CodeReviewChatHandoff, type RequestedReviewSelection } from './PullRequestsPage';
 import { HomeContextBar } from './HomeContextBar';
+import { ChatEnvironmentBar, type OpenReviewTarget } from './ChatEnvironmentBar';
 import { ImageViewer } from './ImageViewer';
 import {
   ImageViewerContext,
@@ -107,6 +108,13 @@ export function App() {
   const [environmentDefaultOpen, setEnvironmentDefaultOpen] = useState(
     () => localStorage.getItem('echora.environmentDefaultOpen') === 'true',
   );
+  const [environmentShowRepository, setEnvironmentShowRepository] = useState(
+    () => localStorage.getItem('echora.environment.showRepository') !== 'false',
+  );
+  const [environmentShowPullRequest, setEnvironmentShowPullRequest] = useState(
+    () => localStorage.getItem('echora.environment.showPullRequest') !== 'false',
+  );
+  const [requestedReview, setRequestedReview] = useState<RequestedReviewSelection | null>(null);
   const [rightPanel, setRightPanel] = useState(environmentDefaultOpen);
   const [panelTab, setPanelTab] = useState<PanelTab>('browser');
   const [panelTabRequest, setPanelTabRequest] = useState<{ tab: PanelTab; id: number } | null>(null);
@@ -117,6 +125,8 @@ export function App() {
   } | null>(null);
   const imageRequestSequence = useRef(0);
   const panelRequestSequence = useRef(0);
+  const reviewRequestSequence = useRef(0);
+  const pendingHomeHandoffs = useRef<Map<string, CodeReviewChatHandoff>>(new Map());
   const latestDraftProjectPath = useRef<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchMode, setSearchMode] = useState<ChatSearchMode>('chats');
@@ -468,14 +478,36 @@ export function App() {
     setPage('chat');
     setRenaming(false);
   }
-  function openChatDraft(input: { projectId: string | null; text: string }) {
+  function openChatDraft(input: CodeReviewChatHandoff | { projectId: string | null; text: string }) {
     const project = input.projectId
       ? latestSidebar.current.projects.find(candidate => candidate.id === input.projectId) ?? null
       : null;
     resetDraftTarget(project);
     const cwd = project?.hasSources ? project.path : '';
     const key = JSON.stringify(['home', project?.id ?? null, null, cwd]);
+    if ('repository' in input) {
+      pendingHomeHandoffs.current.set(key, input);
+      if (project?.path && cwd !== project.path) {
+        pendingHomeHandoffs.current.set(JSON.stringify(['home', project.id, null, project.path]), input);
+      }
+    } else {
+      pendingHomeHandoffs.current.delete(key);
+    }
     composerDrafts.update(key, current => ({ ...current, text: input.text, references: [] }));
+  }
+
+  function openReviewItem(target: OpenReviewTarget) {
+    const project = latestSidebar.current.projects.find(
+      candidate => candidate.path === target.projectPath || target.projectPath.startsWith(`${candidate.path}/`),
+    );
+    if (project) {
+      setDraftSectionId(null);
+      selectProject(project);
+    }
+    const requestId = reviewRequestSequence.current + 1;
+    reviewRequestSequence.current = requestId;
+    setRequestedReview({ ...target, requestId });
+    setPage('pullRequests');
   }
   async function createPanelTask(input: CreateTaskInput): Promise<CreateTaskResult> {
     if (!bootstrap) throw new Error('Desktop runtime is not ready');
@@ -699,6 +731,36 @@ export function App() {
       });
     }
     pendingHomeSession.current = { signature, cwd: sessionCwd, session, preference: preference ?? pending?.preference ?? null };
+    const draftKey = JSON.stringify(['home', draftProjectId, draftSectionId, projectDraftCwd]);
+    const handoff = pendingHomeHandoffs.current.get(draftKey)
+      ?? (draftProjectId ? pendingHomeHandoffs.current.get(JSON.stringify(['home', draftProjectId, null, sessionCwd])) : undefined);
+    if (handoff && (handoff.issue || handoff.pullRequest)) {
+      pendingHomeHandoffs.current.delete(draftKey);
+      pendingHomeHandoffs.current.delete(JSON.stringify(['home', draftProjectId, null, sessionCwd]));
+      await window.echora.request('POST', `/sessions/${encodeURIComponent(session.id)}/github/links`, {
+        ...(handoff.issue
+          ? {
+              kind: 'issue' as const,
+              number: handoff.issue.number,
+              issueNumber: handoff.issue.number,
+              issueTitle: handoff.issue.title,
+              issueUrl: handoff.issue.url,
+            }
+          : {}),
+        ...(handoff.pullRequest
+          ? {
+              kind: 'pullRequest' as const,
+              number: handoff.pullRequest.number,
+              prNumber: handoff.pullRequest.number,
+              prTitle: handoff.pullRequest.title,
+              prUrl: handoff.pullRequest.url,
+              prHeadRef: handoff.pullRequest.headRefName,
+              prBaseRef: handoff.pullRequest.baseRefName,
+            }
+          : {}),
+        linkSource: 'handoff' as const,
+      }).catch(() => undefined);
+    }
     await window.echora.request('POST', `/sessions/${session.id}/prompts`, {
       clientId: bootstrap!.clientId,
       ...request,
@@ -871,12 +933,14 @@ export function App() {
           />
         ) : page === 'pullRequests' ? (
           <PullRequestsPage projects={sidebarPreferences.projects} sessions={sessions} clientId={bootstrap?.clientId ?? ''} selectedProjectId={draftProjectId}
+            requestedSelection={requestedReview}
             listOpen={sidebarOpen}
             onResizeSidebar={(event) => resize(event, 'left')}
             onProjectChange={id => {
               setDraftSectionId(null);
               selectProject(sidebarPreferences.projects.find(project => project.id === id));
             }}
+            onOpenSession={sessionId => openSession(sessionId)}
             onOpenInChat={openChatDraft} />
         ) : page === 'tasks' ? (
           <TasksPage
@@ -928,6 +992,10 @@ export function App() {
             onThemeChange={setTheme}
             environmentDefaultOpen={environmentDefaultOpen}
             onEnvironmentDefaultOpenChange={open => { setEnvironmentDefaultOpen(open); localStorage.setItem('echora.environmentDefaultOpen', String(open)); }}
+            environmentShowRepository={environmentShowRepository}
+            onEnvironmentShowRepositoryChange={value => { setEnvironmentShowRepository(value); localStorage.setItem('echora.environment.showRepository', String(value)); }}
+            environmentShowPullRequest={environmentShowPullRequest}
+            onEnvironmentShowPullRequestChange={value => { setEnvironmentShowPullRequest(value); localStorage.setItem('echora.environment.showPullRequest', String(value)); }}
             onOpenArchived={() => { setPage('chat'); setSidebar(true); setArchivedSidebarOpen(true); }}
             onClose={() => {
               const location = navigation.entries[navigation.index];
@@ -1005,6 +1073,15 @@ export function App() {
                   </button>
                 )}
               </div>
+              <ChatEnvironmentBar
+                session={selected}
+                showRepository={environmentShowRepository}
+                showPullRequest={environmentShowPullRequest}
+                lastGitHubUpdateId={feed.lastGitHubUpdateId}
+                lastListUpdateId={feed.lastListUpdateId}
+                onOpenReviewItem={openReviewItem}
+                onOpenCodeReview={() => setPage('pullRequests')}
+              />
             </header>
             {isDisconnected(feed) && (
               <div className="stream-error" role="alert">
@@ -1043,6 +1120,10 @@ export function App() {
           requestedFile={selected ? (requestedFile?.sessionId === selected.id ? requestedFile : null) : draftFile?.cwd === workspaceCwd ? draftFile : null}
           imageRequest={panelImageRequest}
           onImageRequestHandled={id => setPanelImageRequest(current => current?.requestId === id ? null : current)}
+          showRepository={environmentShowRepository}
+          showPullRequest={environmentShowPullRequest}
+          lastGitHubUpdateId={feed.lastGitHubUpdateId}
+          onOpenReviewItem={openReviewItem}
           onClose={() => setPanelOpen(false)} refreshSessions={refreshSessions} />
       </>}
       {newSession && (

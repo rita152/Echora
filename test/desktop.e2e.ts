@@ -1732,3 +1732,270 @@ test('sidebar thread title fade mask applies only to overflowing titles', async 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('desktop syncs GitHub issues and PRs via Direct API, tracks Issue-to-PR session lifecycle, and updates CI status live', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'echora-github-e2e-'));
+  const rawRepoDir = join(root, 'repo');
+  const dataDir = join(root, 'server');
+  const agentDir = join(root, 'agent');
+  const model = await startLocalModel();
+  const expectedToken = 'ghp_e2e_direct_token_12345';
+  let checkStatus = 'in_progress';
+  let checkConclusion: string | null = null;
+  let version = 1;
+
+  const actor = {
+    login: 'octocat',
+    name: 'Octocat',
+    avatar_url: null,
+  };
+  const makePr = () => ({
+    number: 42,
+    node_id: 'PR_e2e_42',
+    title: 'Fix widget alignment',
+    html_url: 'https://github.com/acme/widgets/pull/42',
+    state: 'open',
+    merged_at: null,
+    draft: false,
+    user: actor,
+    created_at: '2026-04-01T10:30:00Z',
+    updated_at: `2026-04-01T12:00:${String(version % 60).padStart(2, '0')}Z`,
+    closed_at: null,
+    body: 'Fixes #7',
+    head: { ref: 'fix/issue-7', sha: 'abc1234' },
+    base: { ref: 'main' },
+    labels: [{ name: 'bug', color: 'd73a4a' }],
+    assignees: [actor],
+    requested_reviewers: [],
+    additions: 4,
+    deletions: 1,
+    changed_files: 1,
+    mergeable: true,
+    mergeable_state: 'clean',
+    comments: 0,
+    review_comments: 0,
+  });
+  const makeIssue = () => ({
+    number: 7,
+    title: 'Widget misaligns on narrow viewport',
+    html_url: 'https://github.com/acme/widgets/issues/7',
+    state: 'open',
+    state_reason: null,
+    user: actor,
+    created_at: '2026-04-01T09:00:00Z',
+    updated_at: `2026-04-01T12:00:${String(version % 60).padStart(2, '0')}Z`,
+    closed_at: null,
+    body: 'Align widget cleanly.',
+    labels: [{ name: 'bug', color: 'd73a4a' }],
+    assignees: [actor],
+    comments: 0,
+  });
+
+  const mockGitHub = createServer(async (request, reply) => {
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const method = request.method ?? 'GET';
+    if (request.headers.authorization !== `Bearer ${expectedToken}`) {
+      reply.writeHead(401, { 'content-type': 'application/json' }).end(JSON.stringify({ message: 'Requires authentication' }));
+      return;
+    }
+    const sendJson = (payload: unknown) => {
+      const etag = `W/"e2e-${version}-${url.pathname}"`;
+      if (method === 'GET' && request.headers['if-none-match'] === etag) {
+        reply.writeHead(304, { etag }).end();
+        return;
+      }
+      reply.writeHead(200, {
+        'content-type': 'application/json',
+        etag,
+        'x-oauth-scopes': 'repo',
+      }).end(JSON.stringify(payload));
+    };
+
+    if (method === 'GET' && url.pathname === '/user') {
+      sendJson(actor);
+      return;
+    }
+    if (method === 'GET' && url.pathname === '/repos/acme/widgets') {
+      sendJson({ allow_merge_commit: true, allow_squash_merge: true, allow_rebase_merge: true });
+      return;
+    }
+    if (method === 'GET' && url.pathname === '/repos/acme/widgets/pulls') {
+      sendJson([makePr()]);
+      return;
+    }
+    if (method === 'GET' && url.pathname === '/repos/acme/widgets/issues') {
+      sendJson([makeIssue(), { ...makeIssue(), number: 42, title: 'Fix widget alignment', pull_request: {} }]);
+      return;
+    }
+    if (method === 'GET' && url.pathname === '/repos/acme/widgets/pulls/42') {
+      sendJson(makePr());
+      return;
+    }
+    if (method === 'GET' && url.pathname === '/repos/acme/widgets/issues/7') {
+      sendJson(makeIssue());
+      return;
+    }
+    if (method === 'GET' && /^\/repos\/acme\/widgets\/issues\/(?:7|42)\/comments$/.test(url.pathname)) {
+      sendJson([]);
+      return;
+    }
+    if (method === 'GET' && url.pathname === '/repos/acme/widgets/pulls/42/reviews') {
+      sendJson([]);
+      return;
+    }
+    if (method === 'GET' && url.pathname === '/repos/acme/widgets/pulls/42/commits') {
+      sendJson([{
+        sha: 'abc1234',
+        commit: { message: 'fix: align widget', author: { name: 'Octocat', date: '2026-04-01T10:30:00Z' }, committer: { date: '2026-04-01T10:30:00Z' } },
+        author: actor,
+      }]);
+      return;
+    }
+    if (method === 'GET' && url.pathname === '/repos/acme/widgets/pulls/42/files') {
+      sendJson([{ filename: 'app.ts', additions: 4, deletions: 1 }]);
+      return;
+    }
+    if (method === 'GET' && url.pathname === '/repos/acme/widgets/commits/abc1234/check-runs') {
+      sendJson({
+        check_runs: [{
+          name: 'ci/test',
+          status: checkStatus,
+          conclusion: checkConclusion,
+          html_url: 'https://github.com/acme/widgets/actions/runs/1',
+        }],
+      });
+      return;
+    }
+    if (method === 'GET' && url.pathname === '/repos/acme/widgets/commits/abc1234/status') {
+      sendJson({ statuses: [] });
+      return;
+    }
+    if (method === 'POST' && url.pathname === '/graphql') {
+      sendJson({ data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } });
+      return;
+    }
+    reply.writeHead(404, { 'content-type': 'application/json' }).end(JSON.stringify({ message: 'Not found' }));
+  });
+
+  await new Promise<void>(resolve => mockGitHub.listen(0, '127.0.0.1', resolve));
+  const mockAddress = mockGitHub.address();
+  if (!mockAddress || typeof mockAddress === 'string') throw new Error('Expected mock GitHub TCP address');
+  const mockBaseUrl = `http://127.0.0.1:${mockAddress.port}`;
+
+  let desktop: ElectronApplication | null = null;
+  try {
+    await mkdir(rawRepoDir, { recursive: true });
+    await mkdir(dataDir, { recursive: true });
+    await mkdir(agentDir, { recursive: true });
+    await writeFile(join(rawRepoDir, 'app.ts'), 'export const aligned = false;\n');
+    await run('git', ['init', rawRepoDir]);
+    await run('git', ['-C', rawRepoDir, 'checkout', '-b', 'fix/issue-7']);
+    await run('git', ['-C', rawRepoDir, 'remote', 'add', 'origin', 'https://github.com/acme/widgets.git']);
+    await run('git', ['-C', rawRepoDir, 'add', '.']);
+    await run('git', ['-C', rawRepoDir, '-c', 'user.name=Octocat', '-c', 'user.email=octocat@example.test', 'commit', '-m', 'init']);
+    await writeFile(join(rawRepoDir, 'app.ts'), 'export const aligned = true;\n');
+    const cwd = await realpath(rawRepoDir);
+
+    const modelCatalog = modelConfiguration(model.baseUrl);
+    await writeFile(join(agentDir, 'models.json'), JSON.stringify(modelCatalog));
+    await writeFile(join(agentDir, 'settings.json'), JSON.stringify({
+      defaultProvider: 'echora-test', defaultModel: 'test', defaultThinkingLevel: 'off',
+      retry: { enabled: false }, compaction: { enabled: false },
+    }));
+
+    desktop = await _electron.launch({
+      args: [resolve('.')],
+      env: isolatedEnvironment({
+        ECHORA_DATA_DIR: dataDir,
+        ECHORA_AGENT_DIR: agentDir,
+        ECHORA_USER_DATA_DIR: join(root, 'desktop'),
+        ECHORA_GITHUB_API_URL: mockBaseUrl,
+        ECHORA_GITHUB_POLL_MS: '150',
+      }),
+    });
+    const page = await desktop.firstWindow();
+    const pageErrors: string[] = [];
+    page.on('pageerror', error => pageErrors.push(error.message));
+    page.on('console', message => {
+      if (/same key|unique.*key|duplicate key|Minified React error/i.test(message.text())) pageErrors.push(message.text());
+    });
+    await expect.poll(async () => page.evaluate(() => typeof window.echora)).toBe('object');
+    await page.getByRole('button', { name: '新建会话', exact: true }).waitFor();
+
+    await page.evaluate(preferences => {
+      localStorage.setItem('echora.sidebar.v1', JSON.stringify(preferences));
+    }, addSidebarProject(defaultSidebarPreferences(), cwd, 'Widgets'));
+    await page.reload();
+    await page.locator('.home-page').waitFor();
+    await page.getByRole('button', { name: 'Widgets', exact: true }).waitFor();
+
+    await page.getByRole('navigation', { name: '应用导航', exact: true }).getByRole('button', { name: '拉取请求', exact: true }).click();
+    await expect(page.locator('.cr-list-pane')).toBeVisible();
+    await page.getByRole('button', { name: 'Configure GitHub token', exact: true }).click();
+    const authDialog = page.getByRole('dialog', { name: 'GitHub API 与凭据配置', exact: true });
+    await expect(authDialog).toBeVisible();
+    await authDialog.getByLabel('GitHub Personal Access Token', { exact: true }).fill(expectedToken);
+    await authDialog.getByRole('button', { name: '验证并保存', exact: true }).click();
+    await expect(authDialog).toContainText('已验证并保存 github.com 凭据');
+    await authDialog.getByRole('button', { name: 'Close', exact: true }).click();
+
+    await expect(page.locator('.cr-list-pane')).toContainText('Fix widget alignment');
+    await expect(page.locator('.cr-list-pane')).toContainText('Widget misaligns on narrow viewport');
+
+    await page.locator('.cr-list-pane').getByText('Widget misaligns on narrow viewport', { exact: true }).click();
+    await expect(page.locator('.cr-detail-pane')).toContainText('Direct API');
+    await page.locator('.cr-detail-topbar').getByRole('button', { name: 'Send to agent', exact: true }).click();
+
+    model.enqueue({ type: 'text', text: 'Investigated Issue #7 and prepared fix on fix/issue-7.' });
+    await page.locator('.workspace').getByRole('button', { name: '发送消息', exact: true }).click();
+    await expect(page.getByLabel('主会话消息')).toContainText('Investigated Issue #7 and prepared fix on fix/issue-7.');
+
+    const envBar = page.getByLabel('会话环境栏', { exact: true });
+    await expect(envBar).toContainText('acme/widgets');
+    await expect(envBar).toContainText('fix/issue-7');
+    await expect(envBar).toContainText('PR #42');
+    await expect(envBar).toContainText('CI 检查中');
+    await expect(envBar).toContainText('1 运行中');
+
+    await page.getByRole('button', { name: '展开工作区', exact: true }).click();
+    await addWorkspaceTool(page, 'Diff');
+    const diffTab = page.getByRole('tabpanel', { name: '变更', exact: true });
+    await expect(diffTab.locator('.changes-env-banner')).toContainText('PR #42');
+    await expect(diffTab.locator('.changes-env-banner')).toContainText('CI 检查中');
+
+    // Update remote mock CI check state and confirm automatic background sync + SSE refreshes UI live.
+    checkStatus = 'completed';
+    checkConclusion = 'success';
+    version += 1;
+
+    await expect(envBar).toContainText('可合并');
+    await expect(envBar).toContainText('1/1 通过');
+    await expect(diffTab.locator('.changes-env-banner')).toContainText('可合并');
+
+    await envBar.locator('.chat-env-pill').first().click();
+    const envPopover = page.getByRole('dialog', { name: '会话环境详情', exact: true });
+    await expect(envPopover).toBeVisible();
+    await envPopover.locator('.chat-env-item-link').filter({ hasText: 'Issue #7' }).click();
+
+    const linkedWork = page.locator('.cr-info-section.column .cr-linked-work');
+    await expect(linkedWork).toContainText('可合并');
+    await expect(linkedWork).toContainText('PR #42 · OPEN');
+    expect(pageErrors).toEqual([]);
+  } finally {
+    await desktop?.close().catch(() => undefined);
+    try {
+      const serverJson = JSON.parse(await readFile(join(dataDir, 'server.json'), 'utf8')) as { url: string; token: string };
+      await fetch(`${serverJson.url}/shutdown`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${serverJson.token}` },
+        signal: AbortSignal.timeout(3_000),
+      });
+    } catch {
+      // Server may already be closed or never started.
+    }
+    await model.close().catch(() => undefined);
+    mockGitHub.closeAllConnections();
+    await new Promise<void>(resolve => mockGitHub.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+});

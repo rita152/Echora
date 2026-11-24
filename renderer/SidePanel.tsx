@@ -10,6 +10,7 @@ import { Icon } from './Icon';
 import { FilePanel, FileGlyph } from './WorkspaceFiles';
 import { WorkspaceTerminal } from './WorkspaceTerminal';
 import { WorkspaceChanges } from './WorkspaceChanges';
+import type { OpenReviewTarget } from './ChatEnvironmentBar';
 import { ImageViewer } from './ImageViewer';
 import {
   getImageViewerResource,
@@ -23,7 +24,7 @@ import './workspace-browser.css';
 export type { PanelTab } from './panel-state';
 type PanelSession = SessionRecord | { id: string; cwd: string; kind: 'draft' };
 
-export function SidePanel({ session, sessions, clientId, tab, tabRequest, setTab, onTabRequestHandled, onClose, refreshSessions, browserVisible, requestedFile = null, imageRequest = null, onImageRequestHandled }: {
+export function SidePanel({ session, sessions, clientId, tab, tabRequest, setTab, onTabRequestHandled, onClose, refreshSessions, browserVisible, requestedFile = null, imageRequest = null, onImageRequestHandled, showRepository = true, showPullRequest = true, lastGitHubUpdateId = null, onOpenReviewItem }: {
   session: PanelSession; sessions: SessionRecord[]; clientId: string;
   tab: PanelTab; tabRequest: { tab: PanelTab; id: number } | null; setTab(tab: PanelTab): void;
   onTabRequestHandled(id: number): void; onClose(): void; refreshSessions(): Promise<void>;
@@ -31,6 +32,10 @@ export function SidePanel({ session, sessions, clientId, tab, tabRequest, setTab
   requestedFile?: { path: string; kind: 'file' | 'directory'; requestId: number } | null;
   imageRequest?: { resource: ImageViewerResource; requestId: number } | null;
   onImageRequestHandled?(id: number): void;
+  showRepository?: boolean;
+  showPullRequest?: boolean;
+  lastGitHubUpdateId?: number | null;
+  onOpenReviewItem?(target: OpenReviewTarget): void;
 }) {
   const [state, setState] = useState<PanelState>(() => loadPanelState(localStorage, session.id, tab));
   const [fullscreen, setFullscreen] = useState(false);
@@ -225,7 +230,17 @@ export function SidePanel({ session, sessions, clientId, tab, tabRequest, setTab
               }
             }} />}
           {item.kind === 'terminal' && <WorkspaceTerminal id={item.id} sessionId={session.id} cwd={session.cwd} active={state.activeId === item.id} readOnly={session.kind === 'worker'} onTitle={title => rename(item.id, title)} />}
-          {item.kind === 'diff' && <WorkspaceChanges sessionId={session.id} onOpenFile={openFile} />}
+          {item.kind === 'diff' && (
+            <WorkspaceChanges
+              sessionId={session.id}
+              cwd={session.cwd}
+              showRepository={showRepository}
+              showPullRequest={showPullRequest}
+              lastGitHubUpdateId={lastGitHubUpdateId}
+              onOpenFile={openFile}
+              onOpenReviewItem={onOpenReviewItem}
+            />
+          )}
           {item.kind === 'side' && session.kind !== 'draft' && <SideChat tabId={item.id} session={session} sessions={sessions} clientId={clientId} refreshSessions={refreshSessions}
             onHasMessages={() => sideMessages.current.add(item.id)} onDiscard={() => close(item.id, true)} />}
           {item.kind === 'browser' && <BrowserPanel tabId={item.id} sessionId={session.id} initialUrl={item.url} visible={state.activeId === item.id && browserVisible && !tabMenu} onUpdate={(title, url) => updateBrowser(item.id, title, url)}

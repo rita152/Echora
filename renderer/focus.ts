@@ -1,20 +1,37 @@
 import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 
-/** Refreshes on window focus (throttled to once a minute) and on a fixed interval. */
+/**
+ * Refreshes on window/visibility focus (throttled to once every 30s) and on an adaptive
+ * interval while the document is visible (`intervalMs <= 0` disables periodic polling).
+ */
 export function useFocusRefresh(onRefresh: () => void, intervalMs: number): void {
   const lastRefresh = useRef(0);
+  const callback = useRef(onRefresh);
+  callback.current = onRefresh;
   useEffect(() => {
-    const onFocus = () => {
+    const triggerOnFocus = () => {
+      if (document.visibilityState === 'hidden') return;
       const now = Date.now();
-      if (now - lastRefresh.current < 60_000) return;
+      if (now - lastRefresh.current < 30_000) return;
       lastRefresh.current = now;
-      onRefresh();
+      callback.current();
     };
-    const timer = window.setInterval(onRefresh, intervalMs);
-    window.addEventListener('focus', onFocus);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') triggerOnFocus();
+    };
+    const timer = intervalMs > 0
+      ? window.setInterval(() => {
+        if (document.visibilityState === 'hidden') return;
+        lastRefresh.current = Date.now();
+        callback.current();
+      }, intervalMs)
+      : null;
+    window.addEventListener('focus', triggerOnFocus);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
-      window.clearInterval(timer);
-      window.removeEventListener('focus', onFocus);
+      if (timer !== null) window.clearInterval(timer);
+      window.removeEventListener('focus', triggerOnFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [intervalMs]);
 }

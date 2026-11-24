@@ -1,9 +1,13 @@
+import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { readStoredPrompt, type ConversationHistory } from './conversation.js';
 import type {
   EventRecord,
+  GitHubChecksSummary,
+  GitHubLinkSource,
+  GitHubSessionLinkRecord,
   ModelSelection,
   SessionRecord,
   TaskRecord,
@@ -103,6 +107,70 @@ function searchSnippet(text: string, needle: string): string {
   return `${start ? '…' : ''}${text.slice(start, end).replaceAll(/\s+/g, ' ')}${end < text.length ? '…' : ''}`;
 }
 
+export interface UpsertGitHubLinkInput {
+  id?: string;
+  sessionId: string;
+  repository: string;
+  host: string;
+  issueNumber?: number | null;
+  issueTitle?: string | null;
+  issueUrl?: string | null;
+  issueState?: 'OPEN' | 'CLOSED' | null;
+  prNumber?: number | null;
+  prTitle?: string | null;
+  prUrl?: string | null;
+  prState?: 'OPEN' | 'CLOSED' | 'MERGED' | null;
+  prIsDraft?: boolean;
+  prHeadRef?: string | null;
+  prBaseRef?: string | null;
+  prHeadOid?: string | null;
+  prMergeable?: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN' | null;
+  prReviewDecision?: 'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED' | null;
+  checksSummary?: GitHubChecksSummary | null;
+  commentCount?: number;
+  commitCount?: number;
+  linkSource: GitHubLinkSource;
+  syncedAt?: string | null;
+}
+
+function gitHubLinkFromRow(row: Row): GitHubSessionLinkRecord {
+  const checksRaw = row.checks_json as string | null;
+  return {
+    id: row.id as string,
+    sessionId: row.session_id as string,
+    repository: row.repository as string,
+    host: row.host as string,
+    issueNumber: row.issue_number as number | null,
+    issueTitle: row.issue_title as string | null,
+    issueUrl: row.issue_url as string | null,
+    issueState: row.issue_state as GitHubSessionLinkRecord['issueState'],
+    prNumber: row.pr_number as number | null,
+    prTitle: row.pr_title as string | null,
+    prUrl: row.pr_url as string | null,
+    prState: row.pr_state as GitHubSessionLinkRecord['prState'],
+    prIsDraft: Boolean(row.pr_is_draft),
+    prHeadRef: row.pr_head_ref as string | null,
+    prBaseRef: row.pr_base_ref as string | null,
+    prHeadOid: row.pr_head_oid as string | null,
+    prMergeable: row.pr_mergeable as GitHubSessionLinkRecord['prMergeable'],
+    prReviewDecision: row.pr_review_decision as GitHubSessionLinkRecord['prReviewDecision'],
+    checksSummary: checksRaw === null ? null : JSON.parse(checksRaw) as GitHubChecksSummary,
+    commentCount: row.comment_count as number,
+    commitCount: row.commit_count as number,
+    linkSource: row.link_source as GitHubLinkSource,
+    createdAt: row.created_at as string,
+    updatedAt: row.updated_at as string,
+    syncedAt: row.synced_at as string | null,
+  };
+}
+
+function linkSourcePriority(source: GitHubLinkSource): number {
+  if (source === 'manual') return 4;
+  if (source === 'handoff') return 3;
+  if (source === 'closing_reference') return 2;
+  return 1;
+}
+
 export class Store {
   private readonly db: DatabaseSync;
 
@@ -113,7 +181,7 @@ export class Store {
       this.db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()!.user_version);
       if (version === 0) this.createSchema();
-      else if (version < 1 || version > 7) {
+      else if (version < 1 || version > 8) {
         throw new Error(`Unsupported database schema version: ${version}`);
       }
       if (version < 2) this.migrateDesktopSchema();
@@ -122,12 +190,53 @@ export class Store {
       if (version < 5) this.migrateSearchDocuments();
       if (version < 6) this.migrateTaskTitles();
       if (version < 7) this.migrateSearchIndex();
+      if (version < 8) this.migrateGitHubLinks();
       this.db.function('has_visible_text', { deterministic: true },
         value => typeof value === 'string' && /\S/.test(value) ? 1 : 0);
     } catch (error) {
       this.db.close();
       throw error;
     }
+  }
+
+  private migrateGitHubLinks(): void {
+    this.transaction(() => {
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS github_links (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+          repository TEXT NOT NULL,
+          host TEXT NOT NULL,
+          issue_number INTEGER,
+          issue_title TEXT,
+          issue_url TEXT,
+          issue_state TEXT CHECK(issue_state IS NULL OR issue_state IN ('OPEN', 'CLOSED')),
+          pr_number INTEGER,
+          pr_title TEXT,
+          pr_url TEXT,
+          pr_state TEXT CHECK(pr_state IS NULL OR pr_state IN ('OPEN', 'CLOSED', 'MERGED')),
+          pr_is_draft INTEGER NOT NULL DEFAULT 0,
+          pr_head_ref TEXT,
+          pr_base_ref TEXT,
+          pr_head_oid TEXT,
+          pr_mergeable TEXT CHECK(pr_mergeable IS NULL OR pr_mergeable IN ('MERGEABLE', 'CONFLICTING', 'UNKNOWN')),
+          pr_review_decision TEXT CHECK(pr_review_decision IS NULL OR pr_review_decision IN ('APPROVED', 'CHANGES_REQUESTED', 'REVIEW_REQUIRED')),
+          checks_json TEXT,
+          comment_count INTEGER NOT NULL DEFAULT 0,
+          commit_count INTEGER NOT NULL DEFAULT 0,
+          link_source TEXT NOT NULL CHECK(link_source IN ('manual', 'handoff', 'branch', 'closing_reference')),
+          unlinked INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          synced_at TEXT,
+          CHECK(issue_number IS NOT NULL OR pr_number IS NOT NULL)
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS github_links_session ON github_links(session_id, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS github_links_issue ON github_links(host, repository, issue_number);
+        CREATE INDEX IF NOT EXISTS github_links_pr ON github_links(host, repository, pr_number);
+        PRAGMA user_version = 8;
+      `);
+    });
   }
 
   private migrateSearchIndex(): void {
@@ -397,6 +506,7 @@ export class Store {
         this.db.prepare(`DELETE FROM search_fts WHERE session_id IN (${placeholders})`).run(...deletedIds);
       }
       for (const sessionId of deletedIds) {
+        this.db.prepare('DELETE FROM github_links WHERE session_id = ?').run(sessionId);
         this.db.prepare('DELETE FROM events WHERE session_id = ?').run(sessionId);
         this.db.prepare('DELETE FROM usage WHERE session_id = ?').run(sessionId);
         this.db.prepare('DELETE FROM tasks WHERE session_id = ?').run(sessionId);
@@ -717,5 +827,227 @@ export class Store {
         totalTokens: row.totalTokens as number,
         cost: row.cost as number,
       }));
+  }
+
+  listLatestTasksBySession(): Map<string, TaskSummary> {
+    const rows = this.db.prepare(`SELECT id, session_id, kind, title, status, error, created_at, finished_at
+      FROM tasks ORDER BY created_at DESC, rowid DESC`).all();
+    const map = new Map<string, TaskSummary>();
+    for (const row of rows) {
+      const sessionId = row.session_id as string;
+      if (map.has(sessionId)) continue;
+      map.set(sessionId, {
+        id: row.id as string,
+        sessionId,
+        kind: row.kind as TaskSummary['kind'],
+        title: row.title as string,
+        status: row.status as TaskStatus,
+        error: row.error as string | null,
+        createdAt: row.created_at as string,
+        finishedAt: row.finished_at as string | null,
+      });
+    }
+    return map;
+  }
+
+  getLatestTaskSummary(sessionId: string): TaskSummary | null {
+    const row = this.db.prepare(`SELECT id, session_id, kind, title, status, error, created_at, finished_at
+      FROM tasks WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(sessionId);
+    if (!row) return null;
+    return {
+      id: row.id as string,
+      sessionId: row.session_id as string,
+      kind: row.kind as TaskSummary['kind'],
+      title: row.title as string,
+      status: row.status as TaskStatus,
+      error: row.error as string | null,
+      createdAt: row.created_at as string,
+      finishedAt: row.finished_at as string | null,
+    };
+  }
+
+  upsertGitHubLink(input: UpsertGitHubLinkInput): { record: GitHubSessionLinkRecord | null; changed: boolean } {
+    const issueNumber = input.issueNumber ?? null;
+    const prNumber = input.prNumber ?? null;
+    if (issueNumber === null && prNumber === null) {
+      throw new Error('GitHub link requires an issueNumber or prNumber');
+    }
+    const host = input.host.trim().toLowerCase() || 'github.com';
+    const repository = input.repository.trim();
+    const isAuto = input.linkSource === 'branch' || input.linkSource === 'closing_reference';
+
+    return this.transaction(() => {
+      const rows = this.db.prepare(`SELECT * FROM github_links
+        WHERE session_id = ? AND LOWER(host) = LOWER(?) AND LOWER(repository) = LOWER(?)
+        ORDER BY updated_at DESC, rowid DESC`)
+        .all(input.sessionId, host, repository) as Array<Row & { unlinked: number }>;
+
+      if (isAuto) {
+        const unlinkedConflict = rows.some(row => row.unlinked === 1 && (
+          (issueNumber !== null && prNumber !== null
+            && ((row.issue_number === issueNumber && (row.pr_number === prNumber || row.pr_number === null))
+              || (row.pr_number === prNumber && (row.issue_number === issueNumber || row.issue_number === null))))
+          || (issueNumber !== null && prNumber === null && row.issue_number === issueNumber)
+          || (prNumber !== null && issueNumber === null && row.pr_number === prNumber)
+        ));
+        if (unlinkedConflict) return { record: null, changed: false };
+      }
+
+      const active = rows.filter(row => row.unlinked === 0);
+      let existing: (Row & { unlinked: number }) | undefined;
+
+      if (issueNumber !== null && prNumber !== null) {
+        existing = active.find(row => row.issue_number === issueNumber && row.pr_number === prNumber)
+          ?? active.find(row => row.issue_number === issueNumber && row.pr_number === null)
+          ?? active.find(row => row.pr_number === prNumber && row.issue_number === null);
+      } else if (issueNumber !== null) {
+        existing = active.find(row => row.issue_number === issueNumber && row.pr_number === null)
+          ?? active.find(row => row.issue_number === issueNumber);
+      } else {
+        existing = active.find(row => row.pr_number === prNumber);
+        if (!existing) {
+          const issueOnlyRows = active.filter(row => row.pr_number === null && row.issue_number !== null);
+          if (issueOnlyRows.length === 1) existing = issueOnlyRows[0];
+        }
+      }
+
+      if (!existing && !isAuto) {
+        existing = rows.find(row => row.unlinked === 1 && (
+          (issueNumber !== null && prNumber !== null && row.issue_number === issueNumber && row.pr_number === prNumber)
+          || (issueNumber !== null && prNumber === null && row.issue_number === issueNumber && row.pr_number === null)
+          || (prNumber !== null && issueNumber === null && row.pr_number === prNumber && row.issue_number === null)
+        ));
+      }
+
+      const now = new Date().toISOString();
+      const checksJson = input.checksSummary !== undefined
+        ? (input.checksSummary === null ? null : JSON.stringify(input.checksSummary))
+        : undefined;
+
+      if (!existing) {
+        const id = input.id ?? randomUUID();
+        const syncedAt = input.syncedAt ?? null;
+        this.db.prepare(`INSERT INTO github_links (
+          id, session_id, repository, host,
+          issue_number, issue_title, issue_url, issue_state,
+          pr_number, pr_title, pr_url, pr_state, pr_is_draft,
+          pr_head_ref, pr_base_ref, pr_head_oid, pr_mergeable, pr_review_decision,
+          checks_json, comment_count, commit_count, link_source, unlinked,
+          created_at, updated_at, synced_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`).run(
+          id, input.sessionId, repository, host,
+          issueNumber, input.issueTitle ?? null, input.issueUrl ?? null, input.issueState ?? null,
+          prNumber, input.prTitle ?? null, input.prUrl ?? null, input.prState ?? null, input.prIsDraft ? 1 : 0,
+          input.prHeadRef ?? null, input.prBaseRef ?? null, input.prHeadOid ?? null,
+          input.prMergeable ?? null, input.prReviewDecision ?? null,
+          checksJson ?? null, input.commentCount ?? 0, input.commitCount ?? 0,
+          input.linkSource, now, now, syncedAt,
+        );
+        const inserted = this.db.prepare('SELECT * FROM github_links WHERE id = ?').get(id)!;
+        return { record: gitHubLinkFromRow(inserted), changed: true };
+      }
+
+      const prev = gitHubLinkFromRow(existing);
+      const nextIssueNumber = issueNumber ?? prev.issueNumber;
+      const nextIssueTitle = input.issueTitle !== undefined ? input.issueTitle : prev.issueTitle;
+      const nextIssueUrl = input.issueUrl !== undefined ? input.issueUrl : prev.issueUrl;
+      const nextIssueState = input.issueState !== undefined ? input.issueState : prev.issueState;
+      const nextPrNumber = prNumber ?? prev.prNumber;
+      const nextPrTitle = input.prTitle !== undefined ? input.prTitle : prev.prTitle;
+      const nextPrUrl = input.prUrl !== undefined ? input.prUrl : prev.prUrl;
+      const nextPrState = input.prState !== undefined ? input.prState : prev.prState;
+      const nextPrIsDraft = input.prIsDraft !== undefined ? input.prIsDraft : prev.prIsDraft;
+      const nextPrHeadRef = input.prHeadRef !== undefined ? input.prHeadRef : prev.prHeadRef;
+      const nextPrBaseRef = input.prBaseRef !== undefined ? input.prBaseRef : prev.prBaseRef;
+      const nextPrHeadOid = input.prHeadOid !== undefined ? input.prHeadOid : prev.prHeadOid;
+      const nextPrMergeable = input.prMergeable !== undefined ? input.prMergeable : prev.prMergeable;
+      const nextPrReviewDecision = input.prReviewDecision !== undefined ? input.prReviewDecision : prev.prReviewDecision;
+      const nextChecksJson = checksJson !== undefined ? checksJson : (existing.checks_json as string | null);
+      const nextCommentCount = input.commentCount !== undefined ? input.commentCount : prev.commentCount;
+      const nextCommitCount = input.commitCount !== undefined ? input.commitCount : prev.commitCount;
+      const nextLinkSource = linkSourcePriority(input.linkSource) >= linkSourcePriority(prev.linkSource)
+        ? input.linkSource
+        : prev.linkSource;
+      const nextSyncedAt = input.syncedAt !== undefined ? input.syncedAt : prev.syncedAt;
+
+      const substantiveChanged = existing.unlinked === 1
+        || repository !== prev.repository
+        || host !== prev.host
+        || nextIssueNumber !== prev.issueNumber
+        || nextIssueTitle !== prev.issueTitle
+        || nextIssueUrl !== prev.issueUrl
+        || nextIssueState !== prev.issueState
+        || nextPrNumber !== prev.prNumber
+        || nextPrTitle !== prev.prTitle
+        || nextPrUrl !== prev.prUrl
+        || nextPrState !== prev.prState
+        || nextPrIsDraft !== prev.prIsDraft
+        || nextPrHeadRef !== prev.prHeadRef
+        || nextPrBaseRef !== prev.prBaseRef
+        || nextPrHeadOid !== prev.prHeadOid
+        || nextPrMergeable !== prev.prMergeable
+        || nextPrReviewDecision !== prev.prReviewDecision
+        || nextChecksJson !== (existing.checks_json as string | null)
+        || nextCommentCount !== prev.commentCount
+        || nextCommitCount !== prev.commitCount
+        || nextLinkSource !== prev.linkSource;
+
+      const updatedAt = substantiveChanged ? now : prev.updatedAt;
+      this.db.prepare(`UPDATE github_links SET
+        repository = ?, host = ?,
+        issue_number = ?, issue_title = ?, issue_url = ?, issue_state = ?,
+        pr_number = ?, pr_title = ?, pr_url = ?, pr_state = ?, pr_is_draft = ?,
+        pr_head_ref = ?, pr_base_ref = ?, pr_head_oid = ?, pr_mergeable = ?, pr_review_decision = ?,
+        checks_json = ?, comment_count = ?, commit_count = ?,
+        link_source = ?, unlinked = 0, updated_at = ?, synced_at = ?
+        WHERE id = ?`).run(
+        repository, host,
+        nextIssueNumber, nextIssueTitle, nextIssueUrl, nextIssueState,
+        nextPrNumber, nextPrTitle, nextPrUrl, nextPrState, nextPrIsDraft ? 1 : 0,
+        nextPrHeadRef, nextPrBaseRef, nextPrHeadOid, nextPrMergeable, nextPrReviewDecision,
+        nextChecksJson, nextCommentCount, nextCommitCount,
+        nextLinkSource, updatedAt, nextSyncedAt, prev.id,
+      );
+      const updated = this.db.prepare('SELECT * FROM github_links WHERE id = ?').get(prev.id)!;
+      return { record: gitHubLinkFromRow(updated), changed: substantiveChanged };
+    });
+  }
+
+  listSessionGitHubLinks(sessionId: string): GitHubSessionLinkRecord[] {
+    return this.db.prepare(`SELECT * FROM github_links
+      WHERE session_id = ? AND unlinked = 0
+      ORDER BY updated_at DESC, rowid DESC`)
+      .all(sessionId)
+      .map(gitHubLinkFromRow);
+  }
+
+  listRepositoryGitHubLinks(repository: string, host?: string): GitHubSessionLinkRecord[] {
+    if (host) {
+      return this.db.prepare(`SELECT * FROM github_links
+        WHERE LOWER(repository) = LOWER(?) AND LOWER(host) = LOWER(?) AND unlinked = 0
+        ORDER BY updated_at DESC, rowid DESC`)
+        .all(repository, host)
+        .map(gitHubLinkFromRow);
+    }
+    return this.db.prepare(`SELECT * FROM github_links
+      WHERE LOWER(repository) = LOWER(?) AND unlinked = 0
+      ORDER BY updated_at DESC, rowid DESC`)
+      .all(repository)
+      .map(gitHubLinkFromRow);
+  }
+
+  listAllActiveGitHubLinks(): GitHubSessionLinkRecord[] {
+    return this.db.prepare(`SELECT * FROM github_links
+      WHERE unlinked = 0
+      ORDER BY updated_at DESC, rowid DESC`)
+      .all()
+      .map(gitHubLinkFromRow);
+  }
+
+  unlinkGitHubLink(sessionId: string, linkId: string): boolean {
+    const result = this.db.prepare(`UPDATE github_links SET unlinked = 1, updated_at = ?
+      WHERE id = ? AND session_id = ? AND unlinked = 0`)
+      .run(new Date().toISOString(), linkId, sessionId);
+    return result.changes === 1;
   }
 }

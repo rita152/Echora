@@ -14,6 +14,9 @@ import { resolveExistingDirectory, workspaceDiff, workspaceFile, workspaceSearch
 import { Terminals } from './terminal.js';
 import { Accounts } from './account.js';
 import { ConversationProjector, updatesConversationList, type ConversationHistory } from './conversation.js';
+import { GitHubClient } from './github-client.js';
+import { GitHubCredentials } from './github-credentials.js';
+import { GitHubSyncService } from './github-sync.js';
 import { SERVER_API_VERSION } from './server-protocol.js';
 
 async function installedSdkVersion(): Promise<string> {
@@ -62,6 +65,8 @@ export interface ServerOptions {
   agentDir: string;
   token?: string;
   logger?: boolean;
+  githubApiBaseUrl?: string;
+  githubPollIntervalMs?: number;
 }
 
 export async function createServer(options: ServerOptions) {
@@ -83,6 +88,15 @@ export async function createServer(options: ServerOptions) {
   const streams = new Set<() => void>();
   const terminals = new Terminals(store, event => { runtime.events.emit(event.sessionId, event); });
   const accounts = new Accounts(resolve(options.agentDir));
+  const githubCredentials = new GitHubCredentials(dataDir);
+  const githubClient = new GitHubClient(githubCredentials, {
+    apiBaseUrlOverride: options.githubApiBaseUrl ?? process.env.ECHORA_GITHUB_API_URL ?? null,
+  });
+  const envPollMs = process.env.ECHORA_GITHUB_POLL_MS ? Number(process.env.ECHORA_GITHUB_POLL_MS) : undefined;
+  const githubSync = new GitHubSyncService(store, runtime, githubCredentials, githubClient, {
+    pollIntervalMs: options.githubPollIntervalMs
+      ?? (envPollMs !== undefined && Number.isFinite(envPollMs) ? envPollMs : undefined),
+  });
 
   app.addHook('onRequest', async (request) => {
     // Local HTTP is a privileged API: browser origins and arbitrary Host values cannot invoke it.
@@ -122,6 +136,131 @@ export async function createServer(options: ServerOptions) {
     return accounts.respond(input.id, input.promptId, input.value);
   });
   app.post('/account/logout', async () => accounts.logout());
+  app.get('/github/accounts', async request => {
+    const query = z.object({ host: z.string().trim().min(1).max(253).optional() }).strict().parse(request.query);
+    return githubCredentials.snapshot(query.host ? [query.host] : []);
+  });
+  app.post('/github/accounts/token', async request => {
+    const input = z.object({
+      host: z.string().trim().min(1).max(253).optional(),
+      token: z.string().trim().min(1).max(2048),
+      label: z.string().trim().max(120).nullable().optional(),
+    }).strict().parse(request.body);
+    return githubCredentials.saveToken(input, (host, tokenValue) => githubClient.api.verifyViewer(host, tokenValue));
+  });
+  app.post('/github/accounts/import-gh', async request => {
+    const input = z.object({ host: z.string().trim().min(1).max(253).optional() }).strict().parse(request.body ?? {});
+    return githubCredentials.importFromGhCli(input.host, (host, tokenValue) => githubClient.api.verifyViewer(host, tokenValue));
+  });
+  app.post('/github/accounts/logout', async request => {
+    const input = z.object({ host: z.string().trim().min(1).max(253).optional() }).strict().parse(request.body ?? {});
+    return githubCredentials.removeToken(input.host);
+  });
+  app.patch('/github/preferences', async request => {
+    const input = z.object({
+      transport: z.enum(['auto', 'api', 'gh']).optional(),
+      autoRefreshSeconds: z.number().int().min(0).max(3600).optional(),
+    }).strict().parse(request.body);
+    const snapshot = await githubCredentials.updatePreferences(input);
+    githubSync.reschedulePolling();
+    return snapshot;
+  });
+  app.get('/github/inbox', async request => {
+    const input = workspaceInput.strict().parse(request.query);
+    return githubSync.listInbox(await parseWorkspaceDirectory(input.cwd));
+  });
+  app.get('/github/pull-request', async request => {
+    const input = workspaceInput.extend({ number: z.coerce.number().int().positive() }).strict().parse(request.query);
+    return githubSync.getPullRequest(await parseWorkspaceDirectory(input.cwd), input.number);
+  });
+  app.get('/github/pull-request/diff', async request => {
+    const input = workspaceInput.extend({ number: z.coerce.number().int().positive() }).strict().parse(request.query);
+    return githubSync.getPullRequestDiff(await parseWorkspaceDirectory(input.cwd), input.number);
+  });
+  app.post('/github/pull-request/action', async request => {
+    const input = workspaceInput.extend({
+      number: z.number().int().positive(),
+      action: z.enum(['merge', 'ready', 'draft', 'close', 'reopen']),
+      method: z.enum(['merge', 'squash', 'rebase']).optional(),
+    }).strict().parse(request.body);
+    await githubSync.applyPullRequestAction(await parseWorkspaceDirectory(input.cwd), input.number, input.action, input.method);
+    return { ok: true };
+  });
+  app.get('/github/issue', async request => {
+    const input = workspaceInput.extend({ number: z.coerce.number().int().positive() }).strict().parse(request.query);
+    return githubSync.getIssue(await parseWorkspaceDirectory(input.cwd), input.number);
+  });
+  app.post('/github/comment', async request => {
+    const input = workspaceInput.extend({
+      kind: z.enum(['pullRequest', 'issue']),
+      number: z.number().int().positive(),
+      body: z.string().trim().min(1).max(100_000),
+    }).strict().parse(request.body);
+    await githubSync.addComment(await parseWorkspaceDirectory(input.cwd), input.kind, input.number, input.body);
+    return { ok: true };
+  });
+  app.post('/github/review/submit', async request => {
+    const input = workspaceInput.extend({
+      number: z.number().int().positive(),
+      event: z.enum(['APPROVE', 'REQUEST_CHANGES', 'COMMENT']),
+      body: z.string().trim().max(100_000).optional(),
+    }).strict().parse(request.body);
+    await githubSync.submitReview(await parseWorkspaceDirectory(input.cwd), input.number, input.event, input.body);
+    return { ok: true };
+  });
+  app.post('/github/review/reply', async request => {
+    const input = workspaceInput.extend({
+      number: z.number().int().positive(),
+      commentId: z.string().trim().min(1).max(500),
+      body: z.string().trim().min(1).max(100_000),
+    }).strict().parse(request.body);
+    await githubSync.replyToReviewComment(await parseWorkspaceDirectory(input.cwd), input.number, input.commentId, input.body);
+    return { ok: true };
+  });
+  app.post('/github/review/thread', async request => {
+    const input = workspaceInput.extend({
+      threadId: z.string().trim().min(1).max(500),
+      resolved: z.boolean(),
+    }).strict().parse(request.body);
+    await githubSync.setReviewThreadResolved(await parseWorkspaceDirectory(input.cwd), input.threadId, input.resolved);
+    return { ok: true };
+  });
+  app.post('/github/review/request', async request => {
+    const input = workspaceInput.extend({
+      number: z.number().int().positive(),
+      reviewers: z.array(z.string().trim().min(1).max(100)).min(1).max(100),
+    }).strict().parse(request.body);
+    await githubSync.requestReviewers(await parseWorkspaceDirectory(input.cwd), input.number, input.reviewers);
+    return { ok: true };
+  });
+  app.get('/github/links', async request => {
+    const input = workspaceInput.strict().parse(request.query);
+    return githubSync.listRepositoryLifecycle(await parseWorkspaceDirectory(input.cwd));
+  });
+  app.get<{ Params: { id: string } }>('/sessions/:id/environment', async request => {
+    const query = z.object({ refresh: z.enum(['1', 'true', '0', 'false']).optional() }).strict().parse(request.query);
+    return githubSync.getSessionEnvironment(request.params.id, query.refresh === '1' || query.refresh === 'true');
+  });
+  app.post<{ Params: { id: string } }>('/sessions/:id/github/links', async request => {
+    const input = z.object({
+      kind: z.enum(['issue', 'pullRequest']).optional(),
+      number: z.number().int().positive().optional(),
+      urlOrRef: z.string().trim().min(1).max(2048).optional(),
+      issueNumber: z.number().int().positive().nullable().optional(),
+      issueTitle: z.string().max(1000).nullable().optional(),
+      issueUrl: z.string().max(2048).nullable().optional(),
+      prNumber: z.number().int().positive().nullable().optional(),
+      prTitle: z.string().max(1000).nullable().optional(),
+      prUrl: z.string().max(2048).nullable().optional(),
+      prHeadRef: z.string().max(500).nullable().optional(),
+      prBaseRef: z.string().max(500).nullable().optional(),
+      linkSource: z.enum(['manual', 'handoff']).optional(),
+    }).strict().parse(request.body);
+    return githubSync.linkSessionItem(request.params.id, input);
+  });
+  app.post<{ Params: { id: string; linkId: string } }>('/sessions/:id/github/links/:linkId/unlink', async request => {
+    return githubSync.unlinkSessionItem(request.params.id, request.params.linkId);
+  });
   app.post('/shutdown', async (_request, reply) => {
     reply.send({ status: 'shutting_down' });
     setImmediate(() => { void app.close().catch((error) => app.log.error(error)); });
@@ -345,6 +484,7 @@ export async function createServer(options: ServerOptions) {
       if (closed) return;
       closed = true;
       clearInterval(heartbeat);
+      githubSync.unregisterSessionStream(sessionId);
       runtime.events.off(sessionId, pump);
       output.off('drain', pump);
       streams.delete(close);
@@ -353,6 +493,7 @@ export async function createServer(options: ServerOptions) {
     output.on('close', close);
     output.on('drain', pump);
     streams.add(close);
+    githubSync.registerSessionStream(sessionId);
     runtime.events.on(sessionId, pump);
     pump();
   });
@@ -366,12 +507,13 @@ export async function createServer(options: ServerOptions) {
 
   app.addHook('preClose', async () => {
     for (const close of streams) close();
-    await Promise.all([accounts.close(), terminals.close(), runtime.close()]);
+    await Promise.all([accounts.close(), terminals.close(), runtime.close(), githubSync.close()]);
   });
   app.addHook('onClose', async () => {
     try { store.close(); }
     finally { await release(); }
   });
   runtime.start();
-  return { app, store, runtime, token };
+  githubSync.start();
+  return { app, store, runtime, token, githubCredentials, githubClient, githubSync };
 }

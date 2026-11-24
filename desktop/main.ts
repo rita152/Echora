@@ -20,18 +20,6 @@ import {
   projectRepository,
   projectRepositoryPathSchema,
 } from './project-repository.js';
-import {
-  addGitHubItemComment,
-  applyPullRequestAction,
-  getGitHubIssue,
-  getPullRequest,
-  getPullRequestDiff,
-  listGitHubInbox,
-  replyToGitHubReviewComment,
-  requestGitHubReviewers,
-  setPullRequestReviewThreadResolved,
-  submitPullRequestReview,
-} from './github-items.js';
 import { InteractiveTerminals } from './interactive-terminal.js';
 import { prepareTaskWorkspace } from './task-workspace.js';
 
@@ -373,34 +361,52 @@ function registerDesktopApi(): void {
       input.baseRef,
     );
   });
-  ipcMain.handle('desktop:github-inbox', (event, raw: unknown) => {
+  ipcMain.handle('desktop:github-inbox', async (event, raw: unknown) => {
     assertSender(event);
-    return listGitHubInbox(projectRepositoryPathSchema.parse(raw));
+    const path = projectRepositoryPathSchema.parse(raw);
+    return serverRequest(await connectedServer(), 'GET', `/github/inbox?${new URLSearchParams({ cwd: path })}`);
   });
-  ipcMain.handle('desktop:github-pull-request', (event, raw: unknown) => {
-    assertSender(event);
-    const input = pullRequestTargetSchema.parse(raw);
-    return getPullRequest(input.path, input.number);
-  });
-  ipcMain.handle('desktop:github-pull-request-diff', (event, raw: unknown) => {
+  ipcMain.handle('desktop:github-pull-request', async (event, raw: unknown) => {
     assertSender(event);
     const input = pullRequestTargetSchema.parse(raw);
-    return getPullRequestDiff(input.path, input.number);
+    return serverRequest(
+      await connectedServer(),
+      'GET',
+      `/github/pull-request?${new URLSearchParams({ cwd: input.path, number: String(input.number) })}`,
+    );
   });
-  ipcMain.handle('desktop:github-issue', (event, raw: unknown) => {
+  ipcMain.handle('desktop:github-pull-request-diff', async (event, raw: unknown) => {
     assertSender(event);
     const input = pullRequestTargetSchema.parse(raw);
-    return getGitHubIssue(input.path, input.number);
+    return serverRequest(
+      await connectedServer(),
+      'GET',
+      `/github/pull-request/diff?${new URLSearchParams({ cwd: input.path, number: String(input.number) })}`,
+    );
   });
-  ipcMain.handle('desktop:github-pull-request-action', (event, raw: unknown) => {
+  ipcMain.handle('desktop:github-issue', async (event, raw: unknown) => {
+    assertSender(event);
+    const input = pullRequestTargetSchema.parse(raw);
+    return serverRequest(
+      await connectedServer(),
+      'GET',
+      `/github/issue?${new URLSearchParams({ cwd: input.path, number: String(input.number) })}`,
+    );
+  });
+  ipcMain.handle('desktop:github-pull-request-action', async (event, raw: unknown) => {
     assertSender(event);
     const input = pullRequestTargetSchema.extend({
       action: z.enum(['merge', 'ready', 'draft', 'close', 'reopen']),
       method: z.enum(['merge', 'squash', 'rebase']).optional(),
     }).strict().parse(raw);
-    return applyPullRequestAction(input.path, input.number, input.action, input.method);
+    await serverRequest(await connectedServer(), 'POST', '/github/pull-request/action', {
+      cwd: input.path,
+      number: input.number,
+      action: input.action,
+      ...(input.method ? { method: input.method } : {}),
+    });
   });
-  ipcMain.handle('desktop:github-comment', (event, raw: unknown) => {
+  ipcMain.handle('desktop:github-comment', async (event, raw: unknown) => {
     assertSender(event);
     const input = z.object({
       path: projectRepositoryPathSchema,
@@ -408,39 +414,62 @@ function registerDesktopApi(): void {
       number: z.number().int().positive(),
       body: z.string().trim().min(1).max(100_000),
     }).strict().parse(raw);
-    return addGitHubItemComment(input.path, input.kind, input.number, input.body);
+    await serverRequest(await connectedServer(), 'POST', '/github/comment', {
+      cwd: input.path,
+      kind: input.kind,
+      number: input.number,
+      body: input.body,
+    });
   });
-  ipcMain.handle('desktop:github-review-submit', (event, raw: unknown) => {
+  ipcMain.handle('desktop:github-review-submit', async (event, raw: unknown) => {
     assertSender(event);
     const input = pullRequestTargetSchema.extend({
       event: z.enum(['APPROVE', 'REQUEST_CHANGES', 'COMMENT']),
       body: z.string().trim().max(100_000).optional(),
     }).strict().parse(raw);
-    return submitPullRequestReview(input.path, input.number, input.event, input.body);
+    await serverRequest(await connectedServer(), 'POST', '/github/review/submit', {
+      cwd: input.path,
+      number: input.number,
+      event: input.event,
+      ...(input.body !== undefined ? { body: input.body } : {}),
+    });
   });
-  ipcMain.handle('desktop:github-review-reply', (event, raw: unknown) => {
+  ipcMain.handle('desktop:github-review-reply', async (event, raw: unknown) => {
     assertSender(event);
     const input = pullRequestTargetSchema.extend({
       commentId: z.string().trim().min(1).max(500),
       body: z.string().trim().min(1).max(100_000),
     }).strict().parse(raw);
-    return replyToGitHubReviewComment(input.path, input.number, input.commentId, input.body);
+    await serverRequest(await connectedServer(), 'POST', '/github/review/reply', {
+      cwd: input.path,
+      number: input.number,
+      commentId: input.commentId,
+      body: input.body,
+    });
   });
-  ipcMain.handle('desktop:github-review-thread', (event, raw: unknown) => {
+  ipcMain.handle('desktop:github-review-thread', async (event, raw: unknown) => {
     assertSender(event);
     const input = z.object({
       path: projectRepositoryPathSchema,
       threadId: z.string().trim().min(1).max(500),
       resolved: z.boolean(),
     }).strict().parse(raw);
-    return setPullRequestReviewThreadResolved(input.path, input.threadId, input.resolved);
+    await serverRequest(await connectedServer(), 'POST', '/github/review/thread', {
+      cwd: input.path,
+      threadId: input.threadId,
+      resolved: input.resolved,
+    });
   });
-  ipcMain.handle('desktop:github-review-request', (event, raw: unknown) => {
+  ipcMain.handle('desktop:github-review-request', async (event, raw: unknown) => {
     assertSender(event);
     const input = pullRequestTargetSchema.extend({
       reviewers: z.array(z.string().trim().min(1).max(100)).min(1).max(100),
     }).strict().parse(raw);
-    return requestGitHubReviewers(input.path, input.number, input.reviewers);
+    await serverRequest(await connectedServer(), 'POST', '/github/review/request', {
+      cwd: input.path,
+      number: input.number,
+      reviewers: input.reviewers,
+    });
   });
   ipcMain.handle('desktop:external', async (event, raw: unknown) => {
     assertSender(event);

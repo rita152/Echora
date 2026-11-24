@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from 'react';
 import type {
+  GitHubAccountsSnapshot,
   GitHubActor,
   GitHubCheck,
   GitHubComment,
@@ -16,16 +17,21 @@ import type {
   GitHubInboxList,
   GitHubIssueDetail,
   GitHubLabel,
+  GitHubLifecycleItem,
   PullRequestAction,
   PullRequestDetail,
   PullRequestDiff,
   PullRequestMergeMethod,
+  PullRequestReviewEvent,
   PullRequestStack,
+  SessionEnvironmentSnapshot,
 } from '../desktop/contracts.js';
 import type { SessionRecord } from '../src/domain.js';
 import { AssistantMarkdown } from './AssistantMarkdown';
+import { lifecycleStageLabel, lifecycleStageTone } from './ChatEnvironmentBar';
 import { Composer } from './Composer';
 import { Conversation } from './Conversation';
+import { GitHubAccountPanel } from './GitHubAccountPanel';
 import { FileGlyph } from './WorkspaceFiles';
 import { menuItems, moveMenuFocus, trapDialogTab, useFocusRefresh } from './focus';
 import { Icon } from './Icon';
@@ -66,8 +72,20 @@ type Reference =
 
 export interface CodeReviewChatHandoff {
   projectId: string;
+  projectPath: string;
+  repository: string;
   title: string;
   text: string;
+  issue?: { number: number; title: string; url: string };
+  pullRequest?: { number: number; title: string; url: string; headRefName: string; baseRefName: string };
+}
+
+export interface RequestedReviewSelection {
+  kind: ItemKind;
+  repository: string;
+  number: number;
+  projectPath: string;
+  requestId: number;
 }
 
 interface Preferences {
@@ -368,19 +386,23 @@ export function PullRequestsPage({
   sessions = [],
   clientId = '',
   selectedProjectId,
+  requestedSelection = null,
   listOpen,
   onResizeSidebar,
   onProjectChange,
   onOpenInChat,
+  onOpenSession,
 }: {
   projects: SidebarProject[];
   sessions?: SessionRecord[];
   clientId?: string;
   selectedProjectId: string | null;
+  requestedSelection?: RequestedReviewSelection | null;
   listOpen: boolean;
   onResizeSidebar(event: ReactPointerEvent<HTMLDivElement>): void;
   onProjectChange(id: string): void;
   onOpenInChat?: (input: CodeReviewChatHandoff) => void | Promise<void>;
+  onOpenSession?: (sessionId: string) => void;
 }) {
   const sources = useMemo(
     () => projects.filter(project => project.hasSources).sort((left, right) => left.name.localeCompare(right.name)),
@@ -392,6 +414,8 @@ export function PullRequestsPage({
   const [refreshing, setRefreshing] = useState(false);
   const [backgroundError, setBackgroundError] = useState<string | null>(null);
   const [refreshSequence, setRefreshSequence] = useState(0);
+  const [autoRefreshSeconds, setAutoRefreshSeconds] = useState(30);
+  const [accountsOpen, setAccountsOpen] = useState(false);
   const [query, setQuery] = useState(() =>
     new URLSearchParams(window.location.search).get(URL_QUERY_KEY) ?? '');
   const [menu, setMenu] = useState<ListMenu>(null);
@@ -406,6 +430,7 @@ export function PullRequestsPage({
   const toolbar = useRef<HTMLDivElement>(null);
   const separator = useRef<HTMLDivElement>(null);
   const backFocusKey = useRef<string | null>(null);
+  const handledRequestId = useRef(0);
   const toastSequence = useRef(0);
 
   useEffect(() => {
@@ -484,10 +509,20 @@ export function PullRequestsPage({
     return () => { active = false; };
   }, [sources, refreshSequence]);
 
+  useEffect(() => {
+    let active = true;
+    void window.echora.request<GitHubAccountsSnapshot>('GET', '/github/accounts')
+      .then(snapshot => {
+        if (active) setAutoRefreshSeconds(snapshot.autoRefreshSeconds);
+      })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, []);
+
   useFocusRefresh(() => {
     setRefreshing(true);
     setRefreshSequence(current => current + 1);
-  }, 5 * 60_000);
+  }, autoRefreshSeconds > 0 ? autoRefreshSeconds * 1000 : 0);
 
   useEffect(() => {
     const element = pageRef.current;
@@ -621,6 +656,22 @@ export function PullRequestsPage({
     localStorage.setItem(SELECTION_KEY, JSON.stringify(nextSelection));
     setMobileDetail((pageRef.current?.clientWidth ?? window.innerWidth) < 768);
   }
+
+  useEffect(() => {
+    if (!requestedSelection || requestedSelection.requestId === handledRequestId.current) return;
+    handledRequestId.current = requestedSelection.requestId;
+    const matchedProject = sources.find(project =>
+      requestedSelection.projectPath === project.path
+      || requestedSelection.projectPath.startsWith(`${project.path}/`));
+    const resolvedProjectPath = matchedProject?.path ?? requestedSelection.projectPath;
+    if (matchedProject && matchedProject.id !== selectedProjectId) onProjectChange(matchedProject.id);
+    openSelection({
+      kind: requestedSelection.kind,
+      repository: requestedSelection.repository,
+      number: requestedSelection.number,
+      projectPath: resolvedProjectPath,
+    });
+  }, [requestedSelection, sources, selectedProjectId]);
 
   useEffect(() => {
     if (!pendingReference) return;
@@ -854,6 +905,10 @@ export function PullRequestsPage({
                     setRefreshSequence(value => value + 1);
                     setMenu(null);
                   }}
+                  onConfigureAuth={() => {
+                    setMenu(null);
+                    setAccountsOpen(true);
+                  }}
                   onClear={clearFilters}
                 />
               )}
@@ -960,7 +1015,12 @@ export function PullRequestsPage({
               title={sourceErrorTitle}
               description={firstSourceError ?? 'GitHub is unavailable.'}
             >
-              <button onClick={() => setRefreshSequence(value => value + 1)}>Try again</button>
+              <div className="cr-empty-actions">
+                <button onClick={() => setRefreshSequence(value => value + 1)}>Try again</button>
+                <button className="cr-secondary-btn" onClick={() => setAccountsOpen(true)}>
+                  Configure GitHub token
+                </button>
+              </div>
             </InboxEmpty>
           ) : filteredItems.length === 0 ? (
             <InboxEmpty
@@ -1044,10 +1104,20 @@ export function PullRequestsPage({
             targetProjects={selectionTargetProjects.length ? selectionTargetProjects : [selectedSource.project]}
             sessions={sessions}
             clientId={clientId}
+            autoRefreshSeconds={autoRefreshSeconds}
             pinned={preferences.pinned.includes(itemKey(selection))}
             onTogglePin={() => selectionItem && togglePin(selectionItem)}
             onBack={returnToList}
             onOpenInChat={onOpenInChat}
+            onOpenSession={onOpenSession}
+            onSelectSibling={(kind, number) => {
+              const found = allItems.find(candidate =>
+                candidate.kind === kind
+                && candidate.repository === selection.repository
+                && candidate.number === number);
+              if (found) selectItem(found);
+              else openSelection({ kind, repository: selection.repository, number, projectPath: selection.projectPath });
+            }}
             onSelectStack={number => {
               const item = allItems.find(candidate =>
                 candidate.kind === 'pullRequest'
@@ -1065,6 +1135,17 @@ export function PullRequestsPage({
           </div>
         )}
       </section>
+
+      {accountsOpen && (
+        <GitHubCredentialsDialog
+          onClose={() => setAccountsOpen(false)}
+          onUpdated={snapshot => {
+            setAutoRefreshSeconds(snapshot.autoRefreshSeconds);
+            setRefreshing(true);
+            setRefreshSequence(value => value + 1);
+          }}
+        />
+      )}
 
       {toast && (
         <div className={`cr-toast ${toast.tone}`} role={toast.tone === 'error' ? 'alert' : 'status'}>
@@ -1126,6 +1207,7 @@ function ReviewListMenu({
   onToggleLabel,
   onClose,
   onRefresh,
+  onConfigureAuth,
   onClear,
 }: {
   menu: Exclude<ListMenu, null>;
@@ -1141,6 +1223,7 @@ function ReviewListMenu({
   onToggleLabel(name: string): void;
   onClose(): void;
   onRefresh(): void;
+  onConfigureAuth(): void;
   onClear(): void;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
@@ -1195,6 +1278,10 @@ function ReviewListMenu({
         <button role="menuitem" disabled={refreshing} onClick={onRefresh}>
           <Icon name="review-refresh" size={14} className={refreshing ? 'spin' : ''} />
           <span>{refreshing ? 'Refreshing…' : 'Refresh'}</span>
+        </button>
+        <button role="menuitem" onClick={onConfigureAuth}>
+          <Icon name="markdown-github" size={14} />
+          <span>GitHub API & token…</span>
         </button>
         {activeFilterCount > 0 && (
           <button role="menuitem" onClick={onClear}>
@@ -1448,16 +1535,45 @@ function InboxEmpty({
   );
 }
 
+function buildChatHandoff(
+  detail: PullRequestDetail | GitHubIssueDetail,
+  targetProject: SidebarProject,
+  title: string,
+  text: string,
+): CodeReviewChatHandoff {
+  return {
+    projectId: targetProject.id,
+    projectPath: targetProject.path,
+    repository: detail.repository,
+    title,
+    text,
+    ...(detail.kind === 'issue'
+      ? { issue: { number: detail.number, title: detail.title, url: detail.url } }
+      : {
+          pullRequest: {
+            number: detail.number,
+            title: detail.title,
+            url: detail.url,
+            headRefName: detail.headRefName,
+            baseRefName: detail.baseRefName,
+          },
+        }),
+  };
+}
+
 function CodeReviewDetail({
   selection,
   project,
   targetProjects,
   sessions,
   clientId,
+  autoRefreshSeconds,
   pinned,
   onTogglePin,
   onBack,
   onOpenInChat,
+  onOpenSession,
+  onSelectSibling,
   onSelectStack,
   notify,
 }: {
@@ -1466,17 +1582,25 @@ function CodeReviewDetail({
   targetProjects: SidebarProject[];
   sessions: readonly SessionRecord[];
   clientId: string;
+  autoRefreshSeconds: number;
   pinned: boolean;
   onTogglePin(): void;
   onBack(): void;
   onOpenInChat?: (input: CodeReviewChatHandoff) => void | Promise<void>;
+  onOpenSession?: (sessionId: string) => void;
+  onSelectSibling(kind: ItemKind, number: number): void;
   onSelectStack(number: number): void;
   notify(title: string, description?: string, tone?: Toast['tone']): void;
 }) {
   const [tab, setTab] = useState<DetailTab>('summary');
   const [load, setLoad] = useState<DetailLoad>({ status: 'loading' });
+  const [repoLinks, setRepoLinks] = useState<GitHubLifecycleItem[]>([]);
   const [refresh, setRefresh] = useState(0);
   const [actionsOpen, setActionsOpen] = useState(false);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [reviewEvent, setReviewEvent] = useState<PullRequestReviewEvent>('COMMENT');
+  const [reviewBody, setReviewBody] = useState('');
+  const [reviewSubmitting, setReviewSubmitting] = useState(false);
   const [mergeMethod, setMergeMethod] = useState<PullRequestMergeMethod>('merge');
   const [confirm, setConfirm] = useState<'merge' | 'close' | null>(null);
   const [sideChatQuestion, setSideChatQuestion] = useState<string | null>(null);
@@ -1485,6 +1609,7 @@ function CodeReviewDetail({
   const [targetProjectId, setTargetProjectId] = useState(project.id);
   const [targetMenuOpen, setTargetMenuOpen] = useState(false);
   const actionsRef = useRef<HTMLDivElement>(null);
+  const reviewRef = useRef<HTMLDivElement>(null);
   const targetMenuRef = useRef<HTMLDivElement>(null);
   const loadRef = useRef<DetailLoad>(load);
   loadRef.current = load;
@@ -1496,9 +1621,16 @@ function CodeReviewDetail({
     const request = selection.kind === 'pullRequest'
       ? window.echora.getPullRequest(project.path, selection.number)
       : window.echora.getGitHubIssue(project.path, selection.number);
-    void request.then(detail => {
+    void Promise.all([
+      request,
+      window.echora.request<GitHubLifecycleItem[]>(
+        'GET',
+        `/github/links?${new URLSearchParams({ cwd: project.path })}`,
+      ).catch(() => []),
+    ]).then(([detail, links]) => {
       if (!active) return;
       setLoad({ status: 'ready', detail });
+      setRepoLinks(links);
       setRefreshError(null);
     }).catch(cause => {
       if (!active) return;
@@ -1511,10 +1643,18 @@ function CodeReviewDetail({
     return () => { active = false; };
   }, [project.path, refresh, selection.kind, selection.number]);
 
-  useFocusRefresh(() => setRefresh(current => current + 1), 2 * 60_000);
+  const detail = load.status === 'ready' ? load.detail : null;
+  const pr = detail?.kind === 'pullRequest' ? detail as PullRequestDetail : null;
+  const hasPendingChecks = pr?.state === 'OPEN' && pr.checks.some(check => check.status === 'pending');
+  const adaptiveDetailIntervalMs = autoRefreshSeconds <= 0
+    ? 0
+    : (hasPendingChecks ? Math.min(autoRefreshSeconds, 15) : autoRefreshSeconds) * 1000;
+
+  useFocusRefresh(() => setRefresh(current => current + 1), adaptiveDetailIntervalMs);
 
   useOutsideClose(targetMenuOpen, [targetMenuRef], () => setTargetMenuOpen(false));
   useOutsideClose(actionsOpen, [actionsRef], () => setActionsOpen(false));
+  useOutsideClose(reviewOpen, [reviewRef], () => setReviewOpen(false));
 
   useEffect(() => {
     if (!targetMenuOpen) return;
@@ -1559,8 +1699,6 @@ function CodeReviewDetail({
     return () => document.removeEventListener('keydown', escape);
   }, [actionsOpen]);
 
-  const detail = load.status === 'ready' ? load.detail : null;
-  const pr = detail?.kind === 'pullRequest' ? detail as PullRequestDetail : null;
   const targetProject = targetProjects.find(candidate => candidate.id === targetProjectId)
     ?? targetProjects[0]
     ?? project;
@@ -1614,16 +1752,34 @@ function CodeReviewDetail({
     }
     try {
       const noun = detail.kind === 'issue' ? 'issue' : 'PR';
-      await onOpenInChat({
-        projectId: targetProject.id,
-        title: ask ? `Ask about ${noun} #${detail.number}` : `Review ${noun} #${detail.number}`,
-        text: ask
-          ? `${ask}\n\n${detail.repository} #${detail.number}: ${detail.title}\n${detail.url}`
-          : text,
-      });
+      const title = ask ? `Ask about ${noun} #${detail.number}` : `Review ${noun} #${detail.number}`;
+      const bodyText = ask
+        ? `${ask}\n\n${detail.repository} #${detail.number}: ${detail.title}\n${detail.url}`
+        : text;
+      await onOpenInChat(buildChatHandoff(detail, targetProject, title, bodyText));
       notify('Prepared a chat draft', `${detail.repository} #${detail.number}`, 'success');
     } catch (cause) {
       notify('Could not prepare chat draft', String(cause), 'error');
+    }
+  }
+
+  async function submitReview() {
+    if (!pr || reviewSubmitting) return;
+    if (reviewEvent !== 'APPROVE' && !reviewBody.trim()) {
+      notify('Review body required', 'Provide feedback when requesting changes or leaving a comment.', 'error');
+      return;
+    }
+    setReviewSubmitting(true);
+    try {
+      await window.echora.submitPullRequestReview(project.path, pr.number, reviewEvent, reviewBody.trim() || undefined);
+      setReviewBody('');
+      setReviewOpen(false);
+      notify('Review submitted', undefined, 'success');
+      setRefresh(current => current + 1);
+    } catch (cause) {
+      notify('Could not submit review', String(cause), 'error');
+    } finally {
+      setReviewSubmitting(false);
     }
   }
 
@@ -1757,11 +1913,12 @@ function CodeReviewDetail({
                         setTargetProjectId(candidate.id);
                         setTargetMenuOpen(false);
                         if (detail && onOpenInChat) {
-                          void Promise.resolve(onOpenInChat({
-                            projectId: candidate.id,
-                            title: `Review ${detail.kind === 'issue' ? 'issue' : 'PR'} #${detail.number}`,
-                            text: buildReviewPrompt(detail),
-                          })).then(
+                          void Promise.resolve(onOpenInChat(buildChatHandoff(
+                            detail,
+                            candidate,
+                            `Review ${detail.kind === 'issue' ? 'issue' : 'PR'} #${detail.number}`,
+                            buildReviewPrompt(detail),
+                          ))).then(
                             () => notify('Prepared a chat draft', `${candidate.name} · ${detail.repository} #${detail.number}`, 'success'),
                             cause => notify('Could not prepare chat draft', String(cause), 'error'),
                           );
@@ -1775,6 +1932,61 @@ function CodeReviewDetail({
                   ))}
                 </div>
               ) : null}
+            </div>
+          ) : null}
+          {pr?.state === 'OPEN' ? (
+            <div className="cr-review-picker" ref={reviewRef}>
+              <button
+                type="button"
+                className="cr-agent-button"
+                aria-expanded={reviewOpen}
+                onClick={() => setReviewOpen(value => !value)}
+              >
+                <span>Review</span>
+                <Icon name="chevron-down" size={12} />
+              </button>
+              {reviewOpen && (
+                <div className="cr-review-popover" role="dialog" aria-label="Submit pull request review">
+                  <div className="cr-review-events" role="radiogroup" aria-label="Review decision">
+                    {([
+                      ['COMMENT', 'Comment'],
+                      ['APPROVE', 'Approve'],
+                      ['REQUEST_CHANGES', 'Request changes'],
+                    ] as const).map(([value, label]) => (
+                      <button
+                        key={value}
+                        type="button"
+                        role="radio"
+                        aria-checked={reviewEvent === value}
+                        disabled={reviewSubmitting}
+                        onClick={() => setReviewEvent(value)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <textarea
+                    aria-label="Review comment"
+                    placeholder={reviewEvent === 'APPROVE' ? 'Optional approval note…' : 'Leave review feedback…'}
+                    value={reviewBody}
+                    disabled={reviewSubmitting}
+                    onChange={event => setReviewBody(event.target.value)}
+                  />
+                  <div className="cr-review-submit-row">
+                    <button type="button" disabled={reviewSubmitting} onClick={() => setReviewOpen(false)}>
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className="cr-review-submit-btn"
+                      disabled={reviewSubmitting || (reviewEvent !== 'APPROVE' && !reviewBody.trim())}
+                      onClick={() => void submitReview()}
+                    >
+                      {reviewSubmitting ? 'Submitting…' : 'Submit review'}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           ) : null}
           {pr?.state === 'OPEN' && !pr.isDraft && pr.mergeMethods.length > 0 ? (
@@ -1889,6 +2101,11 @@ function CodeReviewDetail({
             projectName={targetProject.name}
             projectOptions={targetProjects}
             projectId={targetProject.id}
+            sessions={sessions}
+            repoLinks={repoLinks}
+            onLinksChanged={nextLinks => setRepoLinks(nextLinks)}
+            onOpenSession={onOpenSession}
+            onSelectSibling={onSelectSibling}
             onProjectChange={setTargetProjectId}
             onRefresh={() => setRefresh(value => value + 1)}
             notify={notify}
@@ -2053,6 +2270,20 @@ function CodeReviewSideChat({
       title: `Side chat${suffix} · ${detail.repository}#${detail.number}`,
       ...(parentSessionId ? { kind: 'side_chat', parentSessionId } : {}),
     });
+    void window.echora.request('POST', `/sessions/${encodeURIComponent(created.id)}/github/links`, {
+      kind: detail.kind,
+      number: detail.number,
+      ...(detail.kind === 'issue'
+        ? { issueNumber: detail.number, issueTitle: detail.title, issueUrl: detail.url }
+        : {
+            prNumber: detail.number,
+            prTitle: detail.title,
+            prUrl: detail.url,
+            prHeadRef: detail.headRefName,
+            prBaseRef: detail.baseRefName,
+          }),
+      linkSource: 'handoff',
+    }).catch(() => undefined);
     storeHistory(chatIdsRef.current, created.id);
     setSession(created);
     setError(null);
@@ -2239,6 +2470,11 @@ function SummaryTab({
   projectName,
   projectOptions,
   projectId,
+  sessions,
+  repoLinks,
+  onLinksChanged,
+  onOpenSession,
+  onSelectSibling,
   onProjectChange,
   onRefresh,
   notify,
@@ -2253,6 +2489,11 @@ function SummaryTab({
   projectName: string;
   projectOptions?: readonly SidebarProject[];
   projectId?: string;
+  sessions: readonly SessionRecord[];
+  repoLinks: readonly GitHubLifecycleItem[];
+  onLinksChanged(links: GitHubLifecycleItem[]): void;
+  onOpenSession?: (sessionId: string) => void;
+  onSelectSibling(kind: ItemKind, number: number): void;
   onProjectChange?(id: string): void;
   onRefresh(): void;
   notify(title: string, description?: string, tone?: Toast['tone']): void;
@@ -2273,7 +2514,18 @@ function SummaryTab({
             onSelectStack={onSelectStack}
           />
           <div className="cr-summary-mobile-info">
-            <InfoColumn detail={detail} variant="rows" />
+            <InfoColumn
+              detail={detail}
+              variant="rows"
+              projectPath={projectPath}
+              sessions={sessions}
+              repoLinks={repoLinks}
+              onLinksChanged={onLinksChanged}
+              onOpenSession={onOpenSession}
+              onSelectSibling={onSelectSibling}
+              onRefresh={onRefresh}
+              notify={notify}
+            />
           </div>
           <div className="cr-markdown">
             {detail.body.trim()
@@ -2287,7 +2539,18 @@ function SummaryTab({
             notify={notify}
           />
         </main>
-        <InfoColumn detail={detail} variant="column" />
+        <InfoColumn
+          detail={detail}
+          variant="column"
+          projectPath={projectPath}
+          sessions={sessions}
+          repoLinks={repoLinks}
+          onLinksChanged={onLinksChanged}
+          onOpenSession={onOpenSession}
+          onSelectSibling={onSelectSibling}
+          onRefresh={onRefresh}
+          notify={notify}
+        />
       </div>
       <AskComposer
         noun={detail.kind === 'issue' ? 'issue' : 'pull request'}
@@ -2427,15 +2690,225 @@ function ItemHeader({
   );
 }
 
-function InfoColumn({
+function LinkedWorkSection({
   detail,
   variant,
+  projectPath,
+  sessions,
+  repoLinks,
+  onLinksChanged,
+  onOpenSession,
+  onSelectSibling,
+  notify,
 }: {
   detail: PullRequestDetail | GitHubIssueDetail;
   variant: 'column' | 'rows';
+  projectPath: string;
+  sessions: readonly SessionRecord[];
+  repoLinks: readonly GitHubLifecycleItem[];
+  onLinksChanged(links: GitHubLifecycleItem[]): void;
+  onOpenSession?: (sessionId: string) => void;
+  onSelectSibling(kind: ItemKind, number: number): void;
+  notify(title: string, description?: string, tone?: Toast['tone']): void;
+}) {
+  const [selectedSessionId, setSelectedSessionId] = useState('');
+  const [linking, setLinking] = useState(false);
+
+  const matchingLinks = repoLinks.filter(item => (
+    detail.kind === 'issue' ? item.issueNumber === detail.number : item.prNumber === detail.number
+  ));
+  const candidateSessions = sessions.filter(session =>
+    session.kind === 'orchestrator'
+    && (session.cwd === projectPath || session.cwd.startsWith(`${projectPath}/`))
+    && !matchingLinks.some(link => link.sessionId === session.id));
+
+  async function refreshRepoLinks() {
+    const next = await window.echora.request<GitHubLifecycleItem[]>(
+      'GET',
+      `/github/links?${new URLSearchParams({ cwd: projectPath })}`,
+    );
+    onLinksChanged(next);
+  }
+
+  async function linkSession() {
+    if (!selectedSessionId || linking) return;
+    setLinking(true);
+    try {
+      await window.echora.request<SessionEnvironmentSnapshot>(
+        'POST',
+        `/sessions/${encodeURIComponent(selectedSessionId)}/github/links`,
+        {
+          kind: detail.kind,
+          number: detail.number,
+          ...(detail.kind === 'issue'
+            ? { issueNumber: detail.number, issueTitle: detail.title, issueUrl: detail.url }
+            : {
+                prNumber: detail.number,
+                prTitle: detail.title,
+                prUrl: detail.url,
+                prHeadRef: detail.headRefName,
+                prBaseRef: detail.baseRefName,
+              }),
+          linkSource: 'manual',
+        },
+      );
+      setSelectedSessionId('');
+      await refreshRepoLinks();
+      notify('Session linked', undefined, 'success');
+    } catch (cause) {
+      notify('Could not link session', String(cause), 'error');
+    } finally {
+      setLinking(false);
+    }
+  }
+
+  async function unlink(item: GitHubLifecycleItem) {
+    if (linking) return;
+    setLinking(true);
+    try {
+      await window.echora.request(
+        'POST',
+        `/sessions/${encodeURIComponent(item.sessionId)}/github/links/${encodeURIComponent(item.id)}/unlink`,
+      );
+      await refreshRepoLinks();
+      notify('Link removed');
+    } catch (cause) {
+      notify('Could not unlink', String(cause), 'error');
+    } finally {
+      setLinking(false);
+    }
+  }
+
+  return (
+    <InfoSection variant={variant} label="Linked work" icon="pull-request">
+      <div className="cr-linked-work">
+        {matchingLinks.length === 0 ? (
+          <span className="cr-info-muted">No linked sessions yet</span>
+        ) : (
+          matchingLinks.map(item => (
+            <div className="cr-linked-card" key={item.id}>
+              <div className="cr-linked-row">
+                <button
+                  type="button"
+                  className="cr-linked-session"
+                  disabled={!onOpenSession}
+                  onClick={() => onOpenSession?.(item.sessionId)}
+                  title={item.sessionTitle}
+                >
+                  <span className="truncate">{item.sessionTitle}</span>
+                </button>
+                <span className={`cr-lifecycle-badge tone-${lifecycleStageTone(item.stage)}`}>
+                  {lifecycleStageLabel(item.stage)}
+                </span>
+                <button
+                  type="button"
+                  className="cr-linked-unlink"
+                  aria-label={`Unlink ${item.sessionTitle}`}
+                  disabled={linking}
+                  onClick={() => void unlink(item)}
+                >
+                  <Icon name="pr-close" size={11} />
+                </button>
+              </div>
+              <div className="cr-linked-meta">
+                {item.branch && <span className="truncate">{item.branch}</span>}
+                {detail.kind === 'issue' && item.prNumber !== null && (
+                  <button
+                    type="button"
+                    className="cr-linked-sibling"
+                    onClick={() => onSelectSibling('pullRequest', item.prNumber!)}
+                  >
+                    PR #{item.prNumber} · {item.prState}
+                  </button>
+                )}
+                {detail.kind === 'pullRequest' && item.issueNumber !== null && (
+                  <button
+                    type="button"
+                    className="cr-linked-sibling"
+                    onClick={() => onSelectSibling('issue', item.issueNumber!)}
+                  >
+                    Issue #{item.issueNumber}
+                  </button>
+                )}
+              </div>
+            </div>
+          ))
+        )}
+        {candidateSessions.length > 0 && (
+          <div className="cr-link-session-row">
+            <select
+              aria-label="Link session"
+              value={selectedSessionId}
+              disabled={linking}
+              onChange={event => setSelectedSessionId(event.target.value)}
+            >
+              <option value="">Link a session…</option>
+              {candidateSessions.map(session => (
+                <option key={session.id} value={session.id}>
+                  {session.title}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={!selectedSessionId || linking}
+              onClick={() => void linkSession()}
+            >
+              Link
+            </button>
+          </div>
+        )}
+      </div>
+    </InfoSection>
+  );
+}
+
+function InfoColumn({
+  detail,
+  variant,
+  projectPath,
+  sessions,
+  repoLinks,
+  onLinksChanged,
+  onOpenSession,
+  onSelectSibling,
+  onRefresh,
+  notify,
+}: {
+  detail: PullRequestDetail | GitHubIssueDetail;
+  variant: 'column' | 'rows';
+  projectPath: string;
+  sessions: readonly SessionRecord[];
+  repoLinks: readonly GitHubLifecycleItem[];
+  onLinksChanged(links: GitHubLifecycleItem[]): void;
+  onOpenSession?: (sessionId: string) => void;
+  onSelectSibling(kind: ItemKind, number: number): void;
+  onRefresh(): void;
+  notify(title: string, description?: string, tone?: Toast['tone']): void;
 }) {
   const [allChecks, setAllChecks] = useState(false);
   const [rowsChecksOpen, setRowsChecksOpen] = useState(false);
+  const [reviewerOpen, setReviewerOpen] = useState(false);
+  const [reviewerInput, setReviewerInput] = useState('');
+  const [requestingReviewers, setRequestingReviewers] = useState(false);
+
+  async function requestReviewers() {
+    const logins = reviewerInput.split(/[,\s]+/).map(value => value.trim()).filter(Boolean);
+    if (!logins.length || requestingReviewers) return;
+    setRequestingReviewers(true);
+    try {
+      await window.echora.requestGitHubReviewers(projectPath, detail.number, logins);
+      setReviewerInput('');
+      setReviewerOpen(false);
+      notify('Reviewers requested', logins.join(', '), 'success');
+      onRefresh();
+    } catch (cause) {
+      notify('Could not request reviewers', String(cause), 'error');
+    } finally {
+      setRequestingReviewers(false);
+    }
+  }
+
   if (detail.kind === 'issue') {
     return (
       <aside className={`cr-info-column ${variant}`} aria-label="Details">
@@ -2448,6 +2921,24 @@ function InfoColumn({
         <InfoSection variant={variant} label="Comments" icon="pr-meta-comments">
           {detail.commentCount === 0 ? 'No comments' : `${detail.commentCount} ${detail.commentCount === 1 ? 'comment' : 'comments'}`}
         </InfoSection>
+        <LinkedWorkSection
+          detail={detail}
+          variant={variant}
+          projectPath={projectPath}
+          sessions={sessions}
+          repoLinks={repoLinks}
+          onLinksChanged={onLinksChanged}
+          onOpenSession={onOpenSession}
+          onSelectSibling={onSelectSibling}
+          notify={notify}
+        />
+        {detail.syncedAt && (
+          <InfoSection variant={variant} label="Sync" icon="review-refresh">
+            <span className="cr-info-muted">
+              {detail.source === 'api' ? 'Direct API' : 'gh CLI'} · {relativeTime(detail.syncedAt)} ago
+            </span>
+          </InfoSection>
+        )}
       </aside>
     );
   }
@@ -2493,11 +2984,44 @@ function InfoColumn({
           : `${detail.comments.length} ${detail.comments.length === 1 ? 'comment' : 'comments'}`}
       </InfoSection>
       <InfoSection variant={variant} label="Reviews" icon="pr-meta-reviewers">
-        <span className="cr-review-value">
-          {detail.reviewers.length === 0
-            ? <span className="cr-info-muted">No reviews</span>
-            : `${detail.reviewDecision === 'APPROVED' ? 'Approved · ' : detail.reviewDecision === 'CHANGES_REQUESTED' ? 'Changes requested · ' : ''}${detail.reviewers.map(actorLabel).join(', ')}`}
-        </span>
+        <div className="cr-reviews-block">
+          <span className="cr-review-value">
+            {detail.reviewers.length === 0
+              ? <span className="cr-info-muted">No reviews</span>
+              : `${detail.reviewDecision === 'APPROVED' ? 'Approved · ' : detail.reviewDecision === 'CHANGES_REQUESTED' ? 'Changes requested · ' : ''}${detail.reviewers.map(actorLabel).join(', ')}`}
+          </span>
+          {detail.state === 'OPEN' && (
+            reviewerOpen ? (
+              <form
+                className="cr-reviewer-form"
+                onSubmit={event => {
+                  event.preventDefault();
+                  void requestReviewers();
+                }}
+              >
+                <input
+                  aria-label="Reviewer logins"
+                  placeholder="username1, username2"
+                  value={reviewerInput}
+                  disabled={requestingReviewers}
+                  onChange={event => setReviewerInput(event.target.value)}
+                />
+                <button type="submit" disabled={!reviewerInput.trim() || requestingReviewers}>
+                  {requestingReviewers ? '…' : 'Request'}
+                </button>
+                <button type="button" onClick={() => setReviewerOpen(false)}>Cancel</button>
+              </form>
+            ) : (
+              <button
+                type="button"
+                className="cr-request-reviewer-btn"
+                onClick={() => setReviewerOpen(true)}
+              >
+                + Request reviewers
+              </button>
+            )
+          )}
+        </div>
       </InfoSection>
       <InfoSection variant={variant} label="Checks" icon="pr-meta-checks">
         {detail.checks.length === 0 ? (
@@ -2525,6 +3049,24 @@ function InfoColumn({
           </div>
         )}
       </InfoSection>
+      <LinkedWorkSection
+        detail={detail}
+        variant={variant}
+        projectPath={projectPath}
+        sessions={sessions}
+        repoLinks={repoLinks}
+        onLinksChanged={onLinksChanged}
+        onOpenSession={onOpenSession}
+        onSelectSibling={onSelectSibling}
+        notify={notify}
+      />
+      {detail.syncedAt && (
+        <InfoSection variant={variant} label="Sync" icon="review-refresh">
+          <span className="cr-info-muted">
+            {detail.source === 'api' ? 'Direct API' : 'gh CLI'} · {relativeTime(detail.syncedAt)} ago
+          </span>
+        </InfoSection>
+      )}
     </aside>
   );
 }
@@ -2611,6 +3153,10 @@ function CommentsSection({
               key={entry.id}
               comment={entry}
               open={index >= comments.length - 2}
+              projectPath={projectPath}
+              prNumber={detail.kind === 'pullRequest' ? detail.number : null}
+              onRefresh={onRefresh}
+              notify={notify}
             />
           ))}
         </div>
@@ -2642,10 +3188,53 @@ function CommentsSection({
 function CommentRow({
   comment,
   open,
+  projectPath,
+  prNumber,
+  onRefresh,
+  notify,
 }: {
   comment: GitHubComment;
   open: boolean;
+  projectPath: string;
+  prNumber: number | null;
+  onRefresh(): void;
+  notify(title: string, description?: string, tone?: Toast['tone']): void;
 }) {
+  const [replyOpen, setReplyOpen] = useState(false);
+  const [replyText, setReplyText] = useState('');
+  const [pending, setPending] = useState(false);
+
+  async function sendReply() {
+    const body = replyText.trim();
+    if (!body || !prNumber || pending) return;
+    setPending(true);
+    try {
+      await window.echora.replyToGitHubReviewComment(projectPath, prNumber, comment.id, body);
+      setReplyText('');
+      setReplyOpen(false);
+      notify('Reply posted', undefined, 'success');
+      onRefresh();
+    } catch (cause) {
+      notify('Could not post reply', String(cause), 'error');
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function toggleThread() {
+    if (!comment.threadId || pending) return;
+    setPending(true);
+    try {
+      await window.echora.setPullRequestReviewThreadResolved(projectPath, comment.threadId, !comment.isResolved);
+      notify(comment.isResolved ? 'Thread reopened' : 'Thread resolved', undefined, 'success');
+      onRefresh();
+    } catch (cause) {
+      notify('Could not update thread', String(cause), 'error');
+    } finally {
+      setPending(false);
+    }
+  }
+
   return (
     <details className={`cr-comment ${comment.isResolved ? 'is-resolved' : ''}`} open={open}>
       <summary>
@@ -2653,6 +3242,11 @@ function CommentRow({
         <strong>{actorLabel(comment.author)}</strong>
         <span>{relativeTime(comment.createdAt)} ago</span>
         {comment.path && <span className="cr-comment-path">{comment.path}{comment.line ? `:${comment.line}` : ''}</span>}
+        {comment.isResolved !== null && (
+          <span className={`cr-thread-pill ${comment.isResolved ? 'is-resolved' : ''}`}>
+            {comment.isResolved ? 'Resolved' : 'Unresolved'}
+          </span>
+        )}
         <Icon name="chevron-down" size={14} />
       </summary>
       <div className="cr-comment-body">
@@ -2662,7 +3256,40 @@ function CommentRow({
           <button onClick={() => comment.url && void window.echora.openExternal(comment.url)} disabled={!comment.url}>
             <Icon name="review-open-browser" size={12} /> Open on GitHub
           </button>
+          {prNumber !== null && comment.path && (
+            <button type="button" onClick={() => setReplyOpen(value => !value)}>
+              Reply
+            </button>
+          )}
+          {comment.threadId && (
+            <button type="button" disabled={pending} onClick={() => void toggleThread()}>
+              {comment.isResolved ? 'Unresolve' : 'Resolve'}
+            </button>
+          )}
         </div>
+        {replyOpen && (
+          <form
+            className="cr-inline-reply"
+            onSubmit={event => {
+              event.preventDefault();
+              void sendReply();
+            }}
+          >
+            <textarea
+              aria-label="Reply to review comment"
+              placeholder="Write a reply…"
+              value={replyText}
+              disabled={pending}
+              onChange={event => setReplyText(event.target.value)}
+            />
+            <div className="cr-inline-reply-actions">
+              <button type="button" disabled={pending} onClick={() => setReplyOpen(false)}>Cancel</button>
+              <button type="submit" className="cr-review-submit-btn" disabled={!replyText.trim() || pending}>
+                {pending ? 'Sending…' : 'Reply'}
+              </button>
+            </div>
+          </form>
+        )}
       </div>
     </details>
   );
@@ -3200,6 +3827,49 @@ function ConfirmDialog({
                 ? stack ? 'Merge stack' : 'Merge pull request'
                 : 'Close pull request'}
           </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function GitHubCredentialsDialog({
+  onClose,
+  onUpdated,
+}: {
+  onClose(): void;
+  onUpdated(snapshot: GitHubAccountsSnapshot): void;
+}) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !isImageViewerOverlayOpen()) onClose();
+    };
+    document.addEventListener('keydown', escape);
+    return () => document.removeEventListener('keydown', escape);
+  }, [onClose]);
+  return (
+    <div
+      className="cr-dialog-overlay"
+      onPointerDown={event => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={dialogRef}
+        className="cr-dialog cr-auth-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="cr-auth-dialog-title"
+        onKeyDown={event => trapDialogTab(event, dialogRef.current, 'button:not([disabled]), input:not([disabled]), select:not([disabled])')}
+      >
+        <button className="cr-dialog-close" aria-label="Close" onClick={onClose}>
+          <Icon name="close-dialog" size={14} />
+        </button>
+        <h2 id="cr-auth-dialog-title">GitHub API 与凭据配置</h2>
+        <p>配置独立 GitHub Token，直接在桌面端同步仓库、CI 检查状态与评审线程，或调整后台刷新频率。</p>
+        <div className="cr-auth-dialog-body">
+          <GitHubAccountPanel onUpdated={onUpdated} />
         </div>
       </div>
     </div>

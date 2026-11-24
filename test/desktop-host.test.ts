@@ -24,7 +24,14 @@ test('desktop boundary permits supported API routes and rejects alternate origin
   for (const path of ['/sessions', '/sessions/search?q=sidebar', `/sessions/${sessionId}/delete`,
     `/sessions/${sessionId}/workspace/file?path=src%2Fmain.ts`, '/account', '/account/login', '/account/login/cancel',
     '/account/login/respond', '/account/logout', '/tasks', '/usage?clientId=desktop',
-    '/workspace/summary?cwd=%2Ftmp%2Fproject', `/sessions/${sessionId}/workspace/summary`]) {
+    '/workspace/summary?cwd=%2Ftmp%2Fproject', `/sessions/${sessionId}/workspace/summary`,
+    '/github/accounts', '/github/accounts/token', '/github/accounts/import-gh', '/github/accounts/logout',
+    '/github/preferences', '/github/inbox?cwd=%2Ftmp%2Fproject', '/github/pull-request?cwd=%2Ftmp%2Fproject&number=42',
+    '/github/pull-request/diff?cwd=%2Ftmp%2Fproject&number=42', '/github/pull-request/action',
+    '/github/issue?cwd=%2Ftmp%2Fproject&number=7', '/github/comment', '/github/review/submit',
+    '/github/review/reply', '/github/review/thread', '/github/review/request',
+    '/github/links?cwd=%2Ftmp%2Fproject', `/sessions/${sessionId}/environment`,
+    `/sessions/${sessionId}/github/links`, `/sessions/${sessionId}/github/links/link-1/unlink`]) {
     assert.equal(desktopRequestSchema.safeParse({ method: 'GET', path }).success, true, path);
   }
   for (const path of ['https://example.com/sessions', '//example.com/sessions', '/shutdown', '/sessions/../shutdown', '/sessions\\..\\shutdown']) {

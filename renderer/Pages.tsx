@@ -10,6 +10,7 @@ import { z } from 'zod';
 import type { SessionRecord } from '../src/domain.js';
 import type { DesktopBootstrap } from '../desktop/contracts.js';
 import { fontSizeRanges, readFontSize, type ThemeMode } from './theme';
+import { GitHubAccountPanel } from './GitHubAccountPanel';
 import { Icon } from './Icon';
 import './pages.css';
 
@@ -383,6 +384,10 @@ interface SettingsProps {
   session: SessionRecord | null;
   environmentDefaultOpen: boolean;
   onEnvironmentDefaultOpenChange(value: boolean): void;
+  environmentShowRepository?: boolean;
+  onEnvironmentShowRepositoryChange?(value: boolean): void;
+  environmentShowPullRequest?: boolean;
+  onEnvironmentShowPullRequestChange?(value: boolean): void;
   onOpenArchived(): void;
 }
 
@@ -444,6 +449,10 @@ export function SettingsPage({
   session,
   environmentDefaultOpen,
   onEnvironmentDefaultOpenChange,
+  environmentShowRepository = true,
+  onEnvironmentShowRepositoryChange,
+  environmentShowPullRequest = true,
+  onEnvironmentShowPullRequestChange,
   onOpenArchived,
 }: SettingsProps) {
   const [page, setPage] = useState('general');
@@ -693,27 +702,34 @@ export function SettingsPage({
                       label: 'Repository',
                       description:
                         'Show the GitHub repository link. The git block always stays visible.',
-                      unavailable: 'GitHub 仓库面板将在第 3 阶段接入',
+                      checked: environmentShowRepository,
+                      onChange: onEnvironmentShowRepositoryChange,
+                      unavailable: undefined,
                     },
                     {
                       label: 'Pull request',
                       description: 'Show pull requests attached to this chat and their checks.',
-                      unavailable: 'Pull request 面板将在第 3 阶段接入',
+                      checked: environmentShowPullRequest,
+                      onChange: onEnvironmentShowPullRequestChange,
+                      unavailable: undefined,
                     },
                     {
                       label: 'Editor',
                       description: 'Show Editor view and the Open in editor picker.',
+                      checked: false,
+                      onChange: undefined,
                       unavailable: '外部编辑器选择器将在后续阶段接入；当前可在文件标签中查看文件',
                     },
                   ].map((item) => (
                     <SettingsRow key={item.label} label={item.label} description={item.description}>
                       <button
-                        className="reference-switch"
+                        className={`reference-switch ${item.checked ? 'selected' : ''}`}
                         role="switch"
                         aria-label={item.label}
-                        aria-checked={false}
-                        disabled
+                        aria-checked={item.checked}
+                        disabled={!item.onChange}
                         title={item.unavailable}
+                        onClick={() => item.onChange?.(!item.checked)}
                       />
                     </SettingsRow>
                   ))}
@@ -756,13 +772,18 @@ export function SettingsPage({
                 </div>
               </section>
             </>
+          ) : page === 'git' ? (
+            <>
+              <GitHubAccountPanel />
+              <div className="reference-state-card">
+                Git 操作在当前项目目录执行。右侧 Diff 可查看工作区与暂存区的改动。
+              </div>
+            </>
           ) : (
             <div className="reference-state-card">
               {page === 'personalization'
                 ? '个性化配置将在后续功能阶段接入。'
-                : page === 'hooks'
-                  ? '当前项目的扩展与钩子沿用 Pi 配置。'
-                  : 'Git 操作在当前项目目录执行。右侧 Diff 可查看工作区与暂存区的改动。'}
+                : '当前项目的扩展与钩子沿用 Pi 配置。'}
             </div>
           )}
         </div>

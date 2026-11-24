@@ -26,6 +26,7 @@ const defaultThinkingLevel: PiThinkingLevel = 'medium';
 
 export class Runtime {
   readonly events = new EventEmitter();
+  readonly globalEvents = new EventEmitter();
   private readonly modelCatalog: Promise<ModelRuntime>;
   private readonly workers = new Map<string, Promise<WorkerClient>>();
   private readonly readyWorkers = new Map<string, WorkerClient>();
@@ -39,6 +40,7 @@ export class Runtime {
 
   constructor(readonly store: Store, private readonly dataDir: string, private readonly agentDir: string) {
     this.events.setMaxListeners(0);
+    this.globalEvents.setMaxListeners(0);
     this.modelCatalog = ModelRuntime.create({
       authPath: join(agentDir, 'auth.json'),
       modelsPath: join(agentDir, 'models.json'),
@@ -307,6 +309,7 @@ export class Runtime {
       this.abortRequests.delete(task.id);
     }
     this.events.emit(task.sessionId, event);
+    this.globalEvents.emit('event', event);
     return event.data as TaskRecord;
   }
 
@@ -403,5 +406,6 @@ export class Runtime {
     await Promise.all(this.drains.values());
     await (await this.modelCatalog).settleCredentialWrites();
     this.events.removeAllListeners();
+    this.globalEvents.removeAllListeners();
   }
 }

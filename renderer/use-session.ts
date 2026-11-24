@@ -9,16 +9,18 @@ interface SessionFeed extends ConversationView {
   error: string | null;
   status: StreamStatus | null;
   lastListUpdateId: number | null;
+  lastGitHubUpdateId: number | null;
 }
 
 interface CachedConversation {
   projector: ConversationProjector;
   cursor: number;
   lastListUpdateId: number | null;
+  lastGitHubUpdateId: number | null;
 }
 
 const emptyFeed: SessionFeed = {
-  id: null, entries: [], tasks: [], loading: false, error: null, status: null, lastListUpdateId: null,
+  id: null, entries: [], tasks: [], loading: false, error: null, status: null, lastListUpdateId: null, lastGitHubUpdateId: null,
 };
 const recentSessionLimit = 5;
 
@@ -47,7 +49,9 @@ export function useSession(sessionId: string | null) {
     const cached = cache.current.get(sessionId);
     setFeed({
       ...emptyFeed, id: sessionId, loading: !cached,
-      ...cached?.projector.view(), lastListUpdateId: cached?.lastListUpdateId ?? null,
+      ...cached?.projector.view(),
+      lastListUpdateId: cached?.lastListUpdateId ?? null,
+      lastGitHubUpdateId: cached?.lastGitHubUpdateId ?? null,
     });
 
     async function connect(id: string) {
@@ -61,8 +65,16 @@ export function useSession(sessionId: string | null) {
           projector: new ConversationProjector(history),
           cursor: history.cursor,
           lastListUpdateId: history.lastListUpdateId,
+          lastGitHubUpdateId: null,
         };
-        setFeed({ ...emptyFeed, id, entries: history.entries, tasks: history.tasks, lastListUpdateId: history.lastListUpdateId });
+        setFeed({
+          ...emptyFeed,
+          id,
+          entries: history.entries,
+          tasks: history.tasks,
+          lastListUpdateId: history.lastListUpdateId,
+          lastGitHubUpdateId: null,
+        });
       }
 
       cache.current.delete(id);
@@ -76,11 +88,13 @@ export function useSession(sessionId: string | null) {
           const changed = openConversation.projector.apply(event);
           openConversation.cursor = event.id;
           const listChanged = updatesConversationList(event);
+          const githubChanged = event.type === 'session.github_updated';
           if (listChanged) openConversation.lastListUpdateId = event.id;
-          if (!changed && !listChanged) return;
+          if (githubChanged) openConversation.lastGitHubUpdateId = event.id;
+          if (!changed && !listChanged && !githubChanged) return;
           const view = changed ? openConversation.projector.view() : {};
-          const { lastListUpdateId } = openConversation;
-          setFeed(current => current.id === id ? { ...current, ...view, lastListUpdateId } : current);
+          const { lastListUpdateId, lastGitHubUpdateId } = openConversation;
+          setFeed(current => current.id === id ? { ...current, ...view, lastListUpdateId, lastGitHubUpdateId } : current);
         } catch (error) {
           cache.current.delete(id);
           unsubscribe?.();

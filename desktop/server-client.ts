@@ -21,7 +21,7 @@ export const desktopRequestSchema = z.object({
   path: z.string().max(40_000).refine(path => {
     if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\') || path.includes('#')) return false;
     const url = new URL(path, 'http://localhost');
-    return /^\/(sessions(?:\/[^/]+(?:\/(?:tasks|prompts|continue|compact|handoff|delete|model|terminal(?:\/[^/]+\/stop)?|events|workspace\/(?:tree|summary|file|search|diff)))?)?|workspace\/(?:tree|summary|file|search)|tasks(?:\/[^/]+(?:\/abort)?)?|account(?:\/(?:login(?:\/(?:cancel|respond))?|logout))?|models|usage|health)$/.test(url.pathname);
+    return /^\/(sessions(?:\/[^/]+(?:\/(?:tasks|prompts|continue|compact|handoff|delete|model|environment|github\/links(?:\/[^/]+\/unlink)?|terminal(?:\/[^/]+\/stop)?|events|workspace\/(?:tree|summary|file|search|diff)))?)?|workspace\/(?:tree|summary|file|search)|tasks(?:\/[^/]+(?:\/abort)?)?|account(?:\/(?:login(?:\/(?:cancel|respond))?|logout))?|github\/(?:accounts(?:\/(?:token|import-gh|logout))?|preferences|inbox|pull-request(?:\/(?:diff|action))?|issue|comment|review\/(?:submit|reply|thread|request)|links)|models|usage|health)$/.test(url.pathname);
   }, 'Unsupported desktop API path'),
   body: z.unknown().optional(),
 }).strict();

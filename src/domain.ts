@@ -113,3 +113,277 @@ export interface UsageSummary extends UsageTotals {
   model: string;
   requests: number;
 }
+
+export interface GitHubActor {
+  login: string;
+  name: string | null;
+  avatarUrl: string | null;
+}
+
+export interface GitHubLabel {
+  name: string;
+  color: string | null;
+}
+
+export interface GitHubCheck {
+  name: string;
+  status: 'success' | 'failure' | 'pending' | 'neutral' | 'skipped';
+  url: string | null;
+}
+
+export interface GitHubComment {
+  id: string;
+  author: GitHubActor | null;
+  body: string;
+  createdAt: string;
+  updatedAt: string | null;
+  url: string | null;
+  kind: 'comment' | 'review';
+  path: string | null;
+  line: number | null;
+  reviewState: 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' | null;
+  threadId: string | null;
+  isResolved: boolean | null;
+}
+
+export interface GitHubCommit {
+  oid: string;
+  headline: string;
+  author: string | null;
+  committedDate: string;
+}
+
+export interface GitHubChangedFile {
+  path: string;
+  additions: number;
+  deletions: number;
+}
+
+export interface PullRequestStackEntry {
+  number: number;
+  title: string;
+  url: string;
+  state: 'OPEN' | 'CLOSED' | 'MERGED';
+  isDraft: boolean;
+  headRefName: string;
+  baseRefName: string;
+}
+
+export interface PullRequestStack {
+  position: number;
+  size: number;
+  baseBranch: string;
+  entries: PullRequestStackEntry[];
+}
+
+export interface PullRequestSummary {
+  number: number;
+  title: string;
+  url: string;
+  state: 'OPEN' | 'CLOSED' | 'MERGED';
+  isDraft: boolean;
+  author: string | null;
+  createdAt: string;
+  updatedAt: string;
+  headRefName: string;
+  baseRefName: string;
+  headRefOid?: string | null;
+  stack?: PullRequestStack;
+}
+
+export type PullRequestList =
+  | { status: 'ready'; repository: string; items: PullRequestSummary[] }
+  | { status: 'unavailable'; reason: 'not-repository' | 'no-origin' };
+
+export type PullRequestMergeMethod = 'merge' | 'squash' | 'rebase';
+export type PullRequestAction = 'merge' | 'ready' | 'draft' | 'close' | 'reopen';
+export type PullRequestReviewEvent = 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT';
+
+export interface PullRequestDetail extends PullRequestSummary {
+  kind: 'pullRequest';
+  repository: string;
+  actor: GitHubActor | null;
+  commentCount: number;
+  body: string;
+  closedAt: string | null;
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN';
+  mergeStateStatus: string | null;
+  mergeMethods: PullRequestMergeMethod[];
+  labels: GitHubLabel[];
+  assignees: GitHubActor[];
+  reviewers: GitHubActor[];
+  reviewDecision: 'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED' | null;
+  checks: GitHubCheck[];
+  commits: GitHubCommit[];
+  comments: GitHubComment[];
+  commentsIncomplete?: boolean;
+  stackMetadataIncomplete?: boolean;
+  files: GitHubChangedFile[];
+  source?: 'api' | 'gh';
+  syncedAt?: string;
+}
+
+export interface GitHubIssueSummary {
+  kind: 'issue';
+  repository: string;
+  number: number;
+  title: string;
+  url: string;
+  state: 'OPEN' | 'CLOSED';
+  stateReason?: 'COMPLETED' | 'NOT_PLANNED' | 'REOPENED' | null;
+  author: GitHubActor | null;
+  createdAt: string;
+  updatedAt: string;
+  closedAt: string | null;
+  labels: GitHubLabel[];
+  assignees: GitHubActor[];
+  commentCount: number;
+  viewerInvolved?: boolean;
+  viewerReviewRequested?: boolean;
+  viewerAuthored?: boolean;
+  viewerAssigned?: boolean;
+}
+
+export interface GitHubIssueDetail extends GitHubIssueSummary {
+  body: string;
+  comments: GitHubComment[];
+  source?: 'api' | 'gh';
+  syncedAt?: string;
+}
+
+export type PullRequestListItem = PullRequestSummary & {
+  kind: 'pullRequest';
+  repository: string;
+  actor: GitHubActor | null;
+  labels: GitHubLabel[];
+  commentCount: number;
+  viewerInvolved?: boolean;
+  viewerReviewRequested?: boolean;
+  viewerAuthored?: boolean;
+  viewerAssigned?: boolean;
+};
+
+export type GitHubInboxItem =
+  | (Omit<GitHubIssueSummary, 'kind'> & { kind: 'issue' })
+  | PullRequestListItem;
+
+export type GitHubInboxList =
+  | {
+      status: 'ready';
+      repository: string;
+      viewer: string | null;
+      items: GitHubInboxItem[];
+      warnings?: string[];
+      truncated?: string[];
+      source?: 'api' | 'gh';
+      syncedAt?: string;
+    }
+  | { status: 'unavailable'; reason: 'not-repository' | 'no-origin' };
+
+export interface PullRequestDiff {
+  repository: string;
+  patch: string;
+  truncated: boolean;
+}
+
+export type GitHubTransportPreference = 'auto' | 'api' | 'gh';
+
+export interface GitHubHostAccount {
+  host: string;
+  source: 'token' | 'env' | 'gh' | 'none';
+  hasStoredToken: boolean;
+  login: string | null;
+  name: string | null;
+  avatarUrl: string | null;
+  label: string | null;
+  scopes: string[];
+  updatedAt: string | null;
+  error: string | null;
+}
+
+export interface GitHubAccountsSnapshot {
+  transport: GitHubTransportPreference;
+  autoRefreshSeconds: number;
+  hosts: GitHubHostAccount[];
+}
+
+export type GitHubLifecycleStage =
+  | 'linked'
+  | 'in_progress'
+  | 'failed'
+  | 'changes_ready'
+  | 'pr_draft'
+  | 'checks_pending'
+  | 'checks_failed'
+  | 'ready_to_merge'
+  | 'merged'
+  | 'closed';
+
+export interface GitHubChecksSummary {
+  total: number;
+  success: number;
+  failure: number;
+  pending: number;
+  neutral: number;
+  skipped: number;
+  items: GitHubCheck[];
+}
+
+export type GitHubLinkSource = 'manual' | 'handoff' | 'branch' | 'closing_reference';
+
+export interface GitHubSessionLinkRecord {
+  id: string;
+  sessionId: string;
+  repository: string;
+  host: string;
+  issueNumber: number | null;
+  issueTitle: string | null;
+  issueUrl: string | null;
+  issueState: 'OPEN' | 'CLOSED' | null;
+  prNumber: number | null;
+  prTitle: string | null;
+  prUrl: string | null;
+  prState: 'OPEN' | 'CLOSED' | 'MERGED' | null;
+  prIsDraft: boolean;
+  prHeadRef: string | null;
+  prBaseRef: string | null;
+  prHeadOid: string | null;
+  prMergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN' | null;
+  prReviewDecision: 'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED' | null;
+  checksSummary: GitHubChecksSummary | null;
+  commentCount: number;
+  commitCount: number;
+  linkSource: GitHubLinkSource;
+  createdAt: string;
+  updatedAt: string;
+  syncedAt: string | null;
+}
+
+export interface GitHubLifecycleItem extends GitHubSessionLinkRecord {
+  sessionTitle: string;
+  sessionKind: SessionRecord['kind'];
+  sessionCwd: string;
+  branch: string | null;
+  dirtyFileCount: number;
+  taskStatus: TaskStatus | null;
+  taskTitle: string | null;
+  stage: GitHubLifecycleStage;
+}
+
+export interface SessionEnvironmentSnapshot {
+  sessionId: string;
+  device: { id: string; name: string; platform: string; mode: 'local' | 'device' };
+  cwd: string;
+  git: {
+    isRepository: boolean;
+    rootPath: string | null;
+    currentBranch: string | null;
+    dirtyFileCount: number;
+  };
+  repository: { host: string; label: string; url: string } | null;
+  links: GitHubLifecycleItem[];
+  syncedAt: string;
+}

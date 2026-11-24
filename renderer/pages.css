@@ -821,3 +821,89 @@
     transition: none;
   }
 }
+
+.github-account-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.github-account-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, #16803c 35%, var(--ref-border));
+  border-radius: 14px;
+  background: color-mix(in srgb, #16803c 10%, var(--ref-settings-panel));
+  color: #16803c;
+  font-size: round(nearest, calc(13px * var(--ui-font-size, 14px) / 14px), 1px);
+}
+
+[data-theme='dark'] .github-account-status {
+  color: #66d48b;
+}
+
+.github-transport-pills {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--ref-border);
+  border-radius: 10px;
+  background: var(--ref-control-soft, var(--ref-surface));
+}
+
+.github-transport-pills button {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: round(nearest, calc(12px * var(--ui-font-size, 14px) / 14px), 1px);
+  color: var(--ref-text-secondary);
+}
+
+.github-transport-pills button.selected {
+  background: var(--ref-sidebar-hover);
+  color: var(--ref-text);
+  font-weight: 500;
+}
+
+.github-refresh-select,
+.github-token-form input {
+  height: 30px;
+  min-width: 180px;
+  padding: 0 10px;
+  border: 1px solid var(--ref-border);
+  border-radius: 10px;
+  background: var(--ref-control-soft, var(--ref-surface));
+  color: var(--ref-text);
+  font-size: round(nearest, calc(13px * var(--ui-font-size, 14px) / 14px), 1px);
+}
+
+.github-token-form input {
+  width: 240px;
+}
+
+.github-token-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--ref-border);
+}
+
+.github-source-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--ref-sidebar-hover);
+  color: var(--ref-text-secondary);
+  font-size: round(nearest, calc(11px * var(--ui-font-size, 14px) / 14px), 1px);
+}
+
+.github-source-badge.source-token {
+  background: color-mix(in srgb, #16803c 14%, transparent);
+  color: #16803c;
+}
+
+[data-theme='dark'] .github-source-badge.source-token {
+  color: #66d48b;
+}
