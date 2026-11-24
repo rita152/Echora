@@ -1679,6 +1679,16 @@
   object-fit: cover;
 }
 
+.tasks-new-image .tasks-new-image-preview {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
 .tasks-new-image button {
   position: absolute;
   top: 3px;

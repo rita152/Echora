@@ -4,10 +4,14 @@ import { Icon } from './Icon';
 import { resolveFileGlyph } from './file-icons';
 import { workspaceRequest } from './workspace-request';
 import { sidebarProjectName } from './sidebar-state';
+import { AssistantMarkdown } from './AssistantMarkdown';
 import { highlightAssistantCode } from './assistant-code-highlight';
+import {
+  findMarkdownAnchorElement,
+  resolveWorkspaceMarkdownLink,
+} from './assistant-markdown-structure';
 import { fileLanguage } from './file-language';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { dataImageViewerResource, ImagePreviewButton } from './image-viewer-context';
 import './workspace-files.css';
 
 type RequestedFile = {
@@ -33,7 +37,9 @@ type FilePanelProps = {
 
 type TextFile = Extract<WorkspaceFile, { kind: 'text' }>;
 type RetainedDraft = { file: TextFile; text: string; error: string | null };
+type PendingMarkdownNavigation = { hash: string | null; line: number | null };
 const detachedDrafts = new Map<string, Promise<RetainedDraft | null>>();
+const pendingMarkdownNavigations = new Map<string, PendingMarkdownNavigation>();
 
 function draftKey(sessionId: string | null, cwd: string, path: string): string {
   return JSON.stringify([sessionId, cwd, path]);
@@ -136,6 +142,7 @@ export function FilePanel({
   const [linkError, setLinkError] = useState<string | null>(null);
   const menuAnchor = useRef<HTMLDivElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
+  const contentElement = useRef<HTMLDivElement>(null);
   const previewElement = useRef<HTMLDivElement>(null);
   const cleanText = useMemo(() => file ? editorText(file.content) : '', [file]);
   const dirty = file !== null && text !== cleanText;
@@ -188,6 +195,19 @@ export function FilePanel({
     }));
   }
 
+  function resetScrollPositions() {
+    setLineScrollTop(0);
+    setLineScrollLeft(0);
+    if (editor.current) {
+      editor.current.scrollTop = 0;
+      editor.current.scrollLeft = 0;
+    }
+    if (contentElement.current) {
+      contentElement.current.scrollTop = 0;
+      contentElement.current.scrollLeft = 0;
+    }
+  }
+
   useEffect(() => {
     const request = ++treeRequest.current;
     setLoadingTree(true);
@@ -232,12 +252,7 @@ export function FilePanel({
         setSaveError(retained.error);
         setSavedAt(null);
         lastSaveError.current = retained.error;
-        setLineScrollTop(0);
-        setLineScrollLeft(0);
-        if (editor.current) {
-          editor.current.scrollTop = 0;
-          editor.current.scrollLeft = 0;
-        }
+        resetScrollPositions();
         onTitle(retained.file.path);
         return;
       }
@@ -248,6 +263,7 @@ export function FilePanel({
       if (result.kind === 'image') {
         setFile(null);
         setImage(result);
+        resetScrollPositions();
         onTitle(result.path);
         return;
       }
@@ -255,12 +271,7 @@ export function FilePanel({
       setFile(result);
       setText(editorText(result.content));
       setSavedAt(null);
-      setLineScrollTop(0);
-      setLineScrollLeft(0);
-      if (editor.current) {
-        editor.current.scrollTop = 0;
-        editor.current.scrollLeft = 0;
-      }
+      resetScrollPositions();
       onTitle(result.path);
     };
     void load().catch((cause) => {
@@ -332,14 +343,14 @@ export function FilePanel({
     };
   }, [query, sessionId, cwd, generation]);
 
-  async function loadDirectories(paths: string[]) {
+  async function loadDirectories(paths: string[]): Promise<Array<{ path: string; entries: WorkspaceEntry[] }> | null> {
     const missing = paths.filter((path) => !directories[path]);
-    if (!missing.length) return true;
+    if (!missing.length) return [];
     const request = treeRequest.current;
     const loaded = await fetchTreeEntries(missing);
-    if (request !== treeRequest.current) return false;
+    if (request !== treeRequest.current) return null;
     mergeDirectories(loaded);
-    return true;
+    return loaded;
   }
 
   async function chooseEntry(entry: WorkspaceEntry) {
@@ -459,6 +470,81 @@ export function FilePanel({
     return () => clearTimeout(timer);
   }, [text, dirty, readOnly, saving, saveError]);
   useEffect(() => { setPreview(markdownPath(currentPath)); }, [currentPath]);
+  function applyPendingNavigation(path: string) {
+    const key = draftKey(sessionId, cwd, path);
+    const pending = pendingMarkdownNavigations.get(key);
+    if (!pending) return;
+    pendingMarkdownNavigations.delete(key);
+    if (preview && pending.hash) {
+      findMarkdownAnchorElement(previewElement.current, pending.hash)?.scrollIntoView({ block: 'start' });
+    } else if (!preview && pending.line !== null && editor.current) {
+      const nextScrollTop = Math.max(0, (pending.line - 1) * lineHeight);
+      editor.current.scrollTop = nextScrollTop;
+      setLineScrollTop(nextScrollTop);
+    }
+  }
+  useEffect(() => {
+    if (!file || file.path !== currentPath) return;
+    applyPendingNavigation(file.path);
+  }, [file?.path, currentPath, text, preview, sessionId, cwd, active]);
+  async function activateMarkdownLink(href: string) {
+    const resolved = resolveWorkspaceMarkdownLink(href, currentPath, cwd);
+    if (!resolved) return;
+    if (resolved.kind === 'external') {
+      setLinkError(null);
+      try {
+        await window.echora.openExternal(resolved.url);
+      } catch (cause) {
+        setLinkError(String(cause));
+      }
+      return;
+    }
+    if (resolved.kind === 'anchor') {
+      setLinkError(null);
+      findMarkdownAnchorElement(previewElement.current, resolved.hash)?.scrollIntoView({ block: 'start' });
+      return;
+    }
+    setLinkError(null);
+    setError(null);
+    if (!(await save())) return;
+    const parents = parentDirectories(resolved.path, 'file');
+    let nextDirectories = directories;
+    try {
+      const loaded = await loadDirectories(parents);
+      if (loaded) {
+        nextDirectories = {
+          ...nextDirectories,
+          ...Object.fromEntries(loaded.map((item) => [item.path, item.entries])),
+        };
+      }
+    } catch {
+      // Still navigate to the target file even if expanding intermediate directories fails.
+    }
+    if (parents.length) {
+      setExpanded((current) => new Set([...current, ...parents]));
+    }
+    const parentDir = parents.at(-1) ?? '';
+    const matchingEntry = nextDirectories[parentDir]?.find((entry) => entry.path === resolved.path);
+    if (matchingEntry?.kind === 'directory') {
+      await chooseEntry(matchingEntry);
+      return;
+    }
+    const key = draftKey(sessionId, cwd, resolved.path);
+    if (resolved.hash || resolved.line !== null) {
+      pendingMarkdownNavigations.set(key, { hash: resolved.hash, line: resolved.line });
+    } else {
+      pendingMarkdownNavigations.delete(key);
+    }
+    if (query) setQuery('');
+    if (onOpenFile) {
+      onOpenFile(resolved.path);
+      if (resolved.path === currentPath) applyPendingNavigation(resolved.path);
+    } else if (resolved.path === currentPath) {
+      applyPendingNavigation(resolved.path);
+    } else {
+      setCurrentPath(resolved.path);
+    }
+  }
   useEffect(() => {
     if (!active || !currentPath || dirty || saving) return;
     let cancelled = false;
@@ -683,39 +769,18 @@ export function FilePanel({
     </div>
   );
   const viewerContent = (
-    <div className="file-content">
+    <div className="file-content" ref={contentElement}>
       {file ? (
         preview ? (
-          <div className="file-markdown" ref={previewElement}>
-            <ReactMarkdown
-              remarkPlugins={[remarkGfm]}
-              components={{
-                a: ({ href, title, children }) => (
-                  <a
-                    href={href}
-                    title={title}
-                    onClick={(event) => {
-                      event.preventDefault();
-                      if (!href) return;
-                      if (/^https?:\/\//i.test(href)) {
-                        setLinkError(null);
-                        void window.echora.openExternal(href).catch(cause => setLinkError(String(cause)));
-                        return;
-                      }
-                      if (href.startsWith('#')) {
-                        const id = new URL(href, window.location.href).hash.slice(1);
-                        previewElement.current?.querySelector<HTMLElement>(`[id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'start' });
-                      }
-                    }}
-                  >
-                    {children}
-                  </a>
-                ),
-              }}
-            >
-              {text}
-            </ReactMarkdown>
-          </div>
+          <AssistantMarkdown
+            className="file-markdown"
+            containerRef={previewElement}
+            preserveHanInlineCode
+            text={text}
+            onActivateLink={(href) => {
+              void activateMarkdownLink(href);
+            }}
+          />
         ) : (
           <div className="file-editor">
             <div className="file-line-numbers" aria-hidden="true">
@@ -754,7 +819,16 @@ export function FilePanel({
         )
       ) : image ? (
         <div className="file-image">
-          <img alt={image.path} src={`data:${image.mimeType};base64,${image.data}`} />
+          <ImagePreviewButton
+            resource={dataImageViewerResource(
+              `workspace:${sessionId ?? 'draft'}:${cwd}:${image.path}`,
+              image.path,
+              image.mimeType,
+              image.data,
+            )}
+            className="file-image-preview"
+            ariaLabel={`预览 ${image.path}`}
+          />
         </div>
       ) : (
         <div className="file-empty">

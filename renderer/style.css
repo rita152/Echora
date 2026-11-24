@@ -276,10 +276,6 @@ button svg {
 .app.page-pullRequests:has(.pull-requests-page.has-mobile-selection) .titlebar-history {
   display: none;
 }
-.app.sidebar-hidden .titlebar-leading,
-.app.page-pullRequests:has(.pull-requests-page.has-mobile-selection) .titlebar-leading {
-  left: 94px;
-}
 .titlebar-actions {
   position: absolute;
   right: 8px;
@@ -481,43 +477,6 @@ button svg {
   text-decoration: underline dotted 1px var(--ref-text-tertiary);
   text-underline-offset: 4px;
 }
-.home-utilities {
-  position: absolute;
-  bottom: 110px;
-  left: 50%;
-  transform: translateX(-50%);
-  height: 44px;
-  width: min(calc(100% - 48px), 710px);
-  border-radius: 16px 16px 0 0;
-  display: flex;
-  align-items: flex-start;
-  gap: 2px;
-  padding: 4px 6px;
-  background: var(--ref-composer-context-surface);
-  color: var(--ref-sidebar-text);
-}
-.home-utilities > button {
-  height: 32px;
-  padding: 0 6px;
-  gap: 6px;
-  font-size: round(nearest, calc(14px * var(--ui-font-size, 14px) / 14px), 1px);
-  font-weight: 400;
-  line-height: 21px;
-}
-.home-utilities > button > span {
-  max-width: 220px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.home-utilities > button:hover {
-  background: var(--ref-sidebar-hover);
-}
-.home-utilities > .home-context-more {
-  width: 32px;
-  padding: 0;
-  color: var(--ref-sidebar-icon-muted);
-}
 .welcome {
   display: flex;
   align-items: center;
@@ -552,6 +511,31 @@ button svg {
   flex-direction: column;
   align-items: flex-end;
   margin-bottom: 46px;
+}
+.user-message-images {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  max-width: 70%;
+  margin-bottom: 8px;
+}
+.user-message-image {
+  display: block;
+  width: 100px;
+  height: 100px;
+  padding: 0;
+  overflow: hidden;
+  object-fit: cover;
+  border-radius: 12px;
+  border: 1px solid var(--ref-border);
+  background: var(--ref-surface);
+}
+.user-message-image > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 .user-bubble {
   color: var(--ref-user-message-text);
@@ -891,6 +875,7 @@ button svg {
 }
 .composer {
   position: relative;
+  z-index: 2;
   background: var(--ref-composer-surface);
   border-radius: 22px;
   padding: 14px 8px 8px;
@@ -899,6 +884,28 @@ button svg {
     0 0 40px #0000000d,
     0 3px 15px #0000000a,
     0 0 0 0.5px var(--ref-border);
+  transition: box-shadow 120ms ease;
+}
+.composer.is-drag-active {
+  box-shadow:
+    0 0 0 1.5px var(--ref-accent),
+    0 0 40px #0000000d,
+    0 3px 15px #0000000a;
+}
+.composer-drop-hint {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--ref-composer-surface) 88%, var(--ref-accent) 12%);
+  color: var(--ref-text);
+  font-size: round(nearest, calc(13px * var(--ui-font-size, 14px) / 14px), 1px);
+  font-weight: 500;
+  pointer-events: none;
 }
 .composer textarea {
   width: 100%;
@@ -931,6 +938,9 @@ button svg {
 .composer-tools {
   gap: 5px;
 }
+.composer-actions {
+  gap: 8px;
+}
 .composer-tools > button,
 .composer-actions > button {
   width: 28px;
@@ -945,9 +955,6 @@ button svg {
   line-height: 18px;
   padding: 0 8px;
   color: var(--ref-warning);
-}
-.dictation-button {
-  margin-right: 8px;
 }
 .send-button,
 .stop-button {
@@ -1132,6 +1139,61 @@ button svg {
   font-size: round(nearest, calc(16px * var(--ui-font-size, 14px) / 14px), 1px);
   width: 14px;
   text-align: center;
+}
+.composer-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 4px 10px;
+}
+.composer-attachment-image {
+  position: relative;
+  width: 100px;
+  height: 100px;
+  flex: none;
+  overflow: hidden;
+  border-radius: 12px;
+  border: 1px solid var(--ref-border);
+  background: var(--ref-surface);
+}
+.composer-attachment-preview {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.composer-attachment-preview > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.composer-attachment-remove {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: flex;
+  width: 20px;
+  height: 20px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(20, 20, 20, 0.78);
+  color: #fff;
+  opacity: 0;
+  transition: opacity 120ms ease, background 120ms ease;
+}
+.composer-attachment-image:hover .composer-attachment-remove,
+.composer-attachment-image:focus-within .composer-attachment-remove {
+  opacity: 1;
+}
+.composer-attachment-remove:hover {
+  background: rgba(20, 20, 20, 0.94);
+  color: #fff;
 }
 .reference-list {
   display: flex;

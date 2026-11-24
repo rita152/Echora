@@ -32,7 +32,8 @@
     "panel:reference": "python3 scripts/panel-native-capture.py",
     "panel:cdp": "npm run build && tsx scripts/panel-cdp-check.ts",
     "panel:report": "python3 scripts/panel-report.py",
-    "panel:check": "python3 scripts/panel-report.py --strict"
+    "panel:check": "python3 scripts/panel-report.py --strict",
+    "image-viewer:cdp": "npm run build && tsx scripts/image-viewer-cdp-check.ts"
   },
   "keywords": [],
   "author": "",

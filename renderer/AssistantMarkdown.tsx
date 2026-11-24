@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState, type HTMLAttributes, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode, type RefObject } from 'react';
 import Markdown, { type Components, type ExtraProps } from 'react-markdown';
 import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
@@ -7,7 +7,13 @@ import 'katex/dist/katex.min.css';
 import { Icon } from './Icon';
 import { highlightAssistantCode } from './assistant-code-highlight';
 import { assistantMarkdownMath, normalizeMarkdownMath } from './assistant-markdown-math';
-import { assistantMarkdownStructure } from './assistant-markdown-structure';
+import {
+  assistantMarkdownStructure,
+  fileMarkdownStructure,
+  findMarkdownAnchorElement,
+  nodeText,
+} from './assistant-markdown-structure';
+import { urlImageViewerResource, useImageViewer } from './image-viewer-context';
 import './assistant-markdown.css';
 
 const directionalBlocks = [
@@ -19,8 +25,10 @@ const languageNames: Record<string, string> = {
   c: 'C',
   cpp: 'C++',
   css: 'CSS',
+  diff: 'Diff',
   go: 'Go',
   html: 'HTML',
+  http: 'HTTP',
   java: 'Java',
   javascript: 'JavaScript',
   js: 'JavaScript',
@@ -36,19 +44,15 @@ const languageNames: Record<string, string> = {
   shell: 'Shell',
   sql: 'SQL',
   text: 'Text',
+  toml: 'TOML',
   ts: 'TypeScript',
   tsx: 'TSX',
   typescript: 'TypeScript',
+  xml: 'XML',
   yaml: 'YAML',
   yml: 'YAML',
+  zsh: 'Shell',
 };
-
-function nodeText(node: unknown): string {
-  if (!node || typeof node !== 'object') return '';
-  if ('value' in node && typeof node.value === 'string') return node.value;
-  if (!('children' in node) || !Array.isArray(node.children)) return '';
-  return node.children.map(nodeText).join('');
-}
 
 function CodeBlock({ node }: ExtraProps) {
   const [copied, setCopied] = useState(false);
@@ -142,8 +146,24 @@ const components: Components = {
   ),
 };
 
-export const AssistantMarkdown = memo(function AssistantMarkdown({ text }: { text: string }) {
+export const AssistantMarkdown = memo(function AssistantMarkdown({
+  text,
+  className,
+  containerRef,
+  preserveHanInlineCode = false,
+  onActivateLink,
+}: {
+  text: string;
+  className?: string;
+  containerRef?: RefObject<HTMLDivElement | null>;
+  preserveHanInlineCode?: boolean;
+  onActivateLink?(href: string): void;
+}) {
   const [linkError, setLinkError] = useState<string | null>(null);
+  const viewer = useImageViewer();
+  const internalRef = useRef<HTMLDivElement>(null);
+  const activateLinkRef = useRef(onActivateLink);
+  activateLinkRef.current = onActivateLink;
   const markdownComponents = useMemo<Components>(() => ({
     ...components,
     a: ({ href, title, children }) => (
@@ -152,21 +172,61 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({ text }: { tex
         title={title}
         onClick={(event) => {
           event.preventDefault();
-          if (href && /^https?:\/\//.test(href)) {
+          if (!href) return;
+          if (activateLinkRef.current) {
+            activateLinkRef.current(href);
+            return;
+          }
+          if (/^https?:\/\//i.test(href)) {
             setLinkError(null);
             void window.echora.openExternal(href).catch((cause) => setLinkError(String(cause)));
+            return;
+          }
+          if (href.startsWith('#')) {
+            const root = containerRef?.current ?? internalRef.current;
+            findMarkdownAnchorElement(root, href)?.scrollIntoView({ block: 'start' });
           }
         }}
       >
         <span className="assistant-link"><span className="assistant-link-label">{children}</span></span>
       </a>
     ),
-  }), []);
+    img: ({ src, alt, title }) => {
+      const source = typeof src === 'string' ? src : undefined;
+      if (!source) return <img alt={alt} title={title} />;
+      return (
+        <button
+          type="button"
+          className="assistant-markdown-image-trigger"
+          aria-label={`预览 ${alt || '图片'}`}
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            viewer.open(urlImageViewerResource(
+              `markdown:${source.slice(0, 96)}:${alt ?? ''}`,
+              alt || '图片',
+              source,
+            ));
+          }}
+        >
+          <img src={source} alt={alt} title={title} />
+        </button>
+      );
+    },
+  }), [containerRef, viewer]);
+  const structurePlugin = preserveHanInlineCode ? fileMarkdownStructure : assistantMarkdownStructure;
   return (
-    <div className="markdown" dir="auto">
+    <div
+      className={className ? `markdown ${className}` : 'markdown'}
+      dir="auto"
+      ref={(node) => {
+        internalRef.current = node;
+        if (containerRef) containerRef.current = node;
+      }}
+    >
       <Markdown
         remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: false }]]}
-        rehypePlugins={[assistantMarkdownStructure, rehypeKatex, assistantMarkdownMath]}
+        rehypePlugins={[structurePlugin, rehypeKatex, assistantMarkdownMath]}
         components={markdownComponents}
       >
         {normalizeMarkdownMath(text)}

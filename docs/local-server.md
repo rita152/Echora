@@ -71,7 +71,7 @@ curl -fsS "$ECHORA_URL/health"
 | `POST /sessions` | `{cwd, model?: {provider, modelId}}` | `201`，SessionRecord |
 | `GET /sessions` | 无 | SessionRecord 数组 |
 | `GET /sessions/:id` | 无 | `{session, runtime, lastEventId}` |
-| `POST /sessions/:id/prompts` | `{clientId, text}` | `202`，TaskRecord |
+| `POST /sessions/:id/prompts` | `{clientId, text, images?: [{type, data, mimeType}]}` | `202`，TaskRecord |
 | `POST /sessions/:id/continue` | `{clientId, text?}` | `202`，TaskRecord |
 | `POST /sessions/:id/compact` | `{clientId, instructions?}` | `202`，TaskRecord |
 | `GET /sessions/:id/tasks` | 无 | 该会话的 TaskRecord 数组 |
@@ -139,6 +139,7 @@ TaskRecord 字段为 `id`、`sessionId`、`clientId`、`kind`、`text`、`status
 | `clientId`、`model.provider`、`model.modelId` | 1–200 字符 |
 | prompt 的 `text`、continue 可选的 `text` | 去除首尾空白后为 1–1000000 字符 |
 | compact 可选的 `instructions` | 最多 100000 字符，允许空字符串 |
+| prompt 的 `images` | 最多 8 张；每张为 `{type: "image", data: Base64, mimeType}`，`mimeType` 仅限 `image/png`、`image/jpeg`、`image/webp`、`image/gif`；图片与文本合计受请求体 `4 MiB` 上限约束；continue 和 compact 不接受图片 |
 
 ## 事件查询与服务器推送（SSE）
 
@@ -281,7 +282,7 @@ Electron 主进程通过相同 Bearer API 访问本地 server，界面不直接�
 
 交接内容带讨论标题和会话 ID，提交到父会话队列。side chat 同时保存 `side_chat.handoff` 事件，data 为 `{targetSessionId,taskId,text}`。重命名保存 `session.updated` 事件。交接不会自动复制完整上下文，也不会向 worker 投递用户消息。
 
-工作区路径使用相对会话 cwd 的路径，根目录为 `path=""`。实际路径和符号链接目标必须在项目内；文件上限 2 MiB。目录与搜索跳过 `.git`、`node_modules`、`dist`，搜索最多检查 10000 条目。非 Git 目录或没有 HEAD 的仓库无法读取 diff，返回明确错误。
+工作区路径使用相对会话 cwd 的路径，根目录为 `path=""`。实际路径和符号链接目标必须在项目内；文本文件上限 2 MiB，图片上限 32 MiB。目录与搜索跳过 `.git`、`node_modules`、`dist`，搜索最多检查 10000 条目。非 Git 目录或没有 HEAD 的仓库无法读取 diff，返回明确错误。
 
 桌面交互终端由 Electron 的 PTY 桥接管理，不使用下述逐条命令 API。
 

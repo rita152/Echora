@@ -17,6 +17,8 @@ const contentBlock = z
     type: z.string(),
     text: z.string().optional(),
     thinking: z.string().optional(),
+    data: z.string().optional(),
+    mimeType: z.string().optional(),
   })
   .passthrough();
 const messageSchema = z
@@ -56,12 +58,18 @@ const compactionEnd = z
     'Compaction end must contain a summary, cancellation, or error',
   );
 
+export interface TranscriptImage {
+  mimeType: string;
+  data: string;
+}
+
 export type TranscriptEntry =
   | {
       kind: 'user';
       id: string;
       text: string;
       references: FileReference[];
+      images?: TranscriptImage[];
       taskKind: TaskRecord['kind'];
     }
   | {
@@ -190,6 +198,23 @@ export class ConversationProjector {
     }
     if (['pi.message_start', 'pi.message_update', 'pi.message_end'].includes(event.type)) {
       const raw = messageEvent.parse(event.data).message;
+      if (raw.role === 'user') {
+        if (!event.taskId || !Array.isArray(raw.content)) return false;
+        const images = raw.content.flatMap((block) =>
+          block.type === 'image' && block.data && block.mimeType
+            ? [{ mimeType: block.mimeType, data: block.data }]
+            : [],
+        );
+        if (!images.length) return false;
+        const userIndex = entries.findIndex(
+          (entry) => entry.kind === 'user' && entry.id === `task:${event.taskId}`,
+        );
+        if (userIndex < 0) return false;
+        const existing = entries[userIndex]!;
+        if (existing.kind !== 'user' || existing.images?.length === images.length) return false;
+        entries[userIndex] = { ...existing, images };
+        return true;
+      }
       if (raw.role !== 'assistant') return false;
       // Pi timestamps can repeat within a millisecond; each start event identifies a new reply.
       const previousIndex = event.type === 'pi.message_start' ? undefined : this.activeMessages.get(event.taskId);

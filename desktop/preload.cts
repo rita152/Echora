@@ -5,14 +5,21 @@ const bridge: DesktopBridge = {
   bootstrap: () => ipcRenderer.invoke('desktop:bootstrap'),
   request: (method, path, body) => ipcRenderer.invoke('desktop:request', { method, path, body }),
   loadConversation: sessionId => ipcRenderer.invoke('desktop:conversation', sessionId),
+  saveImage: input => ipcRenderer.invoke('desktop:image-save', input),
+  openImage: input => ipcRenderer.invoke('desktop:image-open', input),
+  revealImage: input => ipcRenderer.invoke('desktop:image-reveal', input),
+  copyImage: input => ipcRenderer.invoke('desktop:image-copy', input),
   chooseDirectory: () => ipcRenderer.invoke('desktop:directory'),
   chooseDirectories: () => ipcRenderer.invoke('desktop:directories'),
   prepareProjectSources: input => ipcRenderer.invoke('desktop:project-sources', input),
   projectRepository: path => ipcRenderer.invoke('desktop:project-repository', path),
+  projectBranchContext: path => ipcRenderer.invoke('desktop:project-branch-context', path),
+  checkoutProjectBranch: (path, branch, create) =>
+    ipcRenderer.invoke('desktop:checkout-project-branch', { path, branch, create }),
   listPullRequests: path => ipcRenderer.invoke('desktop:pull-requests', path),
   listGitHubInbox: path => ipcRenderer.invoke('desktop:github-inbox', path),
-  prepareTaskWorkspace: (path, environment) =>
-    ipcRenderer.invoke('desktop:task-workspace', { path, environment }),
+  prepareTaskWorkspace: (path, environment, baseRef) =>
+    ipcRenderer.invoke('desktop:task-workspace', { path, environment, baseRef }),
   getPullRequest: (path, number) =>
     ipcRenderer.invoke('desktop:github-pull-request', { path, number }),
   getPullRequestDiff: (path, number) =>

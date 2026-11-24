@@ -11,6 +11,7 @@ export async function prepareTaskWorkspace(
   projectPath: string,
   environment: 'local' | 'worktree',
   worktreeRoot: string,
+  baseRef = 'HEAD',
 ): Promise<TaskWorkspace> {
   if (environment === 'local') return { cwd: projectPath, branch: null };
   let root: string;
@@ -30,7 +31,7 @@ export async function prepareTaskWorkspace(
   const cwd = join(worktreeRoot, `${projectName}-${id}`);
   await mkdir(worktreeRoot, { recursive: true, mode: 0o700 });
   try {
-    await run('git', ['-C', root, 'worktree', 'add', '-b', branch, cwd, 'HEAD'], {
+    await run('git', ['-C', root, 'worktree', 'add', '-b', branch, cwd, baseRef], {
       timeout: 120_000,
       maxBuffer: 8 * 1024 * 1024,
     });

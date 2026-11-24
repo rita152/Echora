@@ -1,10 +1,12 @@
 import { z } from 'zod';
 
-export type PanelTab = 'files' | 'terminal' | 'diff' | 'side' | 'browser';
+export type PanelTab = 'files' | 'terminal' | 'diff' | 'side' | 'browser' | 'image';
 const commonTab = { id: z.string(), title: z.string() };
 const fileTabSchema = z.object({ ...commonTab, kind: z.literal('files'), path: z.string().nullable() });
 const browserTabSchema = z.object({ ...commonTab, kind: z.literal('browser'), url: z.string().nullable() });
+const imageTabSchema = z.object({ ...commonTab, kind: z.literal('image'), imageId: z.string() });
 const tabSchema = z.union([fileTabSchema, browserTabSchema,
+  imageTabSchema,
   z.object({ ...commonTab, kind: z.enum(['terminal', 'diff', 'side']) })]);
 const stateSchema = z.object({ version: z.literal(2), tabs: z.array(tabSchema), activeId: z.string() });
 const previousStateSchema = z.object({ version: z.literal(1), activeId: z.string(), tabs: z.array(z.object({
@@ -14,12 +16,15 @@ export type WorkspaceTab = z.infer<typeof tabSchema>;
 export interface PanelState { tabs: WorkspaceTab[]; activeId: string }
 export function newPanelTab(kind: 'files'): z.infer<typeof fileTabSchema>;
 export function newPanelTab(kind: 'browser'): z.infer<typeof browserTabSchema>;
-export function newPanelTab(kind: PanelTab): WorkspaceTab;
-export function newPanelTab(kind: PanelTab): WorkspaceTab {
+export function newPanelTab(kind: Exclude<PanelTab, 'image'>): WorkspaceTab;
+export function newPanelTab(kind: Exclude<PanelTab, 'image'>): WorkspaceTab {
   const id = crypto.randomUUID();
   if (kind === 'files') return { id, kind, title: '打开文件', path: null };
   if (kind === 'browser') return { id, kind, title: '新标签页', url: null };
   return { id, kind, title: { terminal: '终端', diff: '变更', side: '侧边聊天' }[kind] };
+}
+export function newImagePanelTab(imageId: string, title = '图像'): z.infer<typeof imageTabSchema> {
+  return { id: crypto.randomUUID(), kind: 'image', title, imageId };
 }
 export function loadPanelState(storage: Pick<Storage, 'getItem'>, sessionId: string, fallbackKind: PanelTab = 'browser'): PanelState {
   const raw = storage.getItem(`echora.panel.${sessionId}`);
@@ -35,7 +40,7 @@ export function loadPanelState(storage: Pick<Storage, 'getItem'>, sessionId: str
     if (parsed.success && new Set(parsed.data.tabs.map(item => item.id)).size === parsed.data.tabs.length
       && (parsed.data.tabs.length === 0 || parsed.data.tabs.some(item => item.id === parsed.data.activeId))) return { tabs: parsed.data.tabs, activeId: parsed.data.activeId };
   }
-  const tab = newPanelTab(fallbackKind);
+  const tab = newPanelTab(fallbackKind === 'image' ? 'browser' : fallbackKind);
   return { tabs: [tab], activeId: tab.id };
 }
 export function savePanelState(storage: Pick<Storage, 'setItem'>, sessionId: string, state: PanelState) {

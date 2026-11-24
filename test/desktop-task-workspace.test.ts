@@ -20,6 +20,13 @@ test('local tasks use the project checkout and worktree tasks get an isolated Gi
     await run('git', ['-C', project, 'add', '.']);
     await run('git', ['-C', project, '-c', 'user.name=Echora test', '-c',
       'user.email=echora@example.test', 'commit', '--quiet', '-m', 'initial']);
+    const mainBranch = (await run('git', ['-C', project, 'branch', '--show-current'])).stdout.trim();
+    await run('git', ['-C', project, 'checkout', '--quiet', '-b', 'feature']);
+    await writeFile(join(project, 'feature.txt'), 'feature\n');
+    await run('git', ['-C', project, 'add', '.']);
+    await run('git', ['-C', project, '-c', 'user.name=Echora test', '-c',
+      'user.email=echora@example.test', 'commit', '--quiet', '-m', 'feature']);
+    await run('git', ['-C', project, 'checkout', '--quiet', mainBranch]);
 
     assert.deepEqual(await prepareTaskWorkspace(project, 'local', worktreeRoot), {
       cwd: project,
@@ -32,6 +39,8 @@ test('local tasks use the project checkout and worktree tasks get an isolated Gi
       (await run('git', ['-C', worktree.cwd, 'branch', '--show-current'])).stdout.trim(),
       worktree.branch,
     );
+    const basedOnFeature = await prepareTaskWorkspace(project, 'worktree', worktreeRoot, 'feature');
+    assert.equal(await readFile(join(basedOnFeature.cwd, 'feature.txt'), 'utf8'), 'feature\n');
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }

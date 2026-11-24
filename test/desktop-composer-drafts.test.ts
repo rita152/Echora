@@ -57,3 +57,22 @@ test('remounting subscribers observes a pending send and its later completion', 
   drafts.update('chat', () => ({ text: 'No mounted editor', references: [] }));
   assert.equal(notifications, 1);
 });
+
+test('image-only drafts can submit, retain images on failure, and clear them on success', () => {
+  const drafts = new ComposerDraftStore();
+  const image = {
+    id: 'img-1',
+    name: 'mockup.png',
+    mimeType: 'image/png' as const,
+    data: 'iVBORw0KGgo=',
+    dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+  };
+  drafts.update('home', () => ({ text: '', references: [], images: [image] }));
+  const failed = drafts.beginSubmission('home')!;
+  assert.deepEqual(failed.images, [image]);
+  drafts.finishSubmission('home', failed, false);
+  assert.deepEqual(drafts.get('home').images, [image]);
+  const succeeded = drafts.beginSubmission('home')!;
+  drafts.finishSubmission('home', succeeded, true);
+  assert.deepEqual(drafts.get('home').images, []);
+});

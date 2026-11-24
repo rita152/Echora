@@ -9,6 +9,7 @@ import { HttpError } from './errors.js';
 const run = promisify(execFile);
 const ignoredDirectories = new Set(['.git', 'node_modules', 'dist']);
 const maximumFileBytes = 2 * 1024 * 1024;
+const maximumImageBytes = 32 * 1024 * 1024;
 const maximumSearchEntries = 10_000;
 const imageTypes: Record<string, string> = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
@@ -126,18 +127,20 @@ async function readWorkspaceTarget(target: { absolute: string; path: string }): 
     try {
       const metadata = await handle.stat();
       if (!metadata.isFile()) throw new HttpError(400, 'Workspace path is not a regular file');
-      if (metadata.size > maximumFileBytes) throw new HttpError(413, 'Workspace preview is limited to 2 MiB per file');
+      const mimeType = imageTypes[extname(target.path).toLowerCase()];
+      const maximumBytes = mimeType ? maximumImageBytes : maximumFileBytes;
+      const maximumLabel = mimeType ? '32 MiB' : '2 MiB';
+      if (metadata.size > maximumBytes) throw new HttpError(413, `Workspace preview is limited to ${maximumLabel} per file`);
       // A bounded read also covers a file growing between stat and read.
-      const content = Buffer.alloc(maximumFileBytes + 1);
+      const content = Buffer.alloc(maximumBytes + 1);
       let bytesRead = 0;
       while (bytesRead < content.length) {
         const next = await handle.read(content, bytesRead, content.length - bytesRead, bytesRead);
         if (next.bytesRead === 0) break;
         bytesRead += next.bytesRead;
       }
-      if (bytesRead > maximumFileBytes) throw new HttpError(413, 'Workspace preview is limited to 2 MiB per file');
+      if (bytesRead > maximumBytes) throw new HttpError(413, `Workspace preview is limited to ${maximumLabel} per file`);
       const bytes = content.subarray(0, bytesRead);
-      const mimeType = imageTypes[extname(target.path).toLowerCase()];
       if (mimeType) return { path: target.path, kind: 'image', mimeType, data: bytes.toString('base64') };
       let decoded: string;
       try { decoded = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }

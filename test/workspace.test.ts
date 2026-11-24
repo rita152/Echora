@@ -27,6 +27,8 @@ test('reads UTF-8 and supported images while refusing traversal, escaped symlink
   await writeFile(join(cwd, 'hello.txt'), '你好，Echora\n');
   const png = Buffer.from('89504e470d0a1a0a', 'hex');
   await writeFile(join(cwd, 'preview.PNG'), png);
+  const largeImage = Buffer.alloc(3 * 1024 * 1024, 0x5a);
+  await writeFile(join(cwd, 'large.png'), largeImage);
   await writeFile(join(root, 'secret.txt'), 'outside');
   await symlink(join(root, 'secret.txt'), join(cwd, 'escaped.txt'));
   await writeFile(join(cwd, 'binary.dat'), Buffer.from([0, 1, 2]));
@@ -37,6 +39,9 @@ test('reads UTF-8 and supported images while refusing traversal, escaped symlink
     path: 'hello.txt', kind: 'text', content: '你好，Echora\n',
   });
   assert.deepEqual(await workspaceFile(cwd, 'preview.PNG'), { path: 'preview.PNG', kind: 'image', mimeType: 'image/png', data: png.toString('base64') });
+  assert.deepEqual(await workspaceFile(cwd, 'large.png'), {
+    path: 'large.png', kind: 'image', mimeType: 'image/png', data: largeImage.toString('base64'),
+  });
   await assert.rejects(workspaceFile(cwd, '../secret.txt'), status(403));
   await assert.rejects(workspaceFile(cwd, join(root, 'secret.txt')), status(400));
   await assert.rejects(workspaceFile(cwd, 'escaped.txt'), status(403));

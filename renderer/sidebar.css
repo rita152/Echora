@@ -122,7 +122,10 @@
 .row-actions button { position: relative; width: 20px; height: 20px; border-radius: 9.375px; color: var(--ref-sidebar-icon-muted); }
 .project-row:hover .row-actions, .project-row:focus-within .row-actions, .project-row.menu-open .row-actions,
 .session-item:hover .row-actions, .recent-item:hover .row-actions,
-.session-item:focus-within .row-actions, .recent-item:focus-within .row-actions { visibility: visible; }
+.session-item:focus-within .row-actions,
+.recent-item:focus-within .row-actions { visibility: visible; }
+.session-item:not(:hover):has(:focus:not(:focus-visible)) .row-actions,
+.recent-item:not(:hover):has(:focus:not(:focus-visible)) .row-actions { visibility: hidden; }
 .project-sessions { display: flex; flex-direction: column; gap: 1px; padding: 1px 0 8px; }
 .session-item, .recent-item {
   display: flex; align-items: center; position: relative; height: 30px; width: 100%;
@@ -138,17 +141,22 @@
 }
 .session-open:hover { background: transparent; }
 .session-item .session-open { padding-left: 24px; }
-.session-title { display: block; flex: 1; min-width: 0; height: 20px; overflow: hidden; text-overflow: clip; mask-image: linear-gradient(to right, #000 calc(100% - 12px), transparent); }
+.session-title { display: block; flex: 1; min-width: 0; height: 20px; overflow: hidden; text-overflow: clip; }
 .session-title > span { display: inline-block; min-width: 100%; }
 .session-item:hover .session-title,
 .recent-item:hover .session-title,
-.session-item:focus-within .session-title,
-.recent-item:focus-within .session-title {
+.session-item:has(.session-open:focus-visible) .session-title,
+.recent-item:has(.session-open:focus-visible) .session-title,
+.session-item:has(.row-actions :focus-visible) .session-title,
+.recent-item:has(.row-actions :focus-visible) .session-title {
   mask-image: linear-gradient(to right, transparent, #000 12px, #000 calc(100% - 12px), transparent);
 }
 .session-item .row-actions, .recent-item .row-actions { position: absolute; top: 5px; right: 8px; margin: 0; }
 .session-item:hover .session-open, .recent-item:hover .session-open,
-.session-item:focus-within .session-open, .recent-item:focus-within .session-open { margin-right: 51px; }
+.session-item:has(.session-open:focus-visible) .session-open,
+.recent-item:has(.session-open:focus-visible) .session-open,
+.session-item:has(.row-actions :focus-visible) .session-open,
+.recent-item:has(.row-actions :focus-visible) .session-open { margin-right: 51px; }
 .session-item:hover .session-title > span, .recent-item:hover .session-title > span {
   animation: sidebar-title-scroll var(--marquee-duration, 1s) 350ms cubic-bezier(.5,.6,.7,1) forwards;
 }

@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { _electron, type ElectronApplication, type Page } from 'playwright';
+import { _electron, type ElectronApplication, type Locator, type Page } from 'playwright';
 import { expect, test } from '@playwright/test';
 import type { SessionRecord } from '../src/domain.js';
 import { SERVER_API_VERSION } from '../src/server-protocol.js';
@@ -70,14 +70,18 @@ test('desktop displays saved projects and chats while startup requests are pendi
     expect((await navigation.boundingBox())?.width).toBe(52);
     expect((await sidebar.boundingBox())?.width).toBe(288);
     expect(await sidebar.evaluate(element => getComputedStyle(element, '::before').top)).toBe('51px');
-    await page.getByRole('button', { name: '切换侧边栏', exact: true }).click();
+    const sidebarToggle = page.getByRole('button', { name: '切换侧边栏', exact: true });
+    const expandedToggle = await sidebarToggle.boundingBox();
+    if (!expandedToggle) throw new Error('Missing expanded sidebar toggle bounds');
+    await sidebarToggle.click();
     await expect(page.locator('.app')).toHaveClass(/sidebar-hidden/);
+    await expect.poll(async () => Math.round((await sidebarToggle.boundingBox())?.x ?? -1)).toBe(Math.round(expandedToggle.x));
     const collapsedColors = await page.evaluate(() => ({
       rail: getComputedStyle(document.querySelector('.navigation-rail')!).backgroundColor,
       workspace: getComputedStyle(document.querySelector('.workspace')!).backgroundColor,
     }));
     expect(collapsedColors.rail).toBe(collapsedColors.workspace);
-    await page.getByRole('button', { name: '切换侧边栏', exact: true }).click();
+    await sidebarToggle.click();
     await expect(page.locator('.app')).not.toHaveClass(/sidebar-hidden/);
     const chat = sidebar.getByRole('button', { name: session.title, exact: true });
     await expect(chat).toHaveCount(0);
@@ -201,6 +205,184 @@ test('desktop launches a new chat in the last used working directory', async () 
   }
 });
 
+test('home context rail mirrors the ChatGPT app controls in both themes', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'echora-home-context-'));
+  const project = join(root, 'Echora');
+  await mkdir(project);
+  await run('git', ['init', '--quiet', project]);
+  await writeFile(join(project, 'README.md'), '# Echora\n');
+  await run('git', ['-C', project, 'add', '.']);
+  await run('git', ['-C', project, '-c', 'user.name=Echora test', '-c',
+    'user.email=echora@example.test', 'commit', '--quiet', '-m', 'initial']);
+  const server = createServer((request, reply) => {
+    if (request.url === '/health') {
+      reply.writeHead(200, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ status: 'ok', apiVersion: SERVER_API_VERSION }));
+      return;
+    }
+    const result = request.url === '/sessions' ? []
+      : request.url === '/tasks' ? []
+        : request.url === '/models' ? { models: [], defaultModel: null, defaultThinkingLevel: 'off' }
+          : null;
+    if (result === null) {
+      reply.writeHead(404).end();
+      return;
+    }
+    reply.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
+  });
+  let desktop: ElectronApplication | null = null;
+  try {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address !== 'object') throw new Error('Expected local server TCP address');
+    await writeFile(join(root, 'server.json'), JSON.stringify({
+      url: `http://127.0.0.1:${address.port}`,
+      token: 'echora-home-context-test-token-0123456789',
+      pid: process.pid,
+    }));
+    desktop = await _electron.launch({
+      args: [resolve('.')],
+      env: isolatedEnvironment({ ECHORA_DATA_DIR: root, ECHORA_USER_DATA_DIR: join(root, 'desktop') }),
+    });
+    const page = await desktop.firstWindow();
+    await desktop.evaluate(({ BrowserWindow }) => {
+      BrowserWindow.getAllWindows()[0]!.setContentSize(1440, 900);
+    });
+    await page.locator('.home-page').waitFor();
+    await page.evaluate(preferences => {
+      localStorage.setItem('echora.sidebar.v1', JSON.stringify(preferences));
+      localStorage.setItem('echora.theme', 'dark');
+    }, addSidebarProject(defaultSidebarPreferences(), project, 'Echora'));
+    await page.reload();
+    const projectGroup = page.locator('.project-group')
+      .filter({ has: page.getByRole('button', { name: 'Echora', exact: true }) });
+    await projectGroup.getByRole('button', { name: 'Echora', exact: true }).click();
+
+    const rail = page.locator('.home-utilities');
+    await expect(rail).toBeVisible();
+    expect(await rail.boundingBox()).toMatchObject({ width: 710, height: 44 });
+    await expect(rail).toHaveCSS('border-radius', '16px 16px 0px 0px');
+    await expect(rail).toHaveCSS('background-color', 'rgb(40, 40, 40)');
+    await expect(rail).toHaveCSS('padding', '0px 6px 4px');
+
+    const device = page.getByRole('button', { name: '位置', exact: true });
+    const projectControl = page.getByRole('button', { name: '切换项目：Echora', exact: true });
+    const more = page.getByRole('button', { name: '更多设置', exact: true });
+    const expectAbove = async (popover: Locator, trigger: Locator) => {
+      const popoverBounds = await popover.boundingBox();
+      const triggerBounds = await trigger.boundingBox();
+      const railBounds = await rail.boundingBox();
+      if (!popoverBounds || !triggerBounds || !railBounds) {
+        throw new Error('Missing popover, trigger, or rail bounds');
+      }
+      const railGap = railBounds.y - (popoverBounds.y + popoverBounds.height);
+      expect(railGap).toBeGreaterThanOrEqual(7);
+      expect(railGap).toBeLessThanOrEqual(9);
+      expect(Math.abs(popoverBounds.x - triggerBounds.x)).toBeLessThanOrEqual(1);
+    };
+    expect(await device.boundingBox()).toMatchObject({ width: 92, height: 28 });
+    expect((await projectControl.boundingBox())?.height).toBe(28);
+    expect(await more.boundingBox()).toMatchObject({ width: 28, height: 28 });
+    await projectControl.hover();
+    await expect(page.getByRole('button', { name: '不在项目中工作', exact: true })).toHaveCSS('opacity', '1');
+
+    await device.click();
+    const locationMenu = page.getByRole('menu', { name: '工作位置', exact: true });
+    await expect(locationMenu).toBeVisible();
+    await page.waitForTimeout(120);
+    expect((await locationMenu.boundingBox())?.height).toBeCloseTo(74.125, 1);
+    await expectAbove(locationMenu, device);
+    await expect(locationMenu.getByRole('menuitemradio', { name: '此计算机', exact: true })).toHaveAttribute('aria-checked', 'true');
+    await page.keyboard.press('Escape');
+    await expect(device).toBeFocused();
+
+    await projectControl.click();
+    const projectPicker = page.getByRole('dialog', { name: '选择项目', exact: true });
+    await expect(projectPicker.getByRole('combobox', { name: '搜索项目', exact: true })).toBeFocused();
+    await page.waitForTimeout(120);
+    await expectAbove(projectPicker, projectControl);
+    await expect(projectPicker.getByRole('option', { name: 'Echora', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await projectPicker.getByRole('option', { name: '新建项目', exact: true }).click();
+    await expect(page.getByRole('dialog', { name: '创建项目', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+
+    await projectControl.click();
+    await projectPicker.getByRole('option', { name: '不在项目中工作', exact: true }).click();
+    await expect(page.getByRole('button', { name: '选择项目', exact: true })).toHaveText('选择项目');
+    await expect(page.getByRole('heading', { name: '你想让我们构建什么？', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '更多设置', exact: true })).toHaveCount(0);
+
+    await page.reload();
+    await projectGroup.getByRole('button', { name: 'Echora', exact: true }).click();
+    await page.getByRole('button', { name: '更多设置', exact: true }).click();
+    const moreMenu = page.getByRole('dialog', { name: '更多设置', exact: true });
+    await page.waitForTimeout(120);
+    expect(await moreMenu.boundingBox()).toMatchObject({ width: 260, height: 90 });
+    await expectAbove(moreMenu, page.getByRole('button', { name: '更多设置', exact: true }));
+    const worktree = moreMenu.getByRole('switch', { name: '新建工作树', exact: true });
+    await expect(worktree).toHaveAttribute('aria-checked', 'false');
+    await worktree.click();
+    await expect(worktree).toHaveAttribute('aria-checked', 'true');
+    await moreMenu.getByRole('button', { name: '切换分支', exact: true }).click();
+    const branchMenu = page.getByRole('menu', { name: '分支', exact: true });
+    await expect(branchMenu).toBeVisible();
+    await page.waitForTimeout(120);
+    const moreMenuBounds = await moreMenu.boundingBox();
+    const branchMenuBounds = await branchMenu.boundingBox();
+    expect(branchMenuBounds).toMatchObject({ width: 296 });
+    expect(branchMenuBounds?.height).toBeCloseTo(280.125, 1);
+    if (!moreMenuBounds || !branchMenuBounds) throw new Error('Missing menu bounds');
+    expect(branchMenuBounds.x - (moreMenuBounds.x + moreMenuBounds.width)).toBeCloseTo(6, 0);
+    expect(Math.abs((branchMenuBounds.y + branchMenuBounds.height) - (moreMenuBounds.y + moreMenuBounds.height))).toBeLessThanOrEqual(1);
+    await branchMenu.getByRole('menuitem', { name: '创建并检出新分支…', exact: true }).click();
+    const branchDialog = page.getByRole('dialog', { name: '创建并检出分支', exact: true });
+    await expect(branchDialog).toBeVisible();
+    await page.waitForTimeout(120);
+    expect(await branchDialog.boundingBox()).toMatchObject({ width: 400, height: 187 });
+    await expect(branchDialog.getByRole('textbox', { name: '分支名称', exact: true })).toHaveValue('codex/');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+
+    await page.evaluate(() => {
+      document.documentElement.dataset.theme = 'light';
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    });
+    await expect(rail).toHaveCSS('background-color', 'rgb(245, 246, 246)');
+    await expect(rail).toHaveCSS('color', 'rgb(26, 28, 31)');
+
+    const initialRailTop = (await rail.boundingBox())!.y;
+    const pixelPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9V0AAAAASUVORK5CYII=';
+    await page.evaluate((base64) => {
+      const binary = atob(base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+      const file = new File([bytes], 'drop-preview.png', { type: 'image/png' });
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(file);
+      const composer = document.querySelector('.composer')!;
+      composer.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer }));
+      composer.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer }));
+      composer.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }));
+    }, pixelPngBase64);
+    const attachment = page.locator('.composer-attachment-image');
+    await expect(attachment).toBeVisible();
+    await expect(attachment.locator('img')).toHaveAttribute('alt', 'drop-preview.png');
+    expect(await attachment.boundingBox()).toMatchObject({ width: 100, height: 100 });
+    await expect(page.getByRole('button', { name: '发送消息', exact: true })).toBeEnabled();
+    expect((await rail.boundingBox())!.y).toBeLessThan(initialRailTop - 80);
+    await attachment.hover();
+    await page.getByRole('button', { name: '移除附件 drop-preview.png', exact: true }).click();
+    await expect(attachment).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '发送消息', exact: true })).toBeDisabled();
+  } finally {
+    await desktop?.close();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('desktop connects a real server and restores workspace, terminal, conversation and side chat', async () => {
   const root = await mkdtemp(join(tmpdir(), 'echora-desktop-e2e-'));
   const cwd = join(root, 'project');
@@ -225,7 +407,27 @@ test('desktop connects a real server and restores workspace, terminal, conversat
     await writeFile(join(dataDir, 'server.json'), 'broken-json');
     await writeFile(join(cwd, 'greeting.txt'), 'before desktop\n');
     await writeFile(join(cwd, 'format.txt'), '\ufefffirst\r\nsecond\r\n');
-    await writeFile(join(cwd, 'anchors.md'), '[same document](#same-document)\n');
+    await mkdir(join(cwd, 'docs'));
+    await writeFile(
+      join(cwd, 'anchors.md'),
+      [
+        '[same document](#same-document)',
+        '[guide link](docs/guide.md#使用方式)',
+        '',
+        '支持 `/new`、`/continue` 命令。',
+        '',
+        '```sh',
+        'npm test',
+        '```',
+        '',
+        '## Same document',
+        '',
+      ].join('\n'),
+    );
+    await writeFile(
+      join(cwd, 'docs/guide.md'),
+      '# 使用指南\n\n## 使用方式\n\n返回 [锚点文档](../anchors.md#same-document)\n',
+    );
     await writeFile(join(cwd, 'example.ts'), "export const greeting: string = 'Hello';\n");
     await writeFile(join(cwd, 'pixel.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9V0AAAAASUVORK5CYII=', 'base64'));
     await run('git', ['init', cwd]);
@@ -441,9 +643,17 @@ async function runDesktopFlow(page: Page, desktop: ElectronApplication, cwd: str
   await expect.poll(() => readFile(join(cwd, 'format.txt'), 'utf8')).toBe('\ufefffirst\r\nupdated\r\n');
 
   await page.getByRole('treeitem', { name: 'anchors.md', exact: true }).click();
+  await expect(page.locator('.file-markdown .assistant-inline-code')).toHaveCount(2);
+  await expect(page.locator('.file-markdown .assistant-code-block')).toBeVisible();
+  await expect(page.locator('.file-markdown h2#same-document')).toHaveText('Same document');
   const documentUrl = page.url();
   await page.locator('.file-markdown a[href="#same-document"]').click();
   expect(page.url()).toBe(documentUrl);
+  await page.locator('.file-markdown').getByRole('link', { name: 'guide link', exact: true }).click();
+  await expect(page.locator('.file-markdown h2#使用方式')).toBeVisible();
+  await expect(page.getByRole('treeitem', { name: 'guide.md', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await page.locator('.file-markdown').getByRole('link', { name: '锚点文档', exact: true }).click();
+  await expect(page.locator('.file-markdown h2#same-document')).toBeVisible();
   await page.evaluate(() => {
     location.hash = 'same-document';
   });
@@ -475,7 +685,7 @@ async function runDesktopFlow(page: Page, desktop: ElectronApplication, cwd: str
       leftMatch: Math.round(code.getBoundingClientRect().left * 100) === Math.round(textarea.getBoundingClientRect().left * 100),
     };
   })).toEqual({
-    fontSize: '12px',
+    fontSize: '14px',
     lineHeight: '20px',
     lineNumbersMatch: true,
     highlightMatch: true,
@@ -709,6 +919,10 @@ async function runDesktopFlow(page: Page, desktop: ElectronApplication, cwd: str
   await page.getByRole('treeitem', { name: 'pixel.png', exact: true }).click();
   await expect(page.getByRole('img', { name: 'pixel.png', exact: true })).toBeVisible();
   await expect.poll(async () => page.getByRole('img', { name: 'pixel.png', exact: true }).evaluate(image => (image as HTMLImageElement).naturalWidth)).toBe(1);
+  await page.getByRole('button', { name: '预览 pixel.png', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: '图片预览', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: '图片预览', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: '返回', exact: true }).click();
 
   await addWorkspaceTool(page, '浏览器');
@@ -905,7 +1119,7 @@ async function verifySidebarChatPlacement(page: Page, cwd: string, model: Awaite
   await expect(page.getByRole('button', { name: '选择工作目录', exact: true })).toHaveText('project');
   await openRecentOptions();
   await page.getByRole('menuitem', { name: '使用主目录', exact: true }).click();
-  await expect(page.getByRole('button', { name: '选择工作目录', exact: true })).toHaveText('选择项目');
+  await expect(page.getByRole('button', { name: '选择项目', exact: true })).toHaveText('选择项目');
   await expect(recent.locator(row(standalone.id))).toBeVisible();
 }
 

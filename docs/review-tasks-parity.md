@@ -36,10 +36,10 @@ GitHub 数据由 `desktop/github-items.ts` 通过 `gh` 读取。列表同时读�
 - `npm run check`
 - `npm run build`
 - `npm test`：运行完整单元测试，通过数随代码与运行环境变化，以实际输出为准。
-- `npx playwright test`：3/3。
-- Playwright UI 验收：25 项通过，无 console error 或 page error。覆盖两个面板的菜单、筛选、Pin、粘贴链接、Changes、Timeline、Review 入口、Side chat、Send to agent、清单窄屏、浅深色、List quick add、F2 重命名、详情编辑、右键菜单、mention/command 菜单、项目钻取和 New task 快捷键。
+- `npx playwright test`：运行 `test/desktop.e2e.ts` 的完整桌面端测试，通过数随代码与运行环境变化，以实际输出为准。
+- Playwright UI 验收（历史结果；对应 QA 脚本 `test/tasks-parity-qa.mjs` 已在 54f4df1 删除，无法复现）：25 项通过，无 console error 或 page error。覆盖两个面板的菜单、筛选、Pin、粘贴链接、Changes、Timeline、Review 入口、Side chat、Send to agent、清单窄屏、浅深色、List quick add、F2 重命名、详情编辑、右键菜单、mention/command 菜单、项目钻取和 New task 快捷键。
 
-视觉证据位于 `artifacts/final-parity` 和 `artifacts/ui-qa`，逐项原始指标见 `artifacts/final-parity/parity-metrics.json`。基准均使用相同数据、窗口尺寸和 DPR 1：
+以下视觉指标为当时记录；`artifacts/final-parity`、`artifacts/ui-qa` 及 `artifacts/final-parity/parity-metrics.json` 均已不在仓库中，无法复现。基准均使用相同数据、窗口尺寸和 DPR 1：
 
 | 区域 | RGB 完全一致像素 | RGB SSIM |
 |---|---:|---:|

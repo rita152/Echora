@@ -8,13 +8,20 @@ import {
   Plus,
   X,
 } from 'lucide-react';
-import type { DesktopBootstrap } from '../desktop/contracts.js';
+import type { DesktopBootstrap, ProjectBranchContext } from '../desktop/contracts.js';
 import type { SessionRecord, TaskRecord, TaskSummary } from '../src/domain.js';
 import { Composer } from './Composer';
 import { ComposerModels, type ComposerModelPreference } from './composer-model';
 import { composerDrafts } from './composer-drafts';
 import { Conversation } from './Conversation';
-import { abortPendingTasks, checkedPromptWithReferences, isPending, submitSessionCommand, type FileReference } from './model';
+import {
+  abortPendingTasks,
+  isPending,
+  promptRequest,
+  submitSessionCommand,
+  type ComposerImage,
+  type FileReference,
+} from './model';
 import { CustomPage, SettingsPage } from './Pages';
 import { TasksPage, type CreateTaskInput, type CreateTaskResult } from './TasksPage';
 import { SidePanel, type PanelTab } from './SidePanel';
@@ -27,7 +34,15 @@ import { ChatSearch, type ChatSearchMode } from './ChatSearch';
 import { NavigationRail } from './NavigationRail';
 import { SidebarTooltipLayer } from './SidebarTooltip';
 import { PullRequestsPage } from './PullRequestsPage';
-import { assignSidebarSession, deriveSidebar, defaultSidebarPreferences, loadSidebarPreferences, moveSidebarItem, reconcileSidebarProjects, saveSidebarPreferences, sidebarProjectForPath, sidebarProjectName, SIDEBAR_STORAGE_KEY, type SidebarPreferences, type SidebarProject } from './sidebar-state';
+import { HomeContextBar } from './HomeContextBar';
+import { ImageViewer } from './ImageViewer';
+import {
+  ImageViewerContext,
+  isImageViewerOverlayOpen,
+  registerImageViewerResource,
+  type ImageViewerResource,
+} from './image-viewer-context';
+import { assignSidebarSession, deriveSidebar, defaultSidebarPreferences, loadSidebarPreferences, moveSidebarItem, orderSidebarProjects, reconcileSidebarProjects, saveSidebarPreferences, sidebarProjectForPath, sidebarProjectName, SIDEBAR_STORAGE_KEY, type SidebarPreferences, type SidebarProject } from './sidebar-state';
 
 type Page = 'chat' | 'tasks' | 'custom' | 'files' | 'pullRequests' | 'settings';
 type NavigationLocation = { page: 'chat'; sessionId: string }
@@ -46,6 +61,17 @@ const promptImages = (images: ReadonlyArray<{ dataUrl: string }>) => images.flat
   return match ? [{ type: 'image' as const, mimeType: match[1]!, data: match[2]! }] : [];
 });
 
+function sameModelPreference(
+  left: ComposerModelPreference | null,
+  right: ComposerModelPreference,
+): boolean {
+  return left !== null
+    && left.model.provider === right.model.provider
+    && left.model.modelId === right.model.modelId
+    && left.thinkingLevel === right.thinkingLevel
+    && left.explicit === right.explicit;
+}
+
 const LAUNCH_ID_STORAGE_KEY = 'echora.launchId';
 const LAST_WORKING_DIRECTORY_STORAGE_KEY = 'echora.lastWorkingDirectory.v1';
 const LAST_WORKING_PROJECT_STORAGE_KEY = 'echora.lastWorkingProject.v1';
@@ -63,6 +89,9 @@ export function App() {
   const [archivedSidebarOpen, setArchivedSidebarOpen] = useState(false);
   const [draftProjectId, setDraftProjectId] = useState<string | null>(null);
   const [draftSectionId, setDraftSectionId] = useState<string | null>(null);
+  const [draftWorktree, setDraftWorktree] = useState(false);
+  const [branchContext, setBranchContext] = useState<ProjectBranchContext | null>(null);
+  const draftBranch = branchContext?.currentBranch ?? null;
   const [activityOpen, setActivityOpen] = useState(false);
   const [createProjectRequest, setCreateProjectRequest] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -81,13 +110,26 @@ export function App() {
   const [rightPanel, setRightPanel] = useState(environmentDefaultOpen);
   const [panelTab, setPanelTab] = useState<PanelTab>('browser');
   const [panelTabRequest, setPanelTabRequest] = useState<{ tab: PanelTab; id: number } | null>(null);
+  const [imageViewerResource, setImageViewerResource] = useState<ImageViewerResource | null>(null);
+  const [panelImageRequest, setPanelImageRequest] = useState<{
+    resource: ImageViewerResource;
+    requestId: number;
+  } | null>(null);
+  const imageRequestSequence = useRef(0);
+  const panelRequestSequence = useRef(0);
+  const latestDraftProjectPath = useRef<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchMode, setSearchMode] = useState<ChatSearchMode>('chats');
   const [requestedFile, setRequestedFile] = useState<{ sessionId: string; path: string; kind: 'file' | 'directory'; requestId: number } | null>(null);
   const [draftFile, setDraftFile] = useState<{ cwd: string; path: string; kind: 'file' | 'directory'; requestId: number } | null>(null);
   const [filesPath, setFilesPath] = useState<string | null>(null);
   const fileRequestSequence = useRef(0);
-  const pendingHomeSession = useRef<{ signature: string; session: SessionRecord } | null>(null);
+  const pendingHomeSession = useRef<{
+    signature: string;
+    cwd: string;
+    session: SessionRecord | null;
+    preference: ComposerModelPreference | null;
+  } | null>(null);
   const [projectDraftCwd, setProjectDraftCwd] = useState('');
   const [theme, setTheme] = useState<ThemeMode>(() => {
     const saved = localStorage.getItem('echora.theme');
@@ -118,12 +160,40 @@ export function App() {
   }, [selectedId]);
   const sidebarView = useMemo(() => deriveSidebar(sessions, sidebarPreferences), [sessions, sidebarPreferences]);
   const draftProject = sidebarPreferences.projects.find(project => project.id === draftProjectId);
+  latestDraftProjectPath.current = draftProject?.path ?? null;
   const draftDirectory = draftProject ? projectDraftCwd : sidebarPreferences.recentDirectory ?? '';
   const workspaceCwd = draftDirectory || bootstrap?.homeDirectory || '';
   const currentWorkingProject = selected ? sidebarView.projectBySession.get(selected.id) ?? null : draftProject ?? null;
   const currentWorkingDirectory = selected?.cwd ?? workspaceCwd;
+  const imageViewerValue = useMemo(() => ({
+    open(resource: ImageViewerResource) {
+      setImageViewerResource(resource);
+    },
+  }), []);
   const draftWorkspaceName = draftProject?.name ?? sidebarProjectName(draftDirectory);
   const filesCwd = currentWorkingDirectory;
+  const orderedProjects = useMemo(
+    () => orderSidebarProjects(sidebarPreferences.projects, sidebarPreferences.projectOrder),
+    [sidebarPreferences.projectOrder, sidebarPreferences.projects],
+  );
+  useEffect(() => {
+    setDraftWorktree(false);
+    setBranchContext(null);
+    if (!draftProject?.hasSources || !window.echora) {
+      return;
+    }
+    let cancelled = false;
+    void window.echora.projectBranchContext(draftProject.path)
+      .then(context => {
+        if (!cancelled) setBranchContext(context);
+      })
+      .catch(cause => {
+        if (!cancelled) setError(String(cause));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [draftProject?.path, draftProject?.hasSources]);
   useEffect(() => {
     setFilesPath(filesCwd ? localStorage.getItem(`echora.files.path.${filesCwd}`) : null);
   }, [filesCwd]);
@@ -359,6 +429,23 @@ export function App() {
     setDraftProjectId(project?.id ?? null);
     setProjectDraftCwd(project?.hasSources ? project.path : '');
   }
+  function selectHomeProject(project: SidebarProject | null) {
+    setDraftSectionId(null);
+    if (project) {
+      selectProject(project);
+      return;
+    }
+    setDraftProjectId(null);
+    setProjectDraftCwd('');
+    setRecentDirectory(null);
+  }
+  async function checkoutDraftBranch(branch: string, create: boolean) {
+    if (!draftProject) throw new Error('选择项目后才能切换分支');
+    const projectPath = draftProject.path;
+    const context = await window.echora.checkoutProjectBranch(projectPath, branch, create);
+    if (latestDraftProjectPath.current !== projectPath) return;
+    setBranchContext(context);
+  }
   function resetDraftTarget(project: SidebarProject | null) {
     setRequestedFile(null);
     setDraftFile(null);
@@ -447,9 +534,16 @@ export function App() {
     setRightPanel(open);
     localStorage.setItem(`echora.panel-open.${selectedId ?? 'draft'}`, String(open));
   }
-  function openPanelTab(tab: PanelTab) {
+  function openImageInPanel(resource: ImageViewerResource) {
+    registerImageViewerResource(resource);
+    setImageViewerResource(null);
+    setPanelImageRequest({ resource, requestId: ++imageRequestSequence.current });
+    setPanelTab('image');
+    setPanelOpen(true);
+  }
+  function openPanelTab(tab: Exclude<PanelTab, 'image'>) {
     setPanelTab(tab);
-    setPanelTabRequest(current => ({ tab, id: (current?.id ?? 0) + 1 }));
+    setPanelTabRequest({ tab, id: ++panelRequestSequence.current });
     setPanelOpen(true);
   }
   function setRecentDirectory(cwd: string | null) {
@@ -465,9 +559,9 @@ export function App() {
       setError(String(cause));
     }
   }
-  async function submit(text: string, references: FileReference[]) {
+  async function submit(text: string, references: FileReference[], images: ComposerImage[]) {
     if (!selected || !bootstrap) return;
-    const command = await submitSessionCommand(selected.id, bootstrap.clientId, text, references);
+    const command = await submitSessionCommand(selected.id, bootstrap.clientId, text, references, images);
     if (command === 'new') {
       setNewSession({ cwd: selected.cwd, projectId: sidebarView.projectBySession.get(selected.id)?.id ?? null });
       return;
@@ -568,20 +662,46 @@ export function App() {
     updateSidebar(next);
     return project;
   }
-  async function submitHome(text: string, references: FileReference[], preference?: ComposerModelPreference) {
-    const content = checkedPromptWithReferences(text, references);
-    const signature = JSON.stringify([workspaceCwd, draftProjectId, draftSectionId]);
-    const session = pendingHomeSession.current?.signature === signature
-      ? pendingHomeSession.current.session
-      : await window.echora.request<SessionRecord>('POST', '/sessions', {
-        cwd: workspaceCwd,
-        title: text.trim().slice(0, 60) || '新会话',
-        ...(preference && { model: preference.model, thinkingLevel: preference.thinkingLevel, explicitModel: preference.explicit }),
+  async function submitHome(
+    text: string,
+    references: FileReference[],
+    images: ComposerImage[],
+    preference?: ComposerModelPreference,
+  ) {
+    const request = promptRequest(text, references, images);
+    // Worktree paths contain a random id, so key retries on the request
+    // (project + base branch), not on the checkout it produced.
+    const signature = JSON.stringify([workspaceCwd, draftProjectId, draftSectionId, draftWorktree, draftBranch]);
+    const pending = pendingHomeSession.current?.signature === signature
+      ? pendingHomeSession.current
+      : null;
+    let sessionCwd = pending?.cwd;
+    if (sessionCwd === undefined) {
+      sessionCwd = draftWorktree && draftProject
+        ? (await window.echora.prepareTaskWorkspace(
+          draftProject.path,
+          'worktree',
+          draftBranch ?? undefined,
+        )).cwd
+        : workspaceCwd;
+      pendingHomeSession.current = { signature, cwd: sessionCwd, session: null, preference: preference ?? null };
+    }
+    const session = pending?.session ?? (await window.echora.request<SessionRecord>('POST', '/sessions', {
+      cwd: sessionCwd,
+      title: text.trim().slice(0, 60) || images[0]?.name || '新会话',
+      ...(preference && { model: preference.model, thinkingLevel: preference.thinkingLevel, explicitModel: preference.explicit }),
+    }));
+    if (pending?.session && preference && !sameModelPreference(pending.preference, preference)) {
+      await window.echora.request('PATCH', `/sessions/${session.id}/model`, {
+        ...preference.model,
+        thinkingLevel: preference.thinkingLevel,
+        explicit: preference.explicit,
       });
-    pendingHomeSession.current = { signature, session };
+    }
+    pendingHomeSession.current = { signature, cwd: sessionCwd, session, preference: preference ?? pending?.preference ?? null };
     await window.echora.request('POST', `/sessions/${session.id}/prompts`, {
       clientId: bootstrap!.clientId,
-      text: content,
+      ...request,
     });
     pendingHomeSession.current = null;
     const project = placeNewSession(session, draftProjectId, draftSectionId);
@@ -593,6 +713,7 @@ export function App() {
     openSession(session.id, project);
   }
   return (
+    <ImageViewerContext.Provider value={imageViewerValue}>
     <ComposerModels ready={!!bootstrap}><div
       ref={root}
       className={`app page-${page} ${sidebarVisible ? '' : 'sidebar-hidden'} ${rightPanel && page === 'chat' ? 'panel-open' : ''} ${page === 'settings' ? 'settings-open' : ''}`}
@@ -836,35 +957,23 @@ export function App() {
               workspaceCwd={workspaceCwd}
               draftKey={JSON.stringify(['home', draftProjectId, draftSectionId, projectDraftCwd])}
               busy={false}
+              topBar={(
+                <HomeContextBar
+                  deviceLabel="此计算机"
+                  project={draftProject ?? null}
+                  projectlessDirectoryName={!draftProject && draftDirectory ? draftWorkspaceName : null}
+                  projects={orderedProjects}
+                  branchContext={branchContext}
+                  worktreeEnabled={draftWorktree}
+                  onSelectProject={selectHomeProject}
+                  onCreateProject={() => setCreateProjectRequest(value => value + 1)}
+                  onCheckoutBranch={checkoutDraftBranch}
+                  onWorktreeChange={setDraftWorktree}
+                />
+              )}
               onSubmit={submitHome}
               onStop={async () => {}}
             />
-            <div className="home-utilities">
-              <button
-                aria-label="当前设备：此计算机"
-                title={bootstrap?.device.name}
-                onClick={() => void chooseWorkingDirectory('recent')}
-              >
-                <Icon name="local" />
-                <span>此计算机</span>
-              </button>
-              <button
-                aria-label={draftProject ? '选择项目目录' : '选择工作目录'}
-                title={draftDirectory}
-                onClick={() => void chooseWorkingDirectory(draftProject ? 'project' : 'recent')}
-              >
-                <Icon name="folder" />
-                <span>{draftProject || draftDirectory ? draftWorkspaceName : '选择项目'}</span>
-              </button>
-              <button
-                className="home-context-more"
-                aria-label="更多工作目录操作"
-                title="更多工作目录操作"
-                onClick={() => void chooseWorkingDirectory(draftProject ? 'project' : 'recent')}
-              >
-                <Icon name="more-horizontal" />
-              </button>
-            </div>
           </div>
         ) : (
           <>
@@ -932,6 +1041,8 @@ export function App() {
           onTabRequestHandled={id => setPanelTabRequest(current => current?.id === id ? null : current)}
           browserVisible={!newSession && !searchOpen && !sidebarOverlayOpen}
           requestedFile={selected ? (requestedFile?.sessionId === selected.id ? requestedFile : null) : draftFile?.cwd === workspaceCwd ? draftFile : null}
+          imageRequest={panelImageRequest}
+          onImageRequestHandled={id => setPanelImageRequest(current => current?.requestId === id ? null : current)}
           onClose={() => setPanelOpen(false)} refreshSessions={refreshSessions} />
       </>}
       {newSession && (
@@ -962,6 +1073,15 @@ export function App() {
         }} />}
       <SidebarTooltipLayer />
     </div></ComposerModels>
+    {imageViewerResource && (
+      <ImageViewer
+        resource={imageViewerResource}
+        onClose={() => setImageViewerResource(null)}
+        onOpenSidePanel={page === 'chat' ? openImageInPanel : undefined}
+        onResizeCompleted={page === 'chat' ? openImageInPanel : undefined}
+      />
+    )}
+    </ImageViewerContext.Provider>
   );
 }
 
@@ -982,7 +1102,7 @@ function NewSessionDialog({
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !pending) onClose();
+      if (event.key === 'Escape' && !pending && !isImageViewerOverlayOpen()) onClose();
     };
     window.addEventListener('keydown', escape);
     return () => window.removeEventListener('keydown', escape);

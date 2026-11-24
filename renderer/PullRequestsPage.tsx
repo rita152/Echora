@@ -29,7 +29,8 @@ import { Conversation } from './Conversation';
 import { FileGlyph } from './WorkspaceFiles';
 import { menuItems, moveMenuFocus, trapDialogTab, useFocusRefresh } from './focus';
 import { Icon } from './Icon';
-import { checkedPromptWithReferences, type FileReference } from './model';
+import { isImageViewerOverlayOpen } from './image-viewer-context';
+import { imageOnlyPromptText, promptRequest, type ComposerImage, type FileReference } from './model';
 import type { SidebarProject } from './sidebar-state';
 import { useDictation } from './use-dictation';
 import { useSession } from './use-session';
@@ -502,7 +503,7 @@ export function PullRequestsPage({
   useEffect(() => {
     if (!menu) return;
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || isImageViewerOverlayOpen()) return;
       event.preventDefault();
       if (filterSection) setFilterSection(null);
       else setMenu(null);
@@ -1541,6 +1542,7 @@ function CodeReviewDetail({
     });
     const escape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        if (isImageViewerOverlayOpen()) return;
         setActionsOpen(false);
         window.requestAnimationFrame(() => {
           actionsRef.current?.querySelector<HTMLButtonElement>('[aria-label="More actions"]')?.focus();
@@ -2110,7 +2112,7 @@ function CodeReviewSideChat({
 
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key === 'Escape' && !isImageViewerOverlayOpen()) onClose();
     };
     window.addEventListener('keydown', escape);
     return () => window.removeEventListener('keydown', escape);
@@ -2119,20 +2121,20 @@ function CodeReviewSideChat({
   async function submitPrompt(
     text: string,
     references: FileReference[],
+    images: ComposerImage[] = [],
   ): Promise<void> {
     if (!session) throw new Error('Side chat is still starting');
+    const bodyText = text.trim() || imageOnlyPromptText(images);
     const contextualText = [
       `${detail.repository} #${detail.number}: ${detail.title}`,
       detail.url,
       '',
-      text,
+      bodyText,
     ].join('\n');
-    const prompt = references.length
-      ? checkedPromptWithReferences(contextualText, references)
-      : contextualText;
+    const request = promptRequest(contextualText, references, images);
     await window.echora.request('POST', `/sessions/${session.id}/prompts`, {
       clientId,
-      text: prompt,
+      ...request,
     });
   }
 
@@ -3159,7 +3161,7 @@ function ConfirmDialog({
   const dialogRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !pending) onDismiss();
+      if (event.key === 'Escape' && !pending && !isImageViewerOverlayOpen()) onDismiss();
     };
     document.addEventListener('keydown', escape);
     return () => document.removeEventListener('keydown', escape);

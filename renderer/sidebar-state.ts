@@ -255,6 +255,15 @@ function orderSessions(sessions: readonly SessionRecord[], preferences: SidebarP
   return rows.sort((left, right) => (positions.get(left.id) ?? 0) - (positions.get(right.id) ?? 0));
 }
 
+export function orderSidebarProjects<T extends { id: string }>(
+  projects: readonly T[],
+  order: readonly string[],
+): T[] {
+  const positions = new Map(order.map((id, index) => [id, index]));
+  return [...projects].sort((left, right) =>
+    (positions.get(left.id) ?? Number.MAX_SAFE_INTEGER) - (positions.get(right.id) ?? Number.MAX_SAFE_INTEGER));
+}
+
 export function deriveSidebar(
   sessions: readonly SessionRecord[],
   preferences: SidebarPreferences,
@@ -276,7 +285,6 @@ export function deriveSidebar(
   const pinnedPositions = new Map(reconciled.pinned.map((id, index) => [id, index]));
   const pinned = ordered.filter(session => !archivedIds.has(session.id) && pinnedIds.has(session.id))
     .sort((left, right) => pinnedPositions.get(left.id)! - pinnedPositions.get(right.id)!);
-  const projectPositions = new Map(reconciled.projectOrder.map((id, index) => [id, index]));
   const chatsByProject = new Map<string, SessionRecord[]>();
   for (const session of unsectionedChats) {
     const project = projectBySession.get(session.id);
@@ -285,11 +293,13 @@ export function deriveSidebar(
     if (projectChats) projectChats.push(session);
     else chatsByProject.set(project.id, [session]);
   }
-  const groups = reconciled.projects.map(project => ({
-    ...project,
-    sessions: chatsByProject.get(project.id) ?? [],
-  })).sort((left, right) =>
-    (projectPositions.get(left.id) ?? Number.MAX_SAFE_INTEGER) - (projectPositions.get(right.id) ?? Number.MAX_SAFE_INTEGER));
+  const groups = orderSidebarProjects(
+    reconciled.projects.map(project => ({
+      ...project,
+      sessions: chatsByProject.get(project.id) ?? [],
+    })),
+    reconciled.projectOrder,
+  );
   const groupsById = new Map(groups.map(project => [project.id, project]));
   const orderedById = new Map(ordered.map(session => [session.id, session]));
   const pinnedProjectIds = new Set(reconciled.pinnedProjects);

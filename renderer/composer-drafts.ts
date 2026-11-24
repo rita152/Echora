@@ -1,10 +1,16 @@
 import { useCallback, useSyncExternalStore } from 'react';
-import type { FileReference } from './model.js';
+import type { ComposerImage, FileReference } from './model.js';
 
 interface DraftContent {
   text: string;
   references: FileReference[];
+  images: ComposerImage[];
 }
+type DraftUpdate = {
+  text: string;
+  references: FileReference[];
+  images?: ComposerImage[];
+};
 interface ComposerDraft extends DraftContent {
   revision: number;
   pending: boolean;
@@ -13,7 +19,7 @@ export interface DraftSubmission extends DraftContent {
   revision: number;
 }
 
-const emptyDraft: ComposerDraft = { text: '', references: [], revision: 0, pending: false };
+const emptyDraft: ComposerDraft = { text: '', references: [], images: [], revision: 0, pending: false };
 
 /** Unsent input belongs to its conversation or destination, including while its editor is unmounted. */
 export class ComposerDraftStore {
@@ -39,18 +45,34 @@ export class ComposerDraftStore {
     for (const listener of this.listeners.get(key) ?? []) listener();
   }
 
-  update(key: string, change: (draft: DraftContent) => DraftContent): void {
+  update(key: string, change: (draft: DraftContent) => DraftUpdate): void {
     const current = this.get(key);
-    const next = change(current);
-    if (next.text === current.text && next.references === current.references) return;
+    const updated = change(current);
+    const next: DraftContent = {
+      text: updated.text,
+      references: updated.references,
+      images: updated.images ?? current.images,
+    };
+    if (
+      next.text === current.text
+      && next.references === current.references
+      && next.images === current.images
+    ) return;
     this.publish(key, { ...next, revision: current.revision + 1, pending: current.pending });
   }
 
   beginSubmission(key: string): DraftSubmission | null {
     const current = this.get(key);
-    if (current.pending || (!current.text.trim() && !current.references.length)) return null;
+    if (current.pending || (!current.text.trim() && !current.references.length && !current.images.length)) {
+      return null;
+    }
     this.publish(key, { ...current, pending: true });
-    return { text: current.text, references: [...current.references], revision: current.revision };
+    return {
+      text: current.text,
+      references: [...current.references],
+      images: [...current.images],
+      revision: current.revision,
+    };
   }
 
   finishSubmission(key: string, submitted: DraftSubmission, succeeded: boolean): void {
@@ -58,8 +80,8 @@ export class ComposerDraftStore {
     // Navigation can remount an editor while its request is pending. A completed
     // send clears only the input it submitted, preserving any newer edits.
     const content = succeeded && current.revision === submitted.revision
-      ? { text: '', references: [] }
-      : { text: current.text, references: current.references };
+      ? { text: '', references: [], images: [] }
+      : { text: current.text, references: current.references, images: current.images };
     this.publish(key, { ...content, revision: current.revision + 1, pending: false });
   }
 }
@@ -76,5 +98,8 @@ export function useComposerDraft(key: string) {
   const setReferences = (value: (current: FileReference[]) => FileReference[]) => composerDrafts.update(key, current => ({
     ...current, references: value(current.references),
   }));
-  return { ...draft, setText, setReferences };
+  const setImages = (value: (current: ComposerImage[]) => ComposerImage[]) => composerDrafts.update(key, current => ({
+    ...current, images: value(current.images),
+  }));
+  return { ...draft, setText, setReferences, setImages };
 }

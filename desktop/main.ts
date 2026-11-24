@@ -3,9 +3,9 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { homedir, hostname } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import originalFs from 'original-fs';
 import { z } from 'zod';
@@ -14,7 +14,12 @@ import type { BrowserBounds, BrowserState, BrowserDownload, DesktopBootstrap, St
 import { desktopRequestSchema, followSession, loadConversation, serverRequest, type ServerEndpoint } from './server-client.js';
 import { connectLocalServer } from './server-launcher.js';
 import { prepareProjectSources, prepareProjectSourcesSchema } from './project-directories.js';
-import { projectRepository, projectRepositoryPathSchema } from './project-repository.js';
+import {
+  checkoutProjectBranch,
+  projectBranchContext,
+  projectRepository,
+  projectRepositoryPathSchema,
+} from './project-repository.js';
 import { listPullRequests } from './pull-requests.js';
 import {
   addGitHubItemComment,
@@ -66,6 +71,11 @@ const webUrlSchema = z.url().refine(value => {
 const pullRequestTargetSchema = z.object({
   path: projectRepositoryPathSchema,
   number: z.number().int().positive(),
+}).strict();
+const imageExportSchema = z.object({
+  dataUrl: z.string().min(1).max(48 * 1024 * 1024)
+    .regex(/^data:image\/(?:png|jpeg|webp|gif|avif);base64,[A-Za-z0-9+/=]+$/),
+  fileName: z.string().trim().min(1).max(32_768),
 }).strict();
 
 let window: BrowserWindow | null = null;
@@ -228,6 +238,34 @@ function closeSessionResources(sessionId: string): void {
   }
 }
 
+function imageExport(input: unknown): { bytes: Buffer; fileName: string; extension: string; mimeType: string } {
+  const payload = imageExportSchema.parse(input);
+  const match = /^data:image\/(png|jpeg|webp|gif|avif);base64,(.+)$/.exec(payload.dataUrl);
+  if (!match) throw new Error('Unsupported image data');
+  const mimeType = `image/${match[1]}`;
+  const bytes = Buffer.from(match[2]!, 'base64');
+  if (!bytes.length) throw new Error('Image data is empty');
+  if (mimeType !== 'image/avif' && nativeImage.createFromBuffer(bytes).isEmpty()) {
+    throw new Error('Image data cannot be decoded');
+  }
+  const extension = match[1] === 'jpeg' ? '.jpg' : `.${match[1]}`;
+  const sanitized = basename(payload.fileName).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_') || 'image';
+  let stem = sanitized.replace(/\.[^.]+$/, '') || 'image';
+  const maximumStemBytes = 255 - extension.length;
+  while (stem && Buffer.byteLength(stem) > maximumStemBytes) stem = stem.slice(0, -1);
+  const fileName = `${stem || 'image'}${extension}`;
+  return { bytes, fileName, extension, mimeType };
+}
+
+async function writeTemporaryImage(input: unknown): Promise<string> {
+  const image = imageExport(input);
+  const directory = join(app.getPath('temp'), 'echora-images');
+  await mkdir(directory, { recursive: true });
+  const path = join(directory, `${Date.now()}-${randomUUID()}${image.extension}`);
+  await writeFile(path, image.bytes);
+  return path;
+}
+
 async function desktopIdentityValue(): Promise<DesktopBootstrap> {
   const identityDir = app.getPath('userData');
   await mkdir(identityDir, { recursive: true });
@@ -310,16 +348,31 @@ function registerDesktopApi(): void {
     assertSender(event);
     return projectRepository(projectRepositoryPathSchema.parse(raw));
   });
+  ipcMain.handle('desktop:project-branch-context', (event, raw: unknown) => {
+    assertSender(event);
+    return projectBranchContext(projectRepositoryPathSchema.parse(raw));
+  });
+  ipcMain.handle('desktop:checkout-project-branch', (event, raw: unknown) => {
+    assertSender(event);
+    const input = z.object({
+      path: projectRepositoryPathSchema,
+      branch: z.string().trim().min(1).max(1024),
+      create: z.boolean(),
+    }).strict().parse(raw);
+    return checkoutProjectBranch(input.path, input.branch, input.create);
+  });
   ipcMain.handle('desktop:task-workspace', async (event, raw: unknown) => {
     assertSender(event);
     const input = z.object({
       path: projectRepositoryPathSchema,
       environment: z.enum(['local', 'worktree']),
+      baseRef: z.string().trim().min(1).max(1024).optional(),
     }).strict().parse(raw);
     return prepareTaskWorkspace(
       input.path,
       input.environment,
       join(app.getPath('userData'), 'worktrees'),
+      input.baseRef,
     );
   });
   ipcMain.handle('desktop:pull-requests', (event, raw: unknown) => {
@@ -409,6 +462,54 @@ function registerDesktopApi(): void {
     const path = projectRepositoryPathSchema.parse(raw);
     const error = await shell.openPath(path);
     if (error) throw new Error(error);
+  });
+  ipcMain.handle('desktop:image-save', async (event, raw: unknown) => {
+    const owner = assertSender(event);
+    const image = imageExport(raw);
+    const result = await dialog.showSaveDialog(owner, {
+      title: '存储图片',
+      defaultPath: join(app.getPath('pictures'), image.fileName),
+      filters: [{ name: image.mimeType === 'image/png' ? 'PNG 图片' : '图片', extensions: [image.extension.slice(1)] }],
+      properties: ['showOverwriteConfirmation'],
+    });
+    if (result.canceled || !result.filePath) return null;
+    const path = extname(result.filePath).toLowerCase() === image.extension
+      ? result.filePath
+      : `${result.filePath.replace(/\.[^./\\]+$/, '')}${image.extension}`;
+    if (path !== result.filePath) {
+      let exists = true;
+      try { await access(path); } catch { exists = false; }
+      if (exists) {
+        const confirmation = await dialog.showMessageBox(owner, {
+          type: 'warning',
+          buttons: ['取消', '替换'],
+          defaultId: 1,
+          cancelId: 0,
+          message: `“${basename(path)}”已存在，要替换它吗？`,
+        });
+        if (confirmation.response !== 1) return null;
+      }
+    }
+    await writeFile(path, image.bytes);
+    return path;
+  });
+  ipcMain.handle('desktop:image-open', async (event, raw: unknown) => {
+    assertSender(event);
+    const path = await writeTemporaryImage(raw);
+    const error = await shell.openPath(path);
+    if (error) throw new Error(error);
+  });
+  ipcMain.handle('desktop:image-reveal', async (event, raw: unknown) => {
+    assertSender(event);
+    const path = await writeTemporaryImage(raw);
+    shell.showItemInFolder(path);
+  });
+  ipcMain.handle('desktop:image-copy', (event, raw: unknown) => {
+    assertSender(event);
+    const image = imageExport(raw);
+    const decoded = nativeImage.createFromBuffer(image.bytes);
+    if (decoded.isEmpty()) throw new Error('Image cannot be copied');
+    clipboard.writeImage(decoded);
   });
   ipcMain.handle('desktop:open-terminal', async (event, raw: unknown) => {
     assertSender(event);

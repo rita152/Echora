@@ -909,7 +909,7 @@ try {
     await projectGroup().locator('.project-row').hover();
     await page.getByRole('button', { name: '在 Echora 中开始新聊天', exact: true }).click();
     await expect(page.locator('.home-page')).toBeVisible();
-    await expect(page.getByRole('button', { name: '选择项目目录', exact: true })).toHaveText('Echora');
+    await expect(page.getByRole('button', { name: '切换项目：Echora', exact: true })).toHaveText('Echora');
     await expect(projectGroup().locator('.project-row')).toHaveClass(/active/);
     await expect(page.getByRole('button', { name: '前进', exact: true })).toBeDisabled();
     await page.getByLabel('消息输入', { exact: true }).fill('Keep the project draft across navigation');
@@ -921,7 +921,7 @@ try {
     await expect(back).toBeEnabled();
     await back.click();
     await expect(page.locator('.home-page')).toBeVisible();
-    await expect(page.getByRole('button', { name: '选择项目目录', exact: true })).toHaveText('Echora');
+    await expect(page.getByRole('button', { name: '切换项目：Echora', exact: true })).toHaveText('Echora');
     await expect(projectGroup().locator('.project-row')).toHaveClass(/active/);
     await expect(page.getByLabel('消息输入', { exact: true })).toHaveValue('Keep the project draft across navigation');
     await expect(page.locator('.sidebar [aria-current="page"]')).toHaveCount(0);
@@ -938,7 +938,7 @@ try {
     await projectGroup().locator('.project-row').hover();
     await page.getByRole('button', { name: '在 Echora 中开始新聊天', exact: true }).click();
     await expect(page.locator('.home-page')).toBeVisible();
-    await expect(page.getByRole('button', { name: '选择项目目录', exact: true })).toHaveText('Echora');
+    await expect(page.getByRole('button', { name: '切换项目：Echora', exact: true })).toHaveText('Echora');
     await page.getByRole('button', { name: '任务面板', exact: true }).click();
     await expect(page.getByRole('heading', { name: '任务面板', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Custom', exact: true }).click();
@@ -951,7 +951,7 @@ try {
     await expect(page.getByRole('button', { name: '任务面板', exact: true })).toHaveClass(/active/);
     await back.click();
     await expect(page.locator('.home-page')).toBeVisible();
-    await expect(page.getByRole('button', { name: '选择项目目录', exact: true })).toHaveText('Echora');
+    await expect(page.getByRole('button', { name: '切换项目：Echora', exact: true })).toHaveText('Echora');
     await expect(projectGroup().locator('.project-row')).toHaveClass(/active/);
     await expect(page.locator('.sidebar [aria-current="page"]')).toHaveCount(0);
     await forward.click();

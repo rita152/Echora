@@ -483,6 +483,15 @@
   max-width: 100%;
   height: auto;
 }
+.markdown .assistant-markdown-image-trigger {
+  display: block;
+  max-width: 100%;
+  margin-block: 8px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+}
 
 .markdown .assistant-math-display {
   display: flow-root;

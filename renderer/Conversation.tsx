@@ -10,6 +10,7 @@ import {
   type ToolEntry,
   type ToolGroupBlock,
 } from './tool-groups';
+import { dataImageViewerResource, ImagePreviewButton } from './image-viewer-context';
 
 function ToolDetailPanel({ label, text }: { label: string; text: string }) {
   return (
@@ -193,8 +194,25 @@ export const Conversation = memo(function Conversation({
                         ? ' · 继续'
                         : ''}
                   </div>
+                  {entry.images && entry.images.length > 0 && (
+                    <div className="user-message-images" aria-label="附件图片">
+                      {entry.images.map((image, index) => (
+                        <ImagePreviewButton
+                          key={`${entry.id}:img:${index}`}
+                          resource={dataImageViewerResource(
+                            `${entry.id}:${index}`,
+                            `附件图片 ${index + 1}`,
+                            image.mimeType,
+                            image.data,
+                          )}
+                          className="user-message-image"
+                          ariaLabel={`预览附件图片 ${index + 1}`}
+                        />
+                      ))}
+                    </div>
+                  )}
                   {entry.text && <div className="user-bubble">{entry.text}</div>}
-                  {!entry.text && !entry.references.length && (
+                  {!entry.text && !entry.references.length && !entry.images?.length && (
                     <div className="user-bubble">压缩当前上下文</div>
                   )}
                   {entry.references.length > 0 && (

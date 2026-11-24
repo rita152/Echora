@@ -18,9 +18,16 @@ import { sidebarProjectName, type SidebarProject } from './sidebar-state';
 import { menuItems, moveMenuFocus, trapDialogTab } from './focus';
 import { Icon } from './Icon';
 import { useComposerModel } from './composer-model';
-import { checkedPromptWithReferences, commands, type FileReference } from './model';
+import {
+  checkedPromptWithReferences,
+  commands,
+  isSupportedImageMimeType,
+  supportedImageMimeTypes,
+  type FileReference,
+} from './model';
 import { useDictation } from './use-dictation';
 import { workspaceRequest } from './workspace-request';
+import { ImagePreviewButton, isImageViewerOverlayOpen, urlImageViewerResource } from './image-viewer-context';
 import {
   baseLocalTask,
   buildBoardCards,
@@ -717,6 +724,7 @@ export function TasksPage({
         }
       }
       if (event.key === 'Escape') {
+        if (isImageViewerOverlayOpen()) return;
         if (contextMenu) setContextMenu(null);
         else if (detailMenu) setDetailMenu(null);
         else if (listEditingId) setListEditingId(null);
@@ -2258,6 +2266,7 @@ function NewTaskDialog({
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== 'Escape') return;
+      if (isImageViewerOverlayOpen()) return;
       if (showSuggestions) {
         event.preventDefault();
         event.stopPropagation();
@@ -2321,7 +2330,7 @@ function NewTaskDialog({
   }
 
   async function addImages(files: readonly File[]): Promise<void> {
-    const supported = files.filter(file => /^image\/(?:png|jpeg|webp|gif)$/.test(file.type));
+    const supported = files.filter(file => isSupportedImageMimeType(file.type));
     if (supported.length !== files.length) {
       setDialogError('Use PNG, JPEG, WebP, or GIF images.');
     }
@@ -2445,7 +2454,15 @@ function NewTaskDialog({
             <div className="tasks-new-attachments">
               {images.map((image, index) => (
                 <div className="tasks-new-image" key={`${image.name}-${index}`}>
-                  <img src={image.dataUrl} alt={image.name} />
+                  <ImagePreviewButton
+                    resource={urlImageViewerResource(
+                      `task-image:${image.name}:${index}`,
+                      image.name,
+                      image.dataUrl,
+                    )}
+                    className="tasks-new-image-preview"
+                    ariaLabel={`预览 ${image.name}`}
+                  />
                   <button
                     type="button"
                     aria-label={`Remove ${image.name}`}
@@ -2611,7 +2628,7 @@ function NewTaskDialog({
                 ref={fileRef}
                 hidden
                 type="file"
-                accept="image/png,image/jpeg,image/webp,image/gif"
+                accept={supportedImageMimeTypes.join(',')}
                 multiple
                 onChange={(event: ChangeEvent<HTMLInputElement>) => {
                   void addImages(Array.from(event.target.files ?? []));

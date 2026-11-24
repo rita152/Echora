@@ -10,18 +10,22 @@ import { Icon } from './Icon';
 import { FilePanel, FileGlyph } from './WorkspaceFiles';
 import { WorkspaceTerminal } from './WorkspaceTerminal';
 import { WorkspaceChanges } from './WorkspaceChanges';
-import { loadPanelState, savePanelState, newPanelTab, closePanelTab, movePanelTab, type PanelState, type PanelTab } from './panel-state';
+import { ImageViewer } from './ImageViewer';
+import { getImageViewerResource, isImageViewerOverlayOpen, type ImageViewerResource } from './image-viewer-context';
+import { loadPanelState, savePanelState, newImagePanelTab, newPanelTab, closePanelTab, movePanelTab, type PanelState, type PanelTab } from './panel-state';
 import './panel.css';
 import './workspace-browser.css';
 export type { PanelTab } from './panel-state';
 type PanelSession = SessionRecord | { id: string; cwd: string; kind: 'draft' };
 
-export function SidePanel({ session, sessions, clientId, tab, tabRequest, setTab, onTabRequestHandled, onClose, refreshSessions, browserVisible, requestedFile = null }: {
+export function SidePanel({ session, sessions, clientId, tab, tabRequest, setTab, onTabRequestHandled, onClose, refreshSessions, browserVisible, requestedFile = null, imageRequest = null, onImageRequestHandled }: {
   session: PanelSession; sessions: SessionRecord[]; clientId: string;
   tab: PanelTab; tabRequest: { tab: PanelTab; id: number } | null; setTab(tab: PanelTab): void;
   onTabRequestHandled(id: number): void; onClose(): void; refreshSessions(): Promise<void>;
   browserVisible: boolean;
   requestedFile?: { path: string; kind: 'file' | 'directory'; requestId: number } | null;
+  imageRequest?: { resource: ImageViewerResource; requestId: number } | null;
+  onImageRequestHandled?(id: number): void;
 }) {
   const [state, setState] = useState<PanelState>(() => loadPanelState(localStorage, session.id, tab));
   const [fullscreen, setFullscreen] = useState(false);
@@ -39,12 +43,13 @@ export function SidePanel({ session, sessions, clientId, tab, tabRequest, setTab
   const strip = useRef<HTMLDivElement>(null);
   const dragged = useRef<string | null>(null);
   const previousRequest = useRef(0);
+  const previousImageRequest = useRef(0);
   const active = state.tabs.find(item => item.id === state.activeId)!;
   const current = useRef(state); current.current = state;
   useEffect(() => { let cancelled = false; void window.echora.projectRepository(session.cwd).then(repository => { if (!cancelled) setRepositoryAvailable(repository !== null); }).catch(cause => { if (!cancelled) setCloseError(String(cause)); }); return () => { cancelled = true; }; }, [session.cwd]);
   const update = useCallback((next: PanelState) => { savePanelState(localStorage, session.id, next); setState(next); }, [session.id]);
   function activate(id: string) { const item = state.tabs.find(entry => entry.id === id)!; update({ ...state, activeId: id }); setTab(item.kind); }
-  function openTool(kind: PanelTab, replaceId: string | null = null) {
+  function openTool(kind: Exclude<PanelTab, 'image'>, replaceId: string | null = null) {
     if (session.kind === 'draft' && (kind === 'side' || kind === 'diff')) return;
     const existing = ['files', 'diff', 'terminal'].includes(kind) ? state.tabs.find(item => item.kind === kind && (item.kind !== 'files' || item.path === null)) : null;
     const replaced = replaceId ? state.tabs.find(item => item.id === replaceId) : null;
@@ -120,9 +125,25 @@ export function SidePanel({ session, sessions, clientId, tab, tabRequest, setTab
   useEffect(() => {
     if (!tabRequest || tabRequest.id === previousRequest.current) return;
     previousRequest.current = tabRequest.id;
-    if (active && active.kind !== tabRequest.tab) openTool(tabRequest.tab);
+    if (tabRequest.tab !== 'image' && active && active.kind !== tabRequest.tab) openTool(tabRequest.tab);
     onTabRequestHandled(tabRequest.id);
   }, [tabRequest]);
+  useEffect(() => {
+    if (!imageRequest || imageRequest.requestId === previousImageRequest.current) return;
+    previousImageRequest.current = imageRequest.requestId;
+    const resource = imageRequest.resource;
+    const currentState = current.current;
+    const existing = currentState.tabs.find(item => item.kind === 'image' && item.imageId === resource.id);
+    if (existing) {
+      update({ ...currentState, activeId: existing.id });
+    } else {
+      const item = newImagePanelTab(resource.id, resource.name || '图像');
+      update({ tabs: [...currentState.tabs, item], activeId: item.id });
+    }
+    setTab('image');
+    setFrozenTabWidth(null);
+    onImageRequestHandled?.(imageRequest.requestId);
+  }, [imageRequest]);
   useEffect(() => {
     if (!requestedFile) return;
     if (requestedFile.kind === 'file') openFile(requestedFile.path);
@@ -141,7 +162,10 @@ export function SidePanel({ session, sessions, clientId, tab, tabRequest, setTab
       if (event.ctrlKey && event.key === '`') { event.preventDefault(); openTool('terminal'); }
       if (event.metaKey && event.altKey && event.key.toLowerCase() === 's') { event.preventDefault(); openTool('side'); }
       if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'g') { event.preventDefault(); openTool('diff'); }
-      if (event.key === 'Escape') { setTabMenu(null); setRenaming(null); setClosingSide(null); if (fullscreen) setFullscreen(false); }
+      if (event.key === 'Escape') {
+        if (isImageViewerOverlayOpen()) return;
+        setTabMenu(null); setRenaming(null); setClosingSide(null); if (fullscreen) setFullscreen(false);
+      }
     };
     document.addEventListener('keydown', keys);
     return () => document.removeEventListener('keydown', keys);
@@ -200,6 +224,16 @@ export function SidePanel({ session, sessions, clientId, tab, tabRequest, setTab
             offersChanges={repositoryAvailable && !state.tabs.some(entry => entry.kind === 'diff')}
             sideChatAvailable={session.kind !== 'draft'}
             openTool={kind => openTool(kind, item.id)} />}
+          {item.kind === 'image' && (() => {
+            const resource = getImageViewerResource(item.imageId);
+            return resource
+              ? <ImageViewer
+                  resource={resource}
+                  compact
+                  active={state.activeId === item.id}
+                />
+              : <div className="panel-error" role="alert"><p>此图片已不在当前会话中。</p><button className="secondary-button" onClick={() => close(item.id)}>关闭标签页</button></div>;
+          })()}
         </div>)}
       </div>
       {failedFileClose && <div className="file-close-failed" role="alert"><p>未能保存文件，保留编辑或放弃更改？</p><button onClick={() => { pendingFileClose.current.delete(failedFileClose); setFailedFileClose(null); }}>保留编辑</button><button onClick={() => { pendingFileClose.current.delete(failedFileClose); void close(failedFileClose, true); setFailedFileClose(null); }}>放弃更改并关闭</button></div>}
@@ -216,7 +250,7 @@ export function SidePanel({ session, sessions, clientId, tab, tabRequest, setTab
     </div>}
   </aside>;
 }
-function tabIcon(kind: PanelTab) { return { files: 'markdown-file-document', browser: 'panel-browser', terminal: 'panel-terminal', diff: 'panel-review', side: 'side-chat' }[kind]; }
+function tabIcon(kind: PanelTab) { return { files: 'markdown-file-document', browser: 'panel-browser', terminal: 'panel-terminal', diff: 'panel-review', side: 'side-chat', image: 'image-viewer-headerFileIcon' }[kind]; }
 function isMissingSession(error: unknown): boolean {
   return typeof error === 'object' && error !== null
     && ('statusCode' in error ? error.statusCode === 404 : /404|Session not found/i.test(String(error)));
@@ -337,8 +371,8 @@ function Discussion({
         sessionId={session.id}
         busy={feed.tasks.some(isPending)}
         session={session}
-        onSubmit={async (text, references) => {
-          const command = await submitSessionCommand(session.id, clientId, text, references);
+        onSubmit={async (text, references, images) => {
+          const command = await submitSessionCommand(session.id, clientId, text, references, images);
           if (command !== 'submitted') await onNew();
         }}
         onStop={async () => {
@@ -359,7 +393,7 @@ function browserVisits(): BrowserVisit[] {
 }
 function BrowserPanel({ tabId, sessionId, initialUrl, visible, onUpdate, openTool, offersChanges, sideChatAvailable }: {
   tabId: string; sessionId: string; initialUrl: string | null; visible: boolean; onUpdate(title: string, url: string): void;
-  openTool(kind: PanelTab): void; offersChanges: boolean; sideChatAvailable: boolean;
+  openTool(kind: Exclude<PanelTab, 'image'>): void; offersChanges: boolean; sideChatAvailable: boolean;
 }) {
   const [address, setAddress] = useState('');
   const [state, setState] = useState<BrowserState | null>(null);
@@ -447,7 +481,7 @@ function BrowserPanel({ tabId, sessionId, initialUrl, visible, onUpdate, openToo
     try { setFindResult(await window.echora.browserFind(tabId, text, forward)); }
     catch (cause) { setError(String(cause)); }
   }
-  const tools: Array<{ kind: PanelTab; label: string; icon: string; shortcut: string }> = [
+  const tools: Array<{ kind: Exclude<PanelTab, 'image'>; label: string; icon: string; shortcut: string }> = [
     ...(offersChanges ? [{ kind: 'diff' as const, label: '变更', icon: 'browser-tool-review', shortcut: '⌃⇧G' }] : []),
     { kind: 'terminal', label: '终端', icon: 'browser-tool-terminal', shortcut: '⌃`' },
     ...(sideChatAvailable ? [{ kind: 'side' as const, label: '侧边聊天', icon: 'browser-tool-side-chat', shortcut: '⌥⌘S' }] : []),

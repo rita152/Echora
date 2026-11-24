@@ -32,6 +32,11 @@ export interface BrowserDownload {
   state: 'progressing' | 'completed' | 'cancelled' | 'interrupted'; receivedBytes: number; totalBytes: number;
 }
 
+export interface ImageExportPayload {
+  dataUrl: string;
+  fileName: string;
+}
+
 export type TerminalViewEvent =
   | { id: string; data: string }
   | { id: string; exitCode: number };
@@ -60,6 +65,11 @@ export interface PreparedProjectSources {
 }
 
 export interface ProjectRepository { label: string; rootPath: string }
+export interface ProjectBranchContext {
+  currentBranch: string | null;
+  branches: string[];
+  dirtyFileCount: number;
+}
 export interface GitHubActor {
   login: string;
   name: string | null;
@@ -203,13 +213,23 @@ export interface DesktopBridge {
   loadConversation(sessionId: string): Promise<ConversationHistory>;
   subscribe(sessionId: string, after: number, onEvent: (event: EventRecord) => void,
     onStatus: (status: StreamStatus) => void): () => void;
+  saveImage(input: ImageExportPayload): Promise<string | null>;
+  openImage(input: ImageExportPayload): Promise<void>;
+  revealImage(input: ImageExportPayload): Promise<void>;
+  copyImage(input: ImageExportPayload): Promise<void>;
   chooseDirectory(): Promise<string | null>;
   chooseDirectories(): Promise<string[]>;
   prepareProjectSources(input: PrepareProjectSourcesInput): Promise<PreparedProjectSources>;
   projectRepository(path: string): Promise<ProjectRepository | null>;
+  projectBranchContext(path: string): Promise<ProjectBranchContext | null>;
+  checkoutProjectBranch(path: string, branch: string, create: boolean): Promise<ProjectBranchContext>;
   listPullRequests(path: string): Promise<PullRequestList>;
   listGitHubInbox(path: string): Promise<GitHubInboxList>;
-  prepareTaskWorkspace(path: string, environment: 'local' | 'worktree'): Promise<TaskWorkspace>;
+  prepareTaskWorkspace(
+    path: string,
+    environment: 'local' | 'worktree',
+    baseRef?: string,
+  ): Promise<TaskWorkspace>;
   getPullRequest(path: string, number: number): Promise<PullRequestDetail>;
   getPullRequestDiff(path: string, number: number): Promise<PullRequestDiff>;
   getGitHubIssue(path: string, number: number): Promise<GitHubIssueDetail>;

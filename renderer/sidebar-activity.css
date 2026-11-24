@@ -40,9 +40,11 @@
 .sidebar-activity-row .session-status { top: 6px; right: 5px; }
 .sidebar-activity-row .session-status .spin { animation-duration: 2s; }
 .sidebar-activity-row:hover .session-open,
-.sidebar-activity-row:focus-within .session-open { margin-right: 0; }
+.sidebar-activity-row:has(.session-open:focus-visible) .session-open,
+.sidebar-activity-row:has(.row-actions :focus-visible) .session-open { margin-right: 0; }
 .sidebar-activity-row:hover .session-title,
-.sidebar-activity-row:focus-within .session-title { width: calc(100% - 56px); }
+.sidebar-activity-row:has(.session-open:focus-visible) .session-title,
+.sidebar-activity-row:has(.row-actions :focus-visible) .session-title { width: calc(100% - 56px); }
 .sidebar-unread-dot { display: block; width: 8px; height: 8px; border-radius: 50%; background: var(--ref-activity-badge); }
 .recent-item[data-pending], .session-item[data-pending] { opacity: .4; cursor: default; }
 .sidebar-menu-caption > button { margin-left: auto; height: 16px; width: 16px; padding: 2px; border-radius: 4px; color: var(--ref-text-tertiary); }

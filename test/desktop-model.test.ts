@@ -614,3 +614,46 @@ test('plain prompts and incomplete reference markers remain text while complete 
     );
   }
 });
+
+test('image attachments validate count and payload limits and project onto user transcript entries', () => {
+  const sampleImage = (index: number) => ({
+    id: `img-${index}`,
+    name: `shot-${index}.png`,
+    mimeType: 'image/png' as const,
+    data: 'iVBORw0KGgo=',
+    dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+  });
+  assert.equal(checkedPromptWithReferences('', [], [sampleImage(1)]), '请查看附件图片：shot-1.png');
+  assert.throws(
+    () => checkedPromptWithReferences('太多图', [], Array.from({ length: 9 }, (_, index) => sampleImage(index))),
+    /单次最多上传 8 张图片附件/,
+  );
+  const oversized = { ...sampleImage(1), data: 'A'.repeat(4 * 1024 * 1024) };
+  assert.throws(
+    () => checkedPromptWithReferences('大图', [], [oversized]),
+    /超过 4 MiB 上限/,
+  );
+
+  const projected = projectConversation([
+    event(1, 'task.queued', { ...task('queued'), text: '帮我看下这张截图' }),
+    pi(2, {
+      type: 'message_start',
+      message: {
+        role: 'user',
+        timestamp: 5,
+        content: [
+          { type: 'text', text: '帮我看下这张截图' },
+          { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' },
+        ],
+      },
+    }),
+  ]);
+  assert.deepEqual(projected.entries[0], {
+    kind: 'user',
+    id: 'task:task-1',
+    taskKind: 'prompt',
+    text: '帮我看下这张截图',
+    references: [],
+    images: [{ mimeType: 'image/png', data: 'iVBORw0KGgo=' }],
+  });
+});
