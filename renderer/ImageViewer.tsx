@@ -386,7 +386,6 @@ export function ImageViewer({
   const [assetMetadata, setAssetMetadata] = useState<ImageSourceMetadata | undefined>(
     () => getCachedImageAsset(resource)?.metadata ?? resource.metadata,
   );
-  const [loadingAsset, setLoadingAsset] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [mode, setMode] = useState<ViewerMode>('idle');
   const [annotationTool, setAnnotationTool] = useState<AnnotationTool>('brush');
@@ -491,12 +490,8 @@ export function ImageViewer({
     let cancelled = false;
     const needsLoad = !initial.baseSrc && Boolean(resource.load);
     const needsFetch = Boolean(resource.assetId || resource.lookupKey);
-    if (!needsLoad && !needsFetch) {
-      setLoadingAsset(false);
-      return;
-    }
+    if (!needsLoad && !needsFetch) return;
 
-    setLoadingAsset(needsLoad);
     void (async () => {
       try {
         let deviceId = resource.metadata?.device.id;
@@ -541,8 +536,6 @@ export function ImageViewer({
           setError(cause instanceof Error ? cause.message : String(cause));
           if (needsLoad) setLoadFailed(true);
         }
-      } finally {
-        if (!cancelled) setLoadingAsset(false);
       }
     })();
 
@@ -636,9 +629,9 @@ export function ImageViewer({
       || options.allowCreateEmpty,
     );
     if (!shouldPersist || !target.baseSrc) return persistedAssetIdRef.current;
-    const original = await ensureDataUrl(target.baseSrc, activeResource.mimeType);
+    const original = await ensureDataUrl(target.baseSrc);
     const composite = target.annotations.length > 0
-      ? await ensureDataUrl(target.compositeSrc, 'image/png')
+      ? await ensureDataUrl(target.compositeSrc)
       : original;
     const metadata = assetMetadata ?? activeResource.metadata ?? {
       origin: 'attachment' as const,
@@ -2151,7 +2144,7 @@ export function ImageViewer({
             {!naturalSize && !loadFailed && (
               <div className="image-viewer-loading">
                 <LoaderCircle className="spin" />
-                {loadingAsset ? '正在加载图片…' : '正在加载图片…'}
+                正在加载图片…
               </div>
             )}
             {!naturalSize && loadFailed && (

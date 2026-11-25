@@ -245,17 +245,17 @@ const permissionDetails: Record<TaskPermission, {
 }> = {
   'read-only': {
     label: 'Ask for approval',
-    description: 'Read-only sandbox: Codex asks before editing files or running commands',
+    description: 'Read-only: the agent is instructed not to edit files or run commands',
     icon: 'permission-request',
   },
   workspace: {
     label: 'Approve for me',
-    description: 'Codex edits inside the project; its reviewer decides on anything that needs more access',
+    description: 'The agent edits inside the project; broader access still depends on its instructions',
     icon: 'permission-assist',
   },
   full: {
     label: 'Full access',
-    description: 'No sandbox: Codex runs everything without asking, with full access to your computer',
+    description: 'Full access: the agent runs without additional restrictions',
     icon: 'permission-warning',
   },
 };
@@ -487,6 +487,9 @@ export function TasksPage({
         ...current,
         localTasks: current.localTasks.filter(task => task.id !== card.id),
         pinned: current.pinned.filter(id => id !== card.id),
+        ...(card.sessionId
+          ? { hiddenSessionIds: [...new Set([...current.hiddenSessionIds, card.sessionId])] }
+          : {}),
       }));
       pushToast('Task deleted', 'success', card.title);
     } else if (card.sessionId && onArchiveSession) {
@@ -1499,6 +1502,7 @@ function TaskList({
   const [editTitle, setEditTitle] = useState('');
   const quickRef = useRef<HTMLInputElement>(null);
   const editRef = useRef<HTMLInputElement>(null);
+  const initializedRename = useRef<string | null>(null);
   const readySession = (card: BoardCard) =>
     card.kind === 'session' && card.status === 'done' && card.taskStatus === 'completed';
   const sortOpen = (left: BoardCard, right: BoardCard) => (
@@ -1539,9 +1543,14 @@ function TaskList({
   }, []);
 
   useEffect(() => {
-    if (!editingId) return;
+    if (!editingId) {
+      initializedRename.current = null;
+      return;
+    }
+    if (initializedRename.current === editingId) return;
     const card = cards.find(candidate => candidate.id === editingId);
     if (!card) return;
+    initializedRename.current = editingId;
     setEditTitle(card.title);
     window.requestAnimationFrame(() => {
       editRef.current?.focus();
@@ -1577,6 +1586,7 @@ function TaskList({
         onContextMenu={event => onContextMenu(card, event)}
         onClick={() => onOpen(card.id)}
         onKeyDown={event => {
+          if (event.target !== event.currentTarget) return;
           if (event.key === 'F2') {
             event.preventDefault();
             onBeginRename(card.id);
@@ -2392,7 +2402,7 @@ function NewTaskDialog({
 
   async function selectMention(entry: WorkspaceEntry): Promise<void> {
     if (entry.kind === 'directory') {
-      setPrompt(prompt.replace(/@[^\s]*$/, `@${entry.path}/`));
+      setPrompt(current => current.replace(/@[^\s]*$/, `@${entry.path}/`));
       setSuggestionsDismissed(false);
       textareaRef.current?.focus();
       return;
@@ -2453,7 +2463,7 @@ function NewTaskDialog({
         setReferences(current => current.some(reference => reference.path === entry.path)
           ? current.map(reference => (reference.path === entry.path ? mentionRef : reference))
           : [...current, mentionRef]);
-        setPrompt(prompt.replace(/@[^\s]*$/, ''));
+        setPrompt(current => current.replace(/@[^\s]*$/, ''));
         setSuggestionsDismissed(false);
         textareaRef.current?.focus();
         return;
@@ -2461,7 +2471,7 @@ function NewTaskDialog({
       setReferences(current => current.some(reference => reference.path === entry.path)
         ? current
         : [...current, { path: entry.path, content: file.content }]);
-      setPrompt(prompt.replace(/@[^\s]*$/, `@${entry.path} `));
+      setPrompt(current => current.replace(/@[^\s]*$/, `@${entry.path} `));
       setSuggestionsDismissed(false);
       textareaRef.current?.focus();
     } catch (cause) {
@@ -2788,7 +2798,7 @@ function NewTaskDialog({
                 onClick={event => openMenu('provider', event)}
               >
                 <ProviderGlyph provider={selectedModel?.provider ?? 'codex'} />
-                <span>{selectedModel?.name ?? 'Codex default'}</span>
+                <span>{selectedModel?.name ?? 'Default model'}</span>
                 <Icon name="chevron-down" size={12} />
               </button>
               <button

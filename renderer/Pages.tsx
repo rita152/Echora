@@ -150,7 +150,7 @@ export function CustomPage({
                 : tab === 'skills'
                   ? '管理 coding agent 可用的技能'
                   : tab === 'extensions'
-                    ? '连接插件，让 Codex 在你的各类工具中协同工作'
+                    ? '连接插件，让 agent 在你的各类工具中协同工作'
                     : tab === 'mcp'
                       ? '管理 coding agent 可用的 MCP 服务器'
                       : '管理当前项目中的提示词模板'}
@@ -687,7 +687,7 @@ export function SettingsPage({
                 <div className="reference-settings-card">
                   <SettingsRow
                     label="Open by default"
-                    description="Open the Environment panel automatically. Your last open/close also updates this preference."
+                    description="Open the Environment panel automatically."
                   >
                     <button
                       className={`reference-switch ${environmentDefaultOpen ? 'selected' : ''}`}

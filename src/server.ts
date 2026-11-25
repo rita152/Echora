@@ -249,15 +249,15 @@ export async function createServer(options: ServerOptions) {
   });
   app.get('/github/inbox', async request => {
     const input = workspaceInput.strict().parse(request.query);
-    return githubSync.listInbox(await parseWorkspaceDirectory(input.cwd));
+    return githubSync.listInbox(await parseWorkspaceDirectory(input.cwd, input.deviceId));
   });
   app.get('/github/pull-request', async request => {
     const input = workspaceInput.extend({ number: z.coerce.number().int().positive() }).strict().parse(request.query);
-    return githubSync.getPullRequest(await parseWorkspaceDirectory(input.cwd), input.number);
+    return githubSync.getPullRequest(await parseWorkspaceDirectory(input.cwd, input.deviceId), input.number);
   });
   app.get('/github/pull-request/diff', async request => {
     const input = workspaceInput.extend({ number: z.coerce.number().int().positive() }).strict().parse(request.query);
-    return githubSync.getPullRequestDiff(await parseWorkspaceDirectory(input.cwd), input.number);
+    return githubSync.getPullRequestDiff(await parseWorkspaceDirectory(input.cwd, input.deviceId), input.number);
   });
   app.post('/github/pull-request/action', async request => {
     const input = workspaceInput.extend({
@@ -265,12 +265,12 @@ export async function createServer(options: ServerOptions) {
       action: z.enum(['merge', 'ready', 'draft', 'close', 'reopen']),
       method: z.enum(['merge', 'squash', 'rebase']).optional(),
     }).strict().parse(request.body);
-    await githubSync.applyPullRequestAction(await parseWorkspaceDirectory(input.cwd), input.number, input.action, input.method);
+    await githubSync.applyPullRequestAction(await parseWorkspaceDirectory(input.cwd, input.deviceId), input.number, input.action, input.method);
     return { ok: true };
   });
   app.get('/github/issue', async request => {
     const input = workspaceInput.extend({ number: z.coerce.number().int().positive() }).strict().parse(request.query);
-    return githubSync.getIssue(await parseWorkspaceDirectory(input.cwd), input.number);
+    return githubSync.getIssue(await parseWorkspaceDirectory(input.cwd, input.deviceId), input.number);
   });
   app.post('/github/comment', async request => {
     const input = workspaceInput.extend({
@@ -278,7 +278,7 @@ export async function createServer(options: ServerOptions) {
       number: z.number().int().positive(),
       body: z.string().trim().min(1).max(100_000),
     }).strict().parse(request.body);
-    await githubSync.addComment(await parseWorkspaceDirectory(input.cwd), input.kind, input.number, input.body);
+    await githubSync.addComment(await parseWorkspaceDirectory(input.cwd, input.deviceId), input.kind, input.number, input.body);
     return { ok: true };
   });
   app.post('/github/review/submit', async request => {
@@ -287,7 +287,7 @@ export async function createServer(options: ServerOptions) {
       event: z.enum(['APPROVE', 'REQUEST_CHANGES', 'COMMENT']),
       body: z.string().trim().max(100_000).optional(),
     }).strict().parse(request.body);
-    await githubSync.submitReview(await parseWorkspaceDirectory(input.cwd), input.number, input.event, input.body);
+    await githubSync.submitReview(await parseWorkspaceDirectory(input.cwd, input.deviceId), input.number, input.event, input.body);
     return { ok: true };
   });
   app.post('/github/review/reply', async request => {
@@ -296,7 +296,7 @@ export async function createServer(options: ServerOptions) {
       commentId: z.string().trim().min(1).max(500),
       body: z.string().trim().min(1).max(100_000),
     }).strict().parse(request.body);
-    await githubSync.replyToReviewComment(await parseWorkspaceDirectory(input.cwd), input.number, input.commentId, input.body);
+    await githubSync.replyToReviewComment(await parseWorkspaceDirectory(input.cwd, input.deviceId), input.number, input.commentId, input.body);
     return { ok: true };
   });
   app.post('/github/review/thread', async request => {
@@ -304,7 +304,7 @@ export async function createServer(options: ServerOptions) {
       threadId: z.string().trim().min(1).max(500),
       resolved: z.boolean(),
     }).strict().parse(request.body);
-    await githubSync.setReviewThreadResolved(await parseWorkspaceDirectory(input.cwd), input.threadId, input.resolved);
+    await githubSync.setReviewThreadResolved(await parseWorkspaceDirectory(input.cwd, input.deviceId), input.threadId, input.resolved);
     return { ok: true };
   });
   app.post('/github/review/request', async request => {
@@ -312,12 +312,12 @@ export async function createServer(options: ServerOptions) {
       number: z.number().int().positive(),
       reviewers: z.array(z.string().trim().min(1).max(100)).min(1).max(100),
     }).strict().parse(request.body);
-    await githubSync.requestReviewers(await parseWorkspaceDirectory(input.cwd), input.number, input.reviewers);
+    await githubSync.requestReviewers(await parseWorkspaceDirectory(input.cwd, input.deviceId), input.number, input.reviewers);
     return { ok: true };
   });
   app.get('/github/links', async request => {
     const input = workspaceInput.strict().parse(request.query);
-    return githubSync.listRepositoryLifecycle(await parseWorkspaceDirectory(input.cwd));
+    return githubSync.listRepositoryLifecycle(await parseWorkspaceDirectory(input.cwd, input.deviceId));
   });
   app.get<{ Params: { id: string } }>('/sessions/:id/environment', async request => {
     const query = z.object({ refresh: z.enum(['1', 'true', '0', 'false']).optional() }).strict().parse(request.query);
@@ -391,7 +391,7 @@ export async function createServer(options: ServerOptions) {
     const session = runtime.getSession(request.params.id);
     if (session.kind === 'worker') throw new HttpError(403, 'Worker workspace is read-only');
     const input = workspaceSaveBody.strict().parse(request.body);
-    return workspaceSave(session.cwd, input.path, input.content, input.expectedContent);
+    return workspaceSave(await parseWorkspaceDirectory(session.cwd), input.path, input.content, input.expectedContent);
   });
   app.post('/images', { bodyLimit: 64 * 1024 * 1024 }, async request => {
     const input = saveImageAssetBody.parse(request.body);
@@ -517,7 +517,11 @@ export async function createServer(options: ServerOptions) {
   });
   app.get<{ Params: { id: string } }>('/sessions/:id/workspace/diff', async request => {
     const session = runtime.getSession(request.params.id);
-    const input = z.object({ scope: z.enum(['uncommitted', 'unstaged', 'staged']).default('uncommitted') }).strict().parse(request.query);
+    const input = z.object({
+      scope: z.enum(['uncommitted', 'unstaged', 'staged']).default('uncommitted'),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.query);
+    await parseWorkspaceDirectory(session.cwd, input.deviceId);
     return workspaceDiff(session.cwd, input.scope);
   });
   app.get<{ Params: { id: string } }>('/sessions/:id/terminal', async request => {

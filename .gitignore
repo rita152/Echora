@@ -10,12 +10,10 @@ playwright-report/
 test-results/
 artifacts/**/codex-home/
 artifacts/**/browser-data/
-__pycache__/
 artifacts/**/empty-codex-home/
 artifacts/**/*-actual/
-artifacts/image-editor-reference/
-artifacts/image-viewer-reference/
+artifacts/**/*-reference/
 artifacts/**/.git/
-artifacts/panel-reference/project/
+__pycache__/
 
 .DS_Store

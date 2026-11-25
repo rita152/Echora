@@ -512,7 +512,11 @@ function registerDesktopApi(): void {
       : `${result.filePath.replace(/\.[^./\\]+$/, '')}${image.extension}`;
     if (path !== result.filePath) {
       let exists = true;
-      try { await access(path); } catch { exists = false; }
+      try { await access(path); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        exists = false;
+      }
       if (exists) {
         const confirmation = await dialog.showMessageBox(owner, {
           type: 'warning',
@@ -608,7 +612,7 @@ function registerDesktopApi(): void {
   ipcMain.handle('desktop:browser:remove-download', (event, raw: unknown) => {
     const owner = assertSender(event);
     const id = z.uuid().parse(raw);
-    removedDownloads.add(id);
+    if (browserDownloads.get(id)?.state === 'progressing') removedDownloads.add(id);
     browserDownloads.delete(id);
     owner.webContents.send('desktop:browser:downloads', [...browserDownloads.values()]);
   });
@@ -706,7 +710,7 @@ function registerDesktopApi(): void {
   });
   ipcMain.handle('desktop:browser:find', (event, raw: unknown) => {
     assertSender(event);
-    const input = z.object({ tabId: browserTabIdSchema, text: z.string().max(10_000), forward: z.boolean() }).strict().parse(raw);
+    const input = z.object({ tabId: browserTabIdSchema, text: z.string().max(10_000), forward: z.boolean(), findNext: z.boolean() }).strict().parse(raw);
     const browser = browsers.get(input.tabId);
     if (!browser) throw new Error('Open a browser page first');
     const contents = browser.view.webContents;
@@ -722,7 +726,7 @@ function registerDesktopApi(): void {
         resolve({ matches: result.matches, activeMatch: result.activeMatchOrdinal });
       };
       contents.on('found-in-page', found);
-      const requestId = contents.findInPage(input.text, { forward: input.forward, findNext: true });
+      const requestId = contents.findInPage(input.text, { forward: input.forward, findNext: input.findNext });
     });
   });
   ipcMain.handle('desktop:browser:stop-find', (event, raw: unknown) => {

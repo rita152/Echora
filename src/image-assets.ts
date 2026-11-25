@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type {
   ImageAnnotation,
@@ -304,10 +304,4 @@ export class ImageAssetService {
     return { assets, taskImages };
   }
 
-  async removeDirectories(assetIds: readonly string[]): Promise<void> {
-    const safeIds = assetIds.filter(id => safeAssetIdPattern.test(id));
-    await Promise.allSettled(
-      safeIds.map(id => rm(join(this.rootDir, id), { recursive: true, force: true })),
-    );
-  }
 }

@@ -47,7 +47,7 @@ React renderer
 
 图标直接使用原项目 SVG。品牌字体只在本机已安装的 ChatGPT 应用含对应资源时读取，与原项目一致，不在仓库分发字体。macOS 下 Chromium 可访问的 PingFang 字体与原生系统界面字体字宽不同，使用本机字体和 `size-adjust` 对齐字宽；关闭描边加粗，并按原生绘制顺序调整阴影。
 
-在 ChatGPT 桌面版 26.1111.71025 的 Codex 模式下，通过 CDP 观察真实 DeepSeek V4.1 Flash 联网运行。助手正文会分开工具行。只有思考摘要夹在工具调用之间时，连续调用保留在同一个区块，标题显示当前思考或工具。工具调用完成后，标题按区块实际发生的操作显示“编辑了文件读取文件运行了命令”，默认折叠，用时显示在下方。
+在当时的 ChatGPT 桌面版 26.1111.71025 的 Codex 模式下，通过 CDP 观察真实 DeepSeek V4.1 Flash 联网运行。助手正文会分开工具行。只有思考摘要夹在工具调用之间时，连续调用保留在同一个区块，标题显示当前思考或工具。工具调用完成后，标题按区块实际发生的操作显示“编辑了文件读取文件运行了命令”，默认折叠，用时显示在下方。
 
 Echora 使用启动事件 ID 保持区块和工具行的身份。思考摘要只出现在活动标题中。展开后按顺序查看工具调用，工具行保留原始参数、输出和错误。区块用时从首个活动事件计至末个活动结束，包含两次工具之间的等待时间。
 
@@ -65,9 +65,9 @@ Echora 使用启动事件 ID 保持区块和工具行的身份。思考摘要只
 
 主基线保留原生截图 fixture 的真实内容。模型标签、系统技能、常规设置功能，以及原生空会话与 Electron 真实会话的差异都写入 `stateDifferences`；报告不能将这些场景判定为相同状态的 1:1 通过。原 PNG、`.render.json`、全部差异像素图、绝对差图和各项数值都保留，透明通道不铺底。
 
-另有两条独立脚本验证真实持久线程：`visual-native-session.py` 在隔离 `CODEX_HOME` 中通过 Codex app-server 创建项目和会话，连接本地 Responses 服务，实际运行读取文件和命令，再释放线程占用，以原生 `--resume-thread` 恢复。这四张原图已保存在 `artifacts/visual-native-saved-v2`；原生 resume 的截图就绪条件不等待权限读取，首张仍可能显示加载状态，工作过程也保持原生默认折叠。这些原图单独存放，不替换主基线，也不接触用户运行实例。脚本默认保留 `session-evidence/` 中的 JSONL 和配置证据并清理运行时 Codex 目录；需要继续原生交互捕获时显式传入 `--keep-runtime`。
+另有两条独立脚本验证真实持久线程：`visual-native-session.py` 在隔离 `CODEX_HOME` 中通过 Codex app-server 创建项目和会话，连接本地 Responses 服务，实际运行读取文件和命令，再释放线程占用，以原生 `--resume-thread` 恢复。这四张原图会生成本地文件 `artifacts/visual-native-saved-v2`（未纳入版本控制）；原生 resume 的截图就绪条件不等待权限读取，首张仍可能显示加载状态，工作过程也保持原生默认折叠。这些原图单独存放，不替换主基线，也不接触用户运行实例。脚本默认保留 `session-evidence/` 中的 JSONL 和配置证据并清理运行时 Codex 目录；需要继续原生交互捕获时显式传入 `--keep-runtime`。
 
-`visual-native-resume.py --session <生成的manifest.json>` 尝试通过原生可访问性控件等待并展开工作过程，再调用应用自己的截图快捷键。本次运行在一次控件定位修复后仍未获得稳定的工作过程控件，命令明确失败，未产生展开状态的验收原图。失败记录保留在 `artifacts/visual-native-stable-v2`，没有改成按坐标猜测点击或继续重复尝试。
+`visual-native-resume.py --session <生成的manifest.json>` 尝试通过原生可访问性控件等待并展开工作过程，再调用应用自己的截图快捷键。本次运行在一次控件定位修复后仍未获得稳定的工作过程控件，命令明确失败，未产生展开状态的验收原图。失败记录会生成本地文件 `artifacts/visual-native-stable-v2`（未纳入版本控制），没有改成按坐标猜测点击或继续重复尝试。
 
 Codex CLI 的 `exec` 来源默认不出现在原生侧栏的 `thread/list` 结果中，仅能被 `thread/read` 读取，因此直接执行 `codex exec` 后截图会等待侧栏超时。使用 app-server 的 `thread/start` 和 `turn/start` 生成可正常列出的线程解决这一点。捕获前必须关闭创建线程的 app-server，释放真实会话占用；否则原生恢复会显示另一 app-server 正在使用该会话的错误。
 

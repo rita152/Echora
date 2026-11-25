@@ -452,6 +452,8 @@ export function PullRequestsPage({
       setPreferences(restored);
       setListWidth(restored.listWidth);
       setSelection(restoredSelection);
+      if (restoredSelection) localStorage.setItem(SELECTION_KEY, JSON.stringify(restoredSelection));
+      else localStorage.removeItem(SELECTION_KEY);
       setQuery(params.get(URL_QUERY_KEY) ?? '');
       setPageByGroup({ pinned: 0, all: 0 });
       setMenu(null);
@@ -676,8 +678,9 @@ export function PullRequestsPage({
   useEffect(() => {
     if (!pendingReference) return;
     const found = allItems.find(item =>
-      item.kind === pendingReference.kind
-      && item.repository.toLowerCase() === pendingReference.repository.toLowerCase()
+      (pendingReference.kind === 'any' || item.kind === pendingReference.kind)
+      && (pendingReference.repository === null
+        || item.repository.toLowerCase() === pendingReference.repository.toLowerCase())
       && item.number === pendingReference.number);
     if (!found) return;
     const nextSelection = {
@@ -741,6 +744,7 @@ export function PullRequestsPage({
       projectPath: item.projectPath,
     } as const;
     openSelection(nextSelection);
+    setPendingReference(null);
     backFocusKey.current = itemKey(item);
     const source = sources.find(project => project.path === item.projectPath);
     if (source && source.id !== selectedProjectId) onProjectChange(source.id);
@@ -3319,6 +3323,7 @@ function AskComposer({
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [dictationError, setDictationError] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const projectMenuRef = useRef<HTMLDivElement>(null);
   const dictation = useDictation(text => {
     setQuestion(current => `${current}${current && !/\s$/.test(current) ? ' ' : ''}${text}`);
@@ -3327,7 +3332,7 @@ function AskComposer({
     if (!menuOpen) return;
     window.requestAnimationFrame(() => menuItems(menuRef.current)[0]?.focus());
   }, [menuOpen]);
-  useOutsideClose(menuOpen, [menuRef], () => setMenuOpen(false));
+  useOutsideClose(menuOpen, [menuRef, triggerRef], () => setMenuOpen(false));
   useOutsideClose(projectMenuOpen, [projectMenuRef], () => setProjectMenuOpen(false));
   useEffect(() => {
     if (!projectMenuOpen) return;
@@ -3338,6 +3343,7 @@ function AskComposer({
   const submit = () => {
     const text = question.trim();
     if (!text) return;
+    setMenuOpen(false);
     onSubmit(text);
     setQuestion('');
   };
@@ -3399,6 +3405,7 @@ function AskComposer({
       </div>
       <div className="cr-ask-input">
         <button
+          ref={triggerRef}
           aria-label="More ways to use this item"
           title="More ways to use this item"
           aria-expanded={menuOpen}

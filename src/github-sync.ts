@@ -265,7 +265,7 @@ export class GitHubSyncService {
       return this.options.pollIntervalMs > 0 ? this.options.pollIntervalMs : null;
     }
     const seconds = await this.credentials.getAutoRefreshSeconds().catch(() => 30);
-    if (seconds <= 0) return 10_000;
+    if (seconds <= 0) return null;
     const baseMs = seconds * 1000;
     if (this.pendingCheckSessions.size > 0 || this.pendingCheckItems.size > 0) {
       return Math.min(baseMs, 15_000);
@@ -308,12 +308,18 @@ export class GitHubSyncService {
           this.watchedSessions.delete(sessionId);
         }
       }
+      for (const key of this.pendingCheckItems) {
+        if (!this.watchedItems.has(key)) this.pendingCheckItems.delete(key);
+      }
 
       const sessionIds = new Set<string>([
         ...this.activeStreams.keys(),
         ...this.watchedSessions.keys(),
         ...this.store.listAllActiveGitHubLinks().map(link => link.sessionId),
       ]);
+      for (const sessionId of this.pendingCheckSessions) {
+        if (!sessionIds.has(sessionId)) this.pendingCheckSessions.delete(sessionId);
+      }
 
       await Promise.allSettled([
         ...[...this.watchedRepos.values()].map(repo => this.listInbox(repo.cwd)),
@@ -708,12 +714,16 @@ export class GitHubSyncService {
               prIsDraft: detail?.isDraft ?? matchingPr.isDraft,
               prHeadRef: detail?.headRefName ?? matchingPr.headRefName,
               prBaseRef: detail?.baseRefName ?? matchingPr.baseRefName,
-              prHeadOid: detail?.headRefOid ?? matchingPr.headRefOid ?? null,
-              prMergeable: detail?.mergeable ?? null,
-              prReviewDecision: detail?.reviewDecision ?? null,
-              checksSummary: detail ? summarizeChecks(detail.checks) : null,
+              ...(detail?.headRefOid ?? matchingPr.headRefOid
+                ? { prHeadOid: detail?.headRefOid ?? matchingPr.headRefOid }
+                : {}),
+              ...(detail ? {
+                prMergeable: detail.mergeable,
+                prReviewDecision: detail.reviewDecision,
+                checksSummary: summarizeChecks(detail.checks),
+                commitCount: detail.commits.length,
+              } : {}),
               commentCount: detail?.commentCount ?? matchingPr.commentCount,
-              commitCount: detail?.commits.length ?? 0,
               linkSource: closingIssues.length > 0 ? 'closing_reference' : 'branch',
               syncedAt,
             };
@@ -871,22 +881,32 @@ export class GitHubSyncService {
       repository: repo.label,
       host: repo.host,
       issueNumber,
-      issueTitle: issueDetail?.title ?? input.issueTitle ?? null,
+      ...(issueDetail
+        ? { issueTitle: issueDetail.title, issueState: issueDetail.state }
+        : input.issueTitle !== undefined ? { issueTitle: input.issueTitle } : {}),
       issueUrl: issueDetail?.url ?? input.issueUrl ?? (issueNumber !== null ? `${repo.url}/issues/${issueNumber}` : null),
-      issueState: issueDetail?.state ?? null,
       prNumber,
-      prTitle: prDetail?.title ?? input.prTitle ?? null,
+      ...(prDetail
+        ? { prTitle: prDetail.title }
+        : input.prTitle !== undefined ? { prTitle: input.prTitle } : {}),
       prUrl: prDetail?.url ?? input.prUrl ?? (prNumber !== null ? `${repo.url}/pull/${prNumber}` : null),
-      prState: prDetail?.state ?? null,
-      prIsDraft: prDetail?.isDraft ?? false,
-      prHeadRef: prDetail?.headRefName ?? input.prHeadRef ?? null,
-      prBaseRef: prDetail?.baseRefName ?? input.prBaseRef ?? null,
-      prHeadOid: prDetail?.headRefOid ?? null,
-      prMergeable: prDetail?.mergeable ?? null,
-      prReviewDecision: prDetail?.reviewDecision ?? null,
-      checksSummary: prDetail ? summarizeChecks(prDetail.checks) : null,
-      commentCount: prDetail?.commentCount ?? issueDetail?.commentCount ?? 0,
-      commitCount: prDetail?.commits.length ?? 0,
+      ...(prDetail ? {
+        prState: prDetail.state,
+        prIsDraft: prDetail.isDraft,
+        prHeadRef: prDetail.headRefName,
+        prBaseRef: prDetail.baseRefName,
+        ...(prDetail.headRefOid ? { prHeadOid: prDetail.headRefOid } : {}),
+        prMergeable: prDetail.mergeable,
+        prReviewDecision: prDetail.reviewDecision,
+        checksSummary: summarizeChecks(prDetail.checks),
+        commitCount: prDetail.commits.length,
+      } : {
+        ...(input.prHeadRef !== undefined ? { prHeadRef: input.prHeadRef } : {}),
+        ...(input.prBaseRef !== undefined ? { prBaseRef: input.prBaseRef } : {}),
+      }),
+      ...((prDetail?.commentCount ?? issueDetail?.commentCount) !== undefined
+        ? { commentCount: prDetail?.commentCount ?? issueDetail?.commentCount }
+        : {}),
       linkSource: source,
       syncedAt,
     });

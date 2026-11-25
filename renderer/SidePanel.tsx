@@ -28,12 +28,13 @@ import './workspace-browser.css';
 export type { PanelTab } from './panel-state';
 type PanelSession = SessionRecord | { id: string; cwd: string; kind: 'draft' };
 
-export function SidePanel({ session, sessions, clientId, tab, tabRequest, setTab, onTabRequestHandled, onClose, refreshSessions, browserVisible, requestedFile = null, imageRequest = null, onImageRequestHandled, onAddToComposer, showRepository = true, showPullRequest = true, lastGitHubUpdateId = null, onOpenReviewItem }: {
+export function SidePanel({ session, sessions, clientId, tab, tabRequest, setTab, onTabRequestHandled, onClose, refreshSessions, browserVisible, requestedFile = null, onFileRequestHandled, imageRequest = null, onImageRequestHandled, onAddToComposer, showRepository = true, showPullRequest = true, lastGitHubUpdateId = null, onOpenReviewItem }: {
   session: PanelSession; sessions: SessionRecord[]; clientId: string;
   tab: PanelTab; tabRequest: { tab: PanelTab; id: number } | null; setTab(tab: PanelTab): void;
   onTabRequestHandled(id: number): void; onClose(): void; refreshSessions(): Promise<void>;
   browserVisible: boolean;
   requestedFile?: { path: string; kind: 'file' | 'directory'; requestId: number } | null;
+  onFileRequestHandled?(): void;
   imageRequest?: { resource: ImageViewerResource; requestId: number } | null;
   onImageRequestHandled?(id: number): void;
   onAddToComposer?(image: ComposerImage, sourceResource: ImageViewerResource): Promise<void> | void;
@@ -226,7 +227,7 @@ export function SidePanel({ session, sessions, clientId, tab, tabRequest, setTab
       <div className="panel-body">
         {state.tabs.map(item => <div className="panel-tool-content" key={item.id} id={`panel-content-${item.id}`} role="tabpanel" aria-labelledby={`panel-tab-${item.id}`} hidden={state.activeId !== item.id}>
           {item.kind === 'files' && <FilePanel sessionId={session.kind === 'draft' ? null : session.id} cwd={session.cwd} active={state.activeId === item.id} readOnly={session.kind === 'worker'}
-            documentPath={item.path} requestedFile={requestedFile?.kind === 'directory' ? requestedFile : null} onOpenFile={openFile}
+            documentPath={item.path} requestedFile={requestedFile?.kind === 'directory' ? requestedFile : null} onRequestHandled={onFileRequestHandled} onOpenFile={openFile}
             onTitle={() => {}} onDocumentState={file => {
               fileStates.current.set(item.id, file);
               if (pendingFileClose.current.has(item.id) && !file.saving) {
@@ -502,7 +503,7 @@ function browserVisits(): BrowserVisit[] {
   const raw = localStorage.getItem('echora.browser.visits');
   if (!raw) return [];
   let value: unknown;
-  try { value = JSON.parse(raw); } catch (error) { if (error instanceof SyntaxError) return []; throw error; }
+  try { value = JSON.parse(raw); } catch { return []; }
   return Array.isArray(value) ? value.filter((entry): entry is BrowserVisit => typeof entry === 'object' && entry !== null
     && typeof entry.url === 'string' && typeof entry.title === 'string' && typeof entry.visits === 'number') : [];
 }
@@ -566,11 +567,17 @@ function BrowserPanel({ tabId, sessionId, sessionCwd, initialUrl, visible, onUpd
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'l') { event.preventDefault(); input.current?.focus(); input.current?.select(); }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'r') { event.preventDefault(); if (state?.url) void action('reload'); }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') { event.preventDefault(); setFind(''); }
-      if (event.key === 'Escape') { setMenu(null); setFind(null); }
+      if (event.key === 'Escape') {
+        setMenu(null);
+        if (find !== null) {
+          setFind(null);
+          void window.echora.browserStopFind(tabId).catch(cause => setError(String(cause)));
+        }
+      }
     };
     document.addEventListener('keydown', keys);
     return () => document.removeEventListener('keydown', keys);
-  }, [visible, state]);
+  }, [visible, state, find, tabId]);
   useEffect(() => {
     if (!menu) return;
     const close = (event: PointerEvent) => { if (!(event.target as Element).closest('.browser-menu, .browser-action')) setMenu(null); };
@@ -593,8 +600,8 @@ function BrowserPanel({ tabId, sessionId, sessionCwd, initialUrl, visible, onUpd
     try { setZoom(await window.echora.browserZoom(tabId, Math.min(5, Math.max(.25, next)))); }
     catch (cause) { setError(String(cause)); }
   }
-  async function findText(text: string, forward: boolean) {
-    try { setFindResult(await window.echora.browserFind(tabId, text, forward)); }
+  async function findText(text: string, forward: boolean, findNext: boolean) {
+    try { setFindResult(await window.echora.browserFind(tabId, text, forward, findNext)); }
     catch (cause) { setError(String(cause)); }
   }
   const tools: Array<{ kind: Exclude<PanelTab, 'image'>; label: string; icon: string; shortcut: string }> = [
@@ -667,9 +674,9 @@ function BrowserPanel({ tabId, sessionId, sessionCwd, initialUrl, visible, onUpd
 
       </div>}
     </form>
-    {find !== null && <form className="browser-find" onSubmit={event => { event.preventDefault(); void findText(find, true); }}>
-      <input autoFocus aria-label="在页面中查找" value={find} onChange={event => { setFind(event.target.value); void findText(event.target.value, true); }} />
-      <span>{findResult.activeMatch}/{findResult.matches}</span><button type="button" aria-label="上一个结果" onClick={() => void findText(find ?? '', false)}><Icon name="find-previous" /></button><button type="submit" aria-label="下一个匹配"><Icon name="chevron-down" /></button><button type="button" aria-label="关闭查找" onClick={() => { setFind(null); void window.echora.browserStopFind(tabId).catch(cause => setError(String(cause))); }}><Icon name="close-dialog" /></button>
+    {find !== null && <form className="browser-find" onSubmit={event => { event.preventDefault(); void findText(find, true, false); }}>
+      <input autoFocus aria-label="在页面中查找" value={find} onChange={event => { setFind(event.target.value); void findText(event.target.value, true, true); }} />
+      <span>{findResult.activeMatch}/{findResult.matches}</span><button type="button" aria-label="上一个结果" onClick={() => void findText(find ?? '', false, false)}><Icon name="find-previous" /></button><button type="submit" aria-label="下一个匹配"><Icon name="chevron-down" /></button><button type="button" aria-label="关闭查找" onClick={() => { setFind(null); void window.echora.browserStopFind(tabId).catch(cause => setError(String(cause))); }}><Icon name="close-dialog" /></button>
     </form>}
     {error && <PanelError error={error} retry={() => void action('reload')} />}
     <div className="browser-surface" ref={surface}>

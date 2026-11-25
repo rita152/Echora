@@ -5,8 +5,8 @@ Echora 的拉取请求页复刻本机 Synara 1.6.4 的 Code review 面板；Auto
 ## Code review
 
 - 列表覆盖 Pull requests 和 Issues，支持 All/PRs/Issues、搜索或粘贴 GitHub 链接、Newest/Recently updated 排序，以及 Status、Involvement、Projects、Labels 筛选。
-- 列表宽度默认为 `clamp(256px, 32%, 416px)`，支持拖动和方向键调整，并为详情保留至少 288px。
-- Pin、分组、Show more/Show less、加载骨架、部分仓库失败和 GitHub CLI 错误均有独立状态。
+- 列表宽度默认沿用侧栏 `--sidebar-width`（288px），拖动或方向键可调，持久化范围限制在 256–416px，并为详情保留至少 288px。
+- Pin、分组、Show more/Show less、加载骨架、部分仓库失败和 GitHub 同步错误均有独立状态。
 - 详情包含 Summary、Changes、Timeline；Summary 有状态、作者、分支、右侧信息栏和评论，Changes 使用 split/wrapped diff，Timeline 合并提交、评论、评审和状态事件。
 - 顶部操作支持 Pin、复制链接、打开 GitHub、Send to agent、Ready for review、Merge 和更多操作。Merge、Close、Comment 等 GitHub 写入操作只在用户明确触发后执行，并在界面上显示失败原因。
 - Review 支持 Approve、Request changes、Comment；inline review comment 可原地回复，review thread 可 Resolve/Unresolve，并可在面板内请求 reviewers。
@@ -16,7 +16,7 @@ Echora 的拉取请求页复刻本机 Synara 1.6.4 的 Code review 面板；Auto
 - Ask、Send to agent 和 Fix findings 会打开可编辑的 Echora 聊天草稿，不会自动发送。
 - 页面在详情宽度小于 832px 时折叠信息栏，在窗口小于 768px 时切换为列表/详情单页导航。
 
-GitHub 数据由 Electron 主进程委托本地 server 的 `GitHubSyncService`（`src/github-client.ts` 与 `src/github-sync.ts`）读取，优先通过直连 GitHub REST + GraphQL API（支持 `0600` 本地独立凭据与 ETag 缓存）同步并在需要时回退 `gh` CLI；同时内置自适应后台轮询、`session.github_updated` SSE 实时更新、侧栏 `Linked work` 生命周期绑定，以及聊天顶部的「会话环境栏」与「变更」面板联动展示。`desktop/github-items.ts` 与 `desktop/pull-requests.ts` 保留对应单元测试覆盖。
+GitHub 数据由 Electron 主进程委托本地 server 的 `GitHubSyncService`（`src/github-client.ts` 与 `src/github-sync.ts`）读取，优先通过直连 GitHub REST + GraphQL API（支持 `0600` 本地独立凭据与 ETag 缓存）同步并在需要时回退 `gh` CLI；同时内置自适应后台轮询、`session.github_updated` SSE 实时更新、侧栏 `Linked work` 生命周期绑定，以及聊天顶部的「会话环境栏」与「变更」面板联动展示。读取、同步与缓存逻辑由 `test/github-sync.test.ts` 覆盖。
 
 ## Tasks / Automations
 
@@ -24,8 +24,8 @@ GitHub 数据由 Electron 主进程委托本地 server 的 `GitHubSyncService`�
 - 支持 List/Kanban、Attention/Classic、Needs review、项目预选、项目返回、Show more/Show fewer。
 - 任务卡展示状态、provider、分支、附件、PR 状态、相对时间和 attention 标记。Draft 支持拖放、Alt+↑/↓ 排序和拖入 In Progress 发送。
 - List 同时展示本地待办和会话任务；完成但尚未查看的会话显示 “Ready for you”，并计入 “thing needs you”。支持 quick add、F2 重命名、完成/恢复、详情浮层和右键菜单。
-- New task 覆盖项目、Mode、Local/Worktree、Full access/Workspace only/Read only、模型、effort、图片附件、语音听写、`@` 文件/目录补全、`/` 命令、Send as draft、Send as goal 和快捷键。
-- Mode、permission、model、effort 和附件随 Draft 持久化；再次发送时沿用原配置。Mode 和 permission 会加入任务提示约束，Send as goal 会持久化本地 goal 状态并加入目标提示。
+- New task 覆盖项目、Mode 菜单中的 Local/Worktree 环境、权限（Ask for approval / Approve for me / Full access）、模型、effort、图片附件、语音听写、`@` 文件/目录补全、`/` 命令、Send as draft、Send as goal 和快捷键。
+- 环境、permission、model、effort 和附件随 Draft 持久化；再次发送时沿用原配置。permission 会加入任务提示约束，Send as goal 会持久化本地 goal 状态并加入目标提示。
 - 删除关联本地任务会同时隐藏对应会话卡，避免旧会话重新出现在看板；删除会话任务会归档会话。Provider 图标按 provider 映射，Worktree 任务显示真实创建的分支。
 - 本地待办、标题/备注/优先级/截止日期、任务配置、Draft 顺序、已隐藏会话和全部界面选择保存在 `echora.tasks.page.v1`。
 - 任务卡点击会话会打开聊天；本地未派发草稿打开任务详情。工作区任务完成后，关联的本地卡会按真实任务的 running/completed/failed 状态自动更新。

@@ -360,7 +360,7 @@ export function SidebarProjects({ homeDirectory, sessions, tasks, preferences, v
       <button className="session-open" aria-label={session.title} aria-current={selectedId === session.id ? 'page' : undefined} disabled={pending}
         onClick={() => { clearHover(); if (archivedOpen) onCloseArchived(); onOpen(session.id); }} onDoubleClick={() => openRenameDialog(session)}>
         <span className="session-title"><span>{session.title}</span></span>
-        {activity && <small className="activity-row-source"><Icon name={project ? 'utility-folder' : 'project-local'} size={12} /><span>{project?.name ?? 'Codex'}</span></small>}
+        {activity && <small className="activity-row-source"><Icon name={project ? 'utility-folder' : 'project-local'} size={12} /><span>{project?.name ?? 'Chats'}</span></small>}
       </button>
       <span className="session-status" aria-label={running ? '正在运行' : task?.status === 'failed' ? '聊天发生错误' : undefined}>
         {running ? <Icon name={activity ? 'search-spinner' : 'dictation-spinner'} size={activity ? 16 : 20} className="spin" /> : preferences.unread.includes(session.id) ? <span className="sidebar-unread-dot" /> : task?.status === 'failed' ? <Icon name="conversation-error" /> : null}
@@ -899,7 +899,7 @@ function ProjectEditor({ dialog, chatCount, onClose, onSave, onConfirm, onPendin
             </div>)}
             <button type="button" className="project-add-source-row" aria-label="添加文件夹" disabled={pending} onClick={() => void chooseSource()}><Icon name={editing ? 'project-add-folder' : 'add'} /><span>添加文件夹</span></button>
           </> : editing ? <button type="button" className="project-edit-empty-source" aria-label="选择源文件夹" disabled={pending} onClick={() => void chooseSource()}>
-            <Icon name="project-add-folder" /><span>添加 Codex 可以读取和编辑的文件夹</span>
+            <Icon name="project-add-folder" /><span>添加 Echora 可以读取和编辑的文件夹</span>
           </button> : <div className="project-empty-sources">
             <button type="button" ref={deviceTrigger} className="project-device-trigger" aria-label="项目所在设备" aria-expanded={deviceOpen} aria-haspopup="menu"
               disabled={pending} onClick={() => { setDeviceOpen(open => !open); setMarkerOpen(false); }}

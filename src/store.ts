@@ -64,6 +64,19 @@ function taskFromRow(row: Row): TaskRecord {
   };
 }
 
+function taskSummaryFromRow(row: Row): TaskSummary {
+  return {
+    id: row.id as string,
+    sessionId: row.session_id as string,
+    kind: row.kind as TaskSummary['kind'],
+    title: row.title as string,
+    status: row.status as TaskStatus,
+    error: row.error as string | null,
+    createdAt: row.created_at as string,
+    finishedAt: row.finished_at as string | null,
+  };
+}
+
 function taskTitle(text: string): string {
   const prompt = readStoredPrompt(text);
   const title = prompt.text.trim() || (prompt.references.length
@@ -726,16 +739,7 @@ export class Store {
 
   listTaskSummaries(): TaskSummary[] {
     return this.db.prepare(`SELECT id, session_id, kind, title, status, error, created_at, finished_at
-      FROM tasks ORDER BY created_at DESC, rowid DESC`).all().map(row => ({
-      id: row.id as string,
-      sessionId: row.session_id as string,
-      kind: row.kind as TaskSummary['kind'],
-      title: row.title as string,
-      status: row.status as TaskStatus,
-      error: row.error as string | null,
-      createdAt: row.created_at as string,
-      finishedAt: row.finished_at as string | null,
-    }));
+      FROM tasks ORDER BY created_at DESC, rowid DESC`).all().map(taskSummaryFromRow);
   }
 
   createTerminal(record: TerminalRecord): void {
@@ -945,16 +949,7 @@ export class Store {
     for (const row of rows) {
       const sessionId = row.session_id as string;
       if (map.has(sessionId)) continue;
-      map.set(sessionId, {
-        id: row.id as string,
-        sessionId,
-        kind: row.kind as TaskSummary['kind'],
-        title: row.title as string,
-        status: row.status as TaskStatus,
-        error: row.error as string | null,
-        createdAt: row.created_at as string,
-        finishedAt: row.finished_at as string | null,
-      });
+      map.set(sessionId, taskSummaryFromRow(row));
     }
     return map;
   }
@@ -962,17 +957,7 @@ export class Store {
   getLatestTaskSummary(sessionId: string): TaskSummary | null {
     const row = this.db.prepare(`SELECT id, session_id, kind, title, status, error, created_at, finished_at
       FROM tasks WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(sessionId);
-    if (!row) return null;
-    return {
-      id: row.id as string,
-      sessionId: row.session_id as string,
-      kind: row.kind as TaskSummary['kind'],
-      title: row.title as string,
-      status: row.status as TaskStatus,
-      error: row.error as string | null,
-      createdAt: row.created_at as string,
-      finishedAt: row.finished_at as string | null,
-    };
+    return row ? taskSummaryFromRow(row) : null;
   }
 
   upsertGitHubLink(input: UpsertGitHubLinkInput): { record: GitHubSessionLinkRecord | null; changed: boolean } {
@@ -1210,7 +1195,12 @@ export class Store {
 
       const existing = imageAssetRowFromDb(existingRow);
       const nextSessionId = existing.sessionId ?? input.sessionId ?? null;
-      const nextLookupKey = existing.lookupKey ?? lookupKey;
+      // A lookup key is a stable dedupe hint, not an ownership transfer. Keep
+      // this asset's key (or none) instead of violating another asset's key.
+      const lookupOwner = !existing.lookupKey && lookupKey
+        ? this.db.prepare('SELECT id FROM image_assets WHERE lookup_key = ? AND id <> ?').get(lookupKey, existing.id)
+        : undefined;
+      const nextLookupKey = existing.lookupKey ?? (lookupOwner ? null : lookupKey);
       this.db.prepare(`UPDATE image_assets SET
         lookup_key = ?,
         session_id = ?,

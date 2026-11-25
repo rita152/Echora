@@ -3,8 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { _electron, chromium, type Browser, type CDPSession, type ElectronApplication, type Page } from 'playwright';
-import { expect } from '@playwright/test';
+import { _electron, chromium, expect, type Browser, type CDPSession, type ElectronApplication, type Page } from '@playwright/test';
 import type { SessionRecord, TaskRecord } from '../src/domain.js';
 import type {} from '../desktop/contracts.js';
 import { defaultSidebarPreferences } from '../renderer/sidebar-state.js';
@@ -207,14 +206,14 @@ try {
     await screenshot('search-files-light');
     await page.keyboard.press('Enter');
     await expect(dialog()).toHaveCount(0);
-    await expect(page.locator('.file-workspace')).toContainText('Open the actual file');
+    await expect(page.locator('.files-page .file-page-main')).toContainText('Open the actual file');
   });
   await check('directory results open the directory in the file tree', async () => {
     await page.keyboard.press('Meta+p'); await input().fill('src');
     await expect(dialog().locator('.chat-search-file').first()).toContainText('src');
     await dialog().locator('.chat-search-file').first().click();
     await expect(dialog()).toHaveCount(0);
-    await expect(page.locator('.panel-tool-content:not([hidden]) .workspace-file-tree')).toContainText('SidebarProjects.tsx');
+    await expect(page.locator('.files-page .workspace-file-tree')).toContainText('SidebarProjects.tsx');
   });
   await check('completed file searches with no matches collapse the Files group', async () => {
     await page.keyboard.press('Meta+p'); await input().fill('zzzz-unmatched-file');
@@ -224,7 +223,7 @@ try {
   });
   await check('a project draft searches and opens files without creating a conversation', async () => {
     const before = await page.evaluate(() => window.echora.request<SessionRecord[]>('GET', '/sessions'));
-    await page.getByRole('button', { name: '新建会话', exact: true }).click();
+    await page.getByRole('button', { name: '首页', exact: true }).click();
     await expect(page.locator('.home-page')).toBeVisible();
     await page.keyboard.press('Meta+p');
     await expect(input()).toHaveAttribute('aria-label', 'Search files');
@@ -232,13 +231,14 @@ try {
     await expect(dialog().locator('.chat-search-file')).toHaveCount(1);
     await dialog().locator('.chat-search-file').click();
     await expect(dialog()).toHaveCount(0);
-    await expect(page.locator('.file-workspace')).toContainText('Open the actual file');
-    await expect(page.locator('.home-page')).toBeVisible();
+    await expect(page.locator('.files-page .file-page-main')).toContainText('Open the actual file');
     const after = await page.evaluate(() => window.echora.request<SessionRecord[]>('GET', '/sessions'));
     assert.deepEqual(after.map(session => session.id), before.map(session => session.id));
     await screenshot('draft-file-open-light');
   });
   await check('a projectless draft reports the missing workspace instead of fabricating file results', async () => {
+    await page.getByRole('button', { name: '首页', exact: true }).click();
+    await expect(page.locator('.home-page')).toBeVisible();
     await page.getByRole('button', { name: '新聊天', exact: true }).click();
     await expect(page.locator('.home-page')).toBeVisible();
     await page.keyboard.press('Meta+p');
@@ -289,13 +289,28 @@ try {
   if (page && cdp) await screenshot('failure');
 } finally {
   report.completedAt = new Date().toISOString(); report.outcome = failed ? 'failed' : 'passed';
-  await writeFile(join(output, 'cdp-report.json'), JSON.stringify(report, null, 2) + '\n');
-  if (browser) { await browser.contexts()[0]!.tracing.stop({ path: join(output, 'cdp-trace.zip') }); await browser.close(); }
-  if (desktop) await desktop.close();
-  try {
+  const cleanupErrors: string[] = [];
+  const clean = async (action: () => Promise<unknown>) => {
+    try { await action(); }
+    catch (cause) { cleanupErrors.push(String(cause)); }
+  };
+  if (browser) {
+    await clean(() => browser!.contexts()[0]!.tracing.stop({ path: join(output, 'cdp-trace.zip') }));
+    await clean(() => browser!.close());
+  }
+  if (desktop) await clean(() => desktop!.close());
+  await clean(async () => {
     const server = JSON.parse(await readFile(join(dataDir, 'server.json'), 'utf8')) as { url: string; token: string };
-    await fetch(`${server.url}/shutdown`, { method: 'POST', headers: { authorization: `Bearer ${server.token}` } });
-  } catch (cause) { if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') throw cause; }
-  await model.close();
+    const response = await fetch(`${server.url}/shutdown`, { method: 'POST', headers: { authorization: `Bearer ${server.token}` } });
+    if (!response.ok) throw new Error(`Server shutdown failed: ${response.status}`);
+  });
+  await clean(() => model.close());
+  const cleanupFailed = cleanupErrors.length > 0;
+  await writeFile(join(output, 'cdp-report.json'), JSON.stringify({
+    ...report,
+    cleanupErrors,
+    outcome: cleanupFailed ? 'failed' : report.outcome,
+  }, null, 2) + '\n');
+  if (cleanupFailed) process.exitCode = 1;
 }
-process.exitCode = failed ? 1 : 0;
+process.exitCode = failed || process.exitCode === 1 ? 1 : 0;

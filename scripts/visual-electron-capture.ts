@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
-import { _electron, type Page } from 'playwright';
+import { _electron, type Page } from '@playwright/test';
 import type {} from '../desktop/contracts.js';
 import { modelConfiguration, startLocalModel } from '../test/fixtures/local-model.js';
 import { assertRuntimeBuildUnchanged, buildHash, readRuntimeBuildFiles } from './build-files.js';

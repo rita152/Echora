@@ -23,7 +23,7 @@ export function slugifyMarkdownHeading(value: string): string {
     .replace(/\s+/g, '-');
 }
 
-export function decodeMarkdownHash(rawHash: string): string {
+function decodeMarkdownHash(rawHash: string): string {
   const clean = rawHash.replace(/^#/, '');
   try {
     return decodeURIComponent(clean);

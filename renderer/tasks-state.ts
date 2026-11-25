@@ -1,4 +1,4 @@
-import type { ImageSourceMetadata, PiThinkingLevel, SessionRecord, TaskSummary } from '../src/domain.js';
+import type { ImageSourceMetadata, SessionRecord, TaskSummary } from '../src/domain.js';
 import type { FileReference } from '../src/conversation.js';
 import { sidebarProjectForPath, type SidebarProject } from './sidebar-state.js';
 

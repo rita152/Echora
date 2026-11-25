@@ -34,7 +34,8 @@ def main():
             raise ValueError(f"Electron theme does not match scene {name}")
         scenes.append({"name": name, **result, "stateDifferences": captured[name].get("stateDifferences", [])})
     identical = sum(scene["metrics"]["exactPixelRatioRgba"] == 1 for scene in scenes)
-    passed = not missing and identical == len(expected) and not any(scene["stateDifferences"] for scene in scenes)
+    passed = (not missing and bool(manifest.get("completedAt")) and identical == len(expected)
+              and not any(scene["stateDifferences"] for scene in scenes))
     report = {"createdAt": datetime.now(timezone.utc).isoformat(), "passed": passed,
               "criterion": "All expected original RGBA pixels equal; viewport 1440x900, DPR 1; no state differences",
               "expectedScenes": len(expected), "identicalScenes": identical, "missingScenes": missing, "scenes": scenes}

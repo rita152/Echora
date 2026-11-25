@@ -3,8 +3,7 @@ import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { chromium, _electron, type Browser, type ElectronApplication, type Page } from 'playwright';
-import { expect } from '@playwright/test';
+import { chromium, _electron, expect, type Browser, type ElectronApplication, type Page } from '@playwright/test';
 
 const output = resolve('artifacts/image-viewer-actual');
 const fixture = resolve('test/fixtures/image-viewer.png');
@@ -560,18 +559,36 @@ try {
     await expect(dialog).toHaveCount(0);
   });
 
-  report.completedAt = new Date().toISOString();
   assert.deepEqual(report.pageErrors, []);
   report.outcome = 'passed';
-  await writeFile(join(output, 'report.json'), `${JSON.stringify(report, null, 2)}\n`);
   console.log(`PASS image viewer CDP checks (${report.checks.length})`);
 } catch (error) {
-  report.completedAt = new Date().toISOString();
   report.outcome = 'failed';
-  await writeFile(join(output, 'report.json'), `${JSON.stringify(report, null, 2)}\n`);
   throw error;
 } finally {
-  await browser?.close();
-  await desktop?.close();
-  await rm(temporary, { recursive: true, force: true });
+  const cleanupErrors: string[] = [];
+  const clean = async (action: () => Promise<unknown>) => {
+    try { await action(); }
+    catch (error) { cleanupErrors.push(String(error)); }
+  };
+  if (browser) await clean(() => browser!.close());
+  if (desktop) await clean(() => desktop!.close());
+  await clean(async () => {
+    let server: { url: string; token: string };
+    try { server = JSON.parse(await readFile(join(temporary, 'server', 'server.json'), 'utf8')) as typeof server; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
+    const response = await fetch(`${server.url}/shutdown`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${server.token}` },
+    });
+    if (!response.ok) throw new Error(`Server shutdown failed: ${response.status}`);
+  });
+  await clean(() => rm(temporary, { recursive: true, force: true }));
+  await writeFile(join(output, 'report.json'), `${JSON.stringify({
+    ...report,
+    cleanupErrors,
+    outcome: cleanupErrors.length > 0 ? 'failed' : report.outcome,
+    completedAt: new Date().toISOString(),
+  }, null, 2)}\n`);
+  if (cleanupErrors.length > 0) process.exitCode = 1;
 }

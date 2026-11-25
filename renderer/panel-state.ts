@@ -12,7 +12,7 @@ const stateSchema = z.object({ version: z.literal(2), tabs: z.array(tabSchema), 
 const previousStateSchema = z.object({ version: z.literal(1), activeId: z.string(), tabs: z.array(z.object({
   ...commonTab, kind: z.enum(['files', 'terminal', 'diff', 'side', 'browser']), path: z.string().nullable(),
 })) });
-export type WorkspaceTab = z.infer<typeof tabSchema>;
+type WorkspaceTab = z.infer<typeof tabSchema>;
 export interface PanelState { tabs: WorkspaceTab[]; activeId: string }
 export function newPanelTab(kind: 'files'): z.infer<typeof fileTabSchema>;
 export function newPanelTab(kind: 'browser'): z.infer<typeof browserTabSchema>;
@@ -30,7 +30,7 @@ export function loadPanelState(storage: Pick<Storage, 'getItem'>, sessionId: str
   const raw = storage.getItem(`echora.panel.${sessionId}`);
   if (raw !== null) {
     let decoded: unknown;
-    try { decoded = JSON.parse(raw); } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+    try { decoded = JSON.parse(raw); } catch { decoded = undefined; }
     const previous = previousStateSchema.safeParse(decoded);
     if (previous.success) decoded = { version: 2, activeId: previous.data.activeId, tabs: previous.data.tabs.map(tab =>
       tab.kind === 'files' ? { id: tab.id, kind: tab.kind, title: tab.title, path: tab.path }

@@ -387,8 +387,10 @@ export function App() {
     const refreshPending = async () => {
       try {
         await refreshSessions();
-        if (!cancelled) timer = setTimeout(() => { void refreshPending(); }, 5000);
       } catch (cause) { if (!cancelled) setError(String(cause)); }
+      finally {
+        if (!cancelled) timer = setTimeout(() => { void refreshPending(); }, 5000);
+      }
     };
     timer = setTimeout(() => { void refreshPending(); }, 5000);
     return () => { cancelled = true; clearTimeout(timer); };
@@ -1009,6 +1011,7 @@ export function App() {
             readOnly={selected?.kind === 'worker'}
             documentPath={filesPath}
             requestedFile={selected ? (requestedFile?.sessionId === selected.id ? requestedFile : null) : draftFile?.cwd === filesCwd ? draftFile : null}
+            onRequestHandled={() => { if (selected) setRequestedFile(null); else setDraftFile(null); }}
             onTitle={path => {
               setFilesPath(path);
               localStorage.setItem(`echora.files.path.${filesCwd}`, path);
@@ -1204,6 +1207,7 @@ export function App() {
           onTabRequestHandled={id => setPanelTabRequest(current => current?.id === id ? null : current)}
           browserVisible={!newSession && !searchOpen && !sidebarOverlayOpen && !imageViewerResource}
           requestedFile={selected ? (requestedFile?.sessionId === selected.id ? requestedFile : null) : draftFile?.cwd === workspaceCwd ? draftFile : null}
+          onFileRequestHandled={() => { if (selected) setRequestedFile(null); else setDraftFile(null); }}
           imageRequest={panelImageRequest}
           onImageRequestHandled={id => setPanelImageRequest(current => current?.requestId === id ? null : current)}
           onAddToComposer={targetComposerDraftKey ? addImageToComposer : undefined}

@@ -31,7 +31,6 @@ import type {
   PullRequestAction,
   PullRequestDetail,
   PullRequestDiff,
-  PullRequestList,
   PullRequestListItem,
   PullRequestMergeMethod,
   PullRequestReviewEvent,
@@ -75,7 +74,6 @@ export type {
   PullRequestAction,
   PullRequestDetail,
   PullRequestDiff,
-  PullRequestList,
   PullRequestListItem,
   PullRequestMergeMethod,
   PullRequestReviewEvent,
@@ -240,7 +238,7 @@ export interface DesktopBridge {
   onBrowserDownloads(callback: (downloads: BrowserDownload[]) => void): () => void;
   browserGetState(tabId: string): Promise<BrowserState | null>;
   browserClose(tabId: string): Promise<void>;
-  browserFind(tabId: string, text: string, forward: boolean): Promise<{ matches: number; activeMatch: number }>;
+  browserFind(tabId: string, text: string, forward: boolean, findNext: boolean): Promise<{ matches: number; activeMatch: number }>;
   browserStopFind(tabId: string): Promise<void>;
   onBrowserState(callback: (state: BrowserState) => void): () => void;
   terminalOpen(input: { id: string; sessionId: string; cwd: string; cols: number; rows: number }): Promise<TerminalSnapshot>;

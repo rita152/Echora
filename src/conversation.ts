@@ -421,7 +421,8 @@ export function readStoredPrompt(text: string): ReturnType<typeof decodePromptWi
   try {
     return decodePromptWithReferences(text);
   } catch {
-    // Older clients could submit text that resembles a malformed wrapper.
+    // Any HTTP client can submit text that resembles a malformed wrapper;
+    // keep it as literal text instead of rejecting or losing the prompt.
     return { text, references: [] };
   }
 }

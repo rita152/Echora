@@ -92,7 +92,7 @@ export function releaseImageViewerResource(id: string): void {
   resources.delete(id);
 }
 
-export function mergeResourceWithAsset(
+function mergeResourceWithAsset(
   resource: ImageViewerResource,
   asset: ImageAssetDetail,
 ): ImageViewerResource {
@@ -126,7 +126,7 @@ export function getCachedImageAsset(ref: {
   return null;
 }
 
-export function cacheImageAsset(asset: ImageAssetDetail): ImageAssetDetail {
+function cacheImageAsset(asset: ImageAssetDetail): ImageAssetDetail {
   clientAssetsById.set(asset.id, asset);
   if (asset.lookupKey) clientAssetsByLookupKey.set(asset.lookupKey, asset);
   const resource = resources.get(asset.id);

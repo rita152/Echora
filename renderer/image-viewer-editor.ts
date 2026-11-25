@@ -55,7 +55,7 @@ function arrowPath(start: ImagePoint, end: ImagePoint): string {
     + `<line x1="${right.x}" y1="${right.y}" x2="${end.x}" y2="${end.y}"/>`;
 }
 
-export function starVertices(start: ImagePoint, end: ImagePoint): ImagePoint[] {
+function starVertices(start: ImagePoint, end: ImagePoint): ImagePoint[] {
   const cx = (start.x + end.x) / 2;
   const cy = (start.y + end.y) / 2;
   const radiusX = Math.abs(end.x - start.x) / 2;
@@ -74,7 +74,7 @@ export function starPoints(start: ImagePoint, end: ImagePoint): string {
   return starVertices(start, end).map(point => `${point.x},${point.y}`).join(' ');
 }
 
-export function triangleVertices(start: ImagePoint, end: ImagePoint): [ImagePoint, ImagePoint, ImagePoint] {
+function triangleVertices(start: ImagePoint, end: ImagePoint): [ImagePoint, ImagePoint, ImagePoint] {
   const left = Math.min(start.x, end.x);
   const right = Math.max(start.x, end.x);
   const top = Math.min(start.y, end.y);
@@ -90,7 +90,7 @@ export function trianglePoints(start: ImagePoint, end: ImagePoint): string {
   return triangleVertices(start, end).map(point => `${point.x},${point.y}`).join(' ');
 }
 
-export function diamondVertices(start: ImagePoint, end: ImagePoint): [ImagePoint, ImagePoint, ImagePoint, ImagePoint] {
+function diamondVertices(start: ImagePoint, end: ImagePoint): [ImagePoint, ImagePoint, ImagePoint, ImagePoint] {
   const cx = (start.x + end.x) / 2;
   const cy = (start.y + end.y) / 2;
   return [
@@ -590,10 +590,7 @@ const persistedDataUrlPattern = /^data:(image\/(?:png|jpeg|webp|gif|avif));base6
 const promptDataUrlPattern = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i;
 const maximumComposerImageDataUrlLength = 2_800_000;
 
-export async function ensureDataUrl(
-  src: string,
-  _fallbackMimeType = 'image/png',
-): Promise<{ dataUrl: string; mimeType: string }> {
+export async function ensureDataUrl(src: string): Promise<{ dataUrl: string; mimeType: string }> {
   const existing = persistedDataUrlPattern.exec(src);
   if (existing) {
     return { dataUrl: src, mimeType: existing[1]!.toLowerCase() };

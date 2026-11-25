@@ -695,7 +695,7 @@ export class DirectGitHubApi {
               id
               isResolved
               comments(first: 100) {
-                nodes { id databaseId body createdAt updatedAt url path line author { login avatarUrl } }
+                nodes { id databaseId body createdAt updatedAt url path line author { login name avatarUrl } }
               }
             }
           }
@@ -1306,16 +1306,20 @@ export class GitHubClient {
     this.api = new DirectGitHubApi(options);
   }
 
-  private async resolveMode(host: string): Promise<{ mode: 'api' | 'gh'; token: string | null }> {
+  private async resolveMode(host: string): Promise<{
+    mode: 'api' | 'gh';
+    token: string | null;
+    allowApiFallback: boolean;
+  }> {
     const resolved = await this.credentials.resolveToken(host);
     if (this.api.hasBaseUrlOverride) {
-      return { mode: 'api', token: resolved?.token ?? null };
+      return { mode: 'api', token: resolved?.token ?? null, allowApiFallback: false };
     }
     const transport = await this.credentials.getTransport();
-    if (transport === 'api') return { mode: 'api', token: resolved?.token ?? null };
-    if (transport === 'gh') return { mode: 'gh', token: null };
-    if (resolved) return { mode: 'api', token: resolved.token };
-    return { mode: 'gh', token: null };
+    if (transport === 'api') return { mode: 'api', token: resolved?.token ?? null, allowApiFallback: false };
+    if (transport === 'gh') return { mode: 'gh', token: null, allowApiFallback: false };
+    if (resolved) return { mode: 'api', token: resolved.token, allowApiFallback: false };
+    return { mode: 'gh', token: null, allowApiFallback: true };
   }
 
   async requireRepository(cwd: string): Promise<ResolvedGitHubRepository> {
@@ -1329,12 +1333,12 @@ export class GitHubClient {
   async listInbox(cwd: string): Promise<GitHubInboxList> {
     const repo = await resolveGitRepository(cwd);
     if (repo.status !== 'ready') return { status: 'unavailable', reason: repo.status };
-    const { mode, token } = await this.resolveMode(repo.host);
+    const { mode, token, allowApiFallback } = await this.resolveMode(repo.host);
     if (mode === 'api') return this.api.listInbox(repo, token);
     try {
       return await this.listInboxViaGh(repo);
     } catch (error) {
-      if (isGhMissingError(error)) {
+      if (allowApiFallback && isGhMissingError(error)) {
         return this.api.listInbox(repo, null);
       }
       throw error;
@@ -1343,33 +1347,33 @@ export class GitHubClient {
 
   async getPullRequest(cwd: string, number: number): Promise<PullRequestDetail> {
     const repo = await this.requireRepository(cwd);
-    const { mode, token } = await this.resolveMode(repo.host);
+    const { mode, token, allowApiFallback } = await this.resolveMode(repo.host);
     if (mode === 'api') return this.api.getPullRequest(repo, number, token);
     try {
       return await this.getPullRequestViaGh(repo, number);
     } catch (error) {
-      if (isGhMissingError(error)) return this.api.getPullRequest(repo, number, null);
+      if (allowApiFallback && isGhMissingError(error)) return this.api.getPullRequest(repo, number, null);
       throw error;
     }
   }
 
   async getPullRequestDiff(cwd: string, number: number): Promise<PullRequestDiff> {
     const repo = await this.requireRepository(cwd);
-    const { mode, token } = await this.resolveMode(repo.host);
+    const { mode, token, allowApiFallback } = await this.resolveMode(repo.host);
     if (mode === 'api') return this.api.getPullRequestDiff(repo, number, token);
     try {
       const patch = await ghExec(['pr', 'diff', String(number), '--repo', repo.argument], repo.rootPath);
       const limit = 8 * 1024 * 1024;
       return { repository: repo.label, patch: patch.slice(0, limit), truncated: Buffer.byteLength(patch) > limit };
     } catch (error) {
-      if (isGhMissingError(error)) return this.api.getPullRequestDiff(repo, number, null);
+      if (allowApiFallback && isGhMissingError(error)) return this.api.getPullRequestDiff(repo, number, null);
       throw error;
     }
   }
 
   async getIssue(cwd: string, number: number): Promise<GitHubIssueDetail> {
     const repo = await this.requireRepository(cwd);
-    const { mode, token } = await this.resolveMode(repo.host);
+    const { mode, token, allowApiFallback } = await this.resolveMode(repo.host);
     if (mode === 'api') return this.api.getIssue(repo, number, token);
     try {
       const raw = await ghExec(['issue', 'view', String(number), '--repo', repo.argument, '--json',
@@ -1384,7 +1388,7 @@ export class GitHubClient {
         syncedAt: new Date().toISOString(),
       };
     } catch (error) {
-      if (isGhMissingError(error)) return this.api.getIssue(repo, number, null);
+      if (allowApiFallback && isGhMissingError(error)) return this.api.getIssue(repo, number, null);
       throw error;
     }
   }
@@ -1584,7 +1588,7 @@ export class GitHubClient {
               id
               isResolved
               comments(first: 100) {
-                nodes { id databaseId body createdAt updatedAt url path line author { login avatarUrl } }
+                nodes { id databaseId body createdAt updatedAt url path line author { login name avatarUrl } }
               }
             }
           }

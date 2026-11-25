@@ -21,6 +21,16 @@ def main():
     args = parser.parse_args()
     rows = []
     failures = []
+    cdp_report_path = args.actual / 'cdp-report.json'
+    try:
+        cdp_report = json.loads(cdp_report_path.read_text())
+    except FileNotFoundError:
+        failures.append('missing cdp-report.json (run npm run panel:cdp first)')
+    else:
+        if cdp_report.get('outcome') != 'passed':
+            failures.append(f"Electron CDP run did not pass: {cdp_report.get('outcome')}")
+        elif not cdp_report.get('completedAt'):
+            failures.append('Electron CDP run did not complete')
     manifest = json.loads((args.reference / 'manifest.json').read_text())
     scenes = manifest['scenes']
     expected = {

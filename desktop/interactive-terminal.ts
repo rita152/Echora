@@ -12,7 +12,7 @@ export class InteractiveTerminals {
     sessionId: string;
   }>();
   private readonly closeRequested = new Set<string>();
-  private disposed = false;
+  private generation = 0;
   constructor(
     private readonly emit: (event: TerminalViewEvent) => void,
     private readonly spawnPty: typeof spawn = spawn,
@@ -36,6 +36,7 @@ export class InteractiveTerminals {
   }
 
   private async start(input: OpenTerminalInput): Promise<{ output: string; running: boolean }> {
+    const generation = this.generation;
     const cwd = await realpath(input.cwd);
     if (!(await stat(cwd)).isDirectory()) throw new Error('Terminal working directory is not a directory');
     const shell = process.env.SHELL ?? (process.platform === 'win32' ? 'powershell.exe' : '/bin/zsh');
@@ -44,7 +45,7 @@ export class InteractiveTerminals {
       name: 'xterm-256color', cwd, cols: input.cols, rows: input.rows,
       env: { ...environment, TERM: 'xterm-256color', COLORTERM: 'truecolor' },
     });
-    if (this.disposed || this.closeRequested.delete(input.id)) {
+    if (generation !== this.generation || this.closeRequested.delete(input.id)) {
       child.kill();
       return { output: '', running: false };
     }
@@ -97,7 +98,9 @@ export class InteractiveTerminals {
     }
   }
   dispose(): void {
-    this.disposed = true;
+    // Invalidate opens started by the closed window without disabling the
+    // instance forever; the next window reuses this controller on macOS.
+    this.generation += 1;
     for (const id of this.terminals.keys()) this.close(id);
   }
   private get(id: string): TerminalProcess {

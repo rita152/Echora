@@ -191,10 +191,6 @@ export interface PullRequestSummary {
   stack?: PullRequestStack;
 }
 
-export type PullRequestList =
-  | { status: 'ready'; repository: string; items: PullRequestSummary[] }
-  | { status: 'unavailable'; reason: 'not-repository' | 'no-origin' };
-
 export type PullRequestMergeMethod = 'merge' | 'squash' | 'rebase';
 export type PullRequestAction = 'merge' | 'ready' | 'draft' | 'close' | 'reopen';
 export type PullRequestReviewEvent = 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT';

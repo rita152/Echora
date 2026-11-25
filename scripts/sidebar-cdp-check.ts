@@ -5,8 +5,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { _electron, chromium, type Browser, type ElectronApplication, type Locator, type Page } from 'playwright';
-import { expect } from '@playwright/test';
+import { _electron, chromium, expect, type Browser, type ElectronApplication, type Locator, type Page } from '@playwright/test';
 import type {} from '../desktop/contracts.js';
 import type { SessionRecord, TaskRecord } from '../src/domain.js';
 import { defaultSidebarPreferences, SIDEBAR_STORAGE_KEY } from '../renderer/sidebar-state.js';
@@ -1220,16 +1219,28 @@ try {
 } finally {
   report.completedAt = new Date().toISOString();
   report.outcome = failed ? 'failed' : 'passed';
-  await writeFile(join(output, 'cdp-report.json'), `${JSON.stringify(report, null, 2)}\n`);
+  const cleanupErrors: string[] = [];
+  const clean = async (action: () => Promise<unknown>) => {
+    try { await action(); }
+    catch (error) { cleanupErrors.push(String(error)); }
+  };
   if (browser) {
-    await browser.contexts()[0]!.tracing.stop({ path: join(output, 'cdp-trace.zip') });
-    await browser.close();
+    await clean(() => browser!.contexts()[0]!.tracing.stop({ path: join(output, 'cdp-trace.zip') }));
+    await clean(() => browser!.close());
   }
-  if (desktop) await desktop.close();
-  try {
+  if (desktop) await clean(() => desktop!.close());
+  await clean(async () => {
     const server = JSON.parse(await readFile(join(dataDir, 'server.json'), 'utf8')) as { url: string; token: string };
-    await fetch(`${server.url}/shutdown`, { method: 'POST', headers: { authorization: `Bearer ${server.token}` } });
-  } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-  await model.close();
+    const response = await fetch(`${server.url}/shutdown`, { method: 'POST', headers: { authorization: `Bearer ${server.token}` } });
+    if (!response.ok) throw new Error(`Server shutdown failed: ${response.status}`);
+  });
+  await clean(() => model.close());
+  const cleanupFailed = cleanupErrors.length > 0;
+  await writeFile(join(output, 'cdp-report.json'), `${JSON.stringify({
+    ...report,
+    cleanupErrors,
+    outcome: cleanupFailed ? 'failed' : report.outcome,
+  }, null, 2)}\n`);
+  if (cleanupFailed) process.exitCode = 1;
 }
-process.exitCode = failed ? 1 : 0;
+process.exitCode = failed || process.exitCode === 1 ? 1 : 0;

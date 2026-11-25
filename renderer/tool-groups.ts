@@ -104,8 +104,7 @@ function computeToolDescription(tool: ToolEntry): ToolDescription {
   let json: unknown;
   try {
     json = JSON.parse(tool.args);
-  } catch (cause) {
-    if (!(cause instanceof SyntaxError)) throw cause;
+  } catch {
     json = null;
   }
   const parsed = toolArguments.safeParse(json);

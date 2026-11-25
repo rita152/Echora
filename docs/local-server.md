@@ -68,7 +68,7 @@ curl -fsS "$ECHORA_URL/health"
 | 方法与路径 | 请求内容或查询 | 响应 |
 | --- | --- | --- |
 | `GET /health` | 无需 token | 运行状态、`apiVersion`（当前 `4`）、运行模式、`device` 信息、SDK 名称和版本 |
-| `POST /sessions` | `{cwd, model?: {provider, modelId}}` | `201`，SessionRecord |
+| `POST /sessions` | `{cwd, model?: {provider, modelId}, thinkingLevel?, explicitModel?, title?, kind?, parentSessionId?}` | `201`，SessionRecord |
 | `GET /sessions` | 无 | SessionRecord 数组 |
 | `GET /sessions/:id` | 无 | `{session, runtime, lastEventId}` |
 | `POST /sessions/:id/prompts` | `{clientId, text, images?: [{type, data, mimeType, assetId?}]}` | `202`，TaskRecord（传 `assetId` 时同时写入 `session_task_images` 绑定） |
@@ -109,6 +109,8 @@ SessionRecord 示例：
   "cwd": "/absolute/project",
   "sessionFile": null,
   "model": { "provider": "openai", "modelId": "已配置的模型 ID" },
+  "modelOverride": null,
+  "thinkingLevel": null,
   "createdAt": "2026-11-18T01:00:00.000Z",
   "updatedAt": "2026-11-18T01:00:00.000Z"
 }
@@ -280,11 +282,33 @@ Electron 主进程通过相同 Bearer API 访问本地 server，界面不直接�
 | `GET /sessions/:id/terminal` | 该会话的 TerminalRecord 数组 |
 | `POST /sessions/:id/terminal/:terminalId/stop` | 停止对应命令及进程树，返回当前 TerminalRecord |
 
+`GET /models` 返回 Pi 当前可用模型，`GET /sessions/search?q=` 按标题与路径搜索会话。桌面端使用的其余 v4 接口：
+
+| 方法与路径 | 请求或响应 |
+| --- | --- |
+| `GET /sessions/:id/conversation` | 重放后的对话历史 |
+| `PATCH /sessions/:id/model` | `{provider, modelId, thinkingLevel?, explicit?}`，切换会话模型 |
+| `POST /sessions/:id/delete` | 删除会话，返回 `{deletedIds}` |
+| `GET /workspace/tree?cwd=&path=` | 创建会话前读取目录；`path=""` 为根，返回 `{path,entries}` |
+| `GET /workspace/summary?cwd=` | 创建会话前统计文件与目录数量 |
+| `PATCH /workspace/file` | `{cwd,path,content,expectedContent}`，创建会话前保存文本 |
+| `GET /sessions/:id/workspace/summary` | 会话工作区的文件与目录统计 |
+| `POST /images` / `PATCH /images/:id` | 创建或更新图片资产、标注与评论 |
+| `GET /images?lookupKey=&deviceId=` | 按稳定查找键读取图片资产 |
+| `GET /images/:id?deviceId=` / `GET /sessions/:id/images` | 读取图片资产或会话绑定列表 |
+| `GET /account`、`POST /account/login*`、`POST /account/logout` | Pi 账号快照与 OAuth 登录流程 |
+| `GET /github/accounts`、`POST /github/accounts/{token,import-gh,logout}` | GitHub 独立凭据管理 |
+| `PATCH /github/preferences` | GitHub 传输方式（`auto`/`api`/`gh`）与自动刷新间隔 |
+| `GET /github/inbox`、`/github/pull-request`、`/github/pull-request/diff`、`/github/issue` | GitHub 列表、详情与 diff |
+| `POST /github/pull-request/action`、`/github/comment`、`/github/review/*` | GitHub 写操作、评论与评审 |
+| `GET /github/links`、`GET /sessions/:id/environment` | 仓库生命周期与会话环境快照 |
+| `POST /sessions/:id/github/links`、`.../:linkId/unlink` | 绑定或解除会话与 GitHub 条目 |
+
 `orchestrator` 不设置父会话；`side_chat` 与 `worker` 必须指定一个 `orchestrator` 作为父会话，并使用相同的实际工作目录。`worker` 详情只读，用户 prompt、continue、compact 和终端运行/停止请求返回 `403`。角色与会话关系由 server 验证。
 
 交接内容带讨论标题和会话 ID，提交到父会话队列。side chat 同时保存 `side_chat.handoff` 事件，data 为 `{targetSessionId,taskId,text}`。重命名保存 `session.updated` 事件。交接不会自动复制完整上下文，也不会向 worker 投递用户消息。
 
-工作区路径使用相对会话 cwd 的路径，根目录为 `path=""`。实际路径和符号链接目标必须在项目内；文本文件上限 2 MiB，图片上限 32 MiB。目录与搜索跳过 `.git`、`node_modules`、`dist`，搜索最多检查 10000 条目。非 Git 目录或没有 HEAD 的仓库无法读取 diff，返回明确错误。
+工作区路径使用相对会话 cwd 的路径，根目录为 `path=""`。实际路径和符号链接目标必须在项目内；文本文件上限 2 MiB，图片上限 32 MiB。搜索与目录统计跳过 `.git`、`node_modules`、`dist`，界面文件树也会隐藏这三类目录；搜索最多检查 10000 条目。非 Git 目录或没有 HEAD 的仓库无法读取 diff，返回明确错误。
 
 桌面交互终端由 Electron 的 PTY 桥接管理，不使用下述逐条命令 API。
 

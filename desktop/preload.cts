@@ -82,7 +82,7 @@ const bridge: DesktopBridge = {
   },
   browserGetState: tabId => ipcRenderer.invoke('desktop:browser:get-state', tabId),
   browserClose: tabId => ipcRenderer.invoke('desktop:browser:close', tabId),
-  browserFind: (tabId, text, forward) => ipcRenderer.invoke('desktop:browser:find', { tabId, text, forward }),
+  browserFind: (tabId, text, forward, findNext) => ipcRenderer.invoke('desktop:browser:find', { tabId, text, forward, findNext }),
   browserStopFind: tabId => ipcRenderer.invoke('desktop:browser:stop-find', tabId),
   onBrowserState(callback) {
     const listener = (_event: Electron.IpcRendererEvent, update: Parameters<typeof callback>[0]) => callback(update);

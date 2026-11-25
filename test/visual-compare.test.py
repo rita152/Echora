@@ -48,7 +48,7 @@ class VisualComparisonTest(unittest.TestCase):
         self.assertFalse(acceptance({"exactPixelRatioRgba": .989999, "ssimRgb": 1})["passed"])
         self.assertFalse(acceptance({"exactPixelRatioRgba": 1, "ssimRgb": .989999})["passed"])
 
-    def test_footer_difference_cannot_be_diluted_by_the_complete_sidebar(self):
+    def test_bottom_sidebar_difference_cannot_be_diluted_by_the_complete_sidebar(self):
         import numpy as np
 
         reference = np.zeros((900, 240, 4), dtype=np.uint8)

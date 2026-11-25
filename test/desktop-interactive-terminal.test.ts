@@ -44,3 +44,28 @@ test('interactive terminal closes a process that finishes opening after its sess
   await opening;
   assert.equal(processes[0]?.killed, true);
 });
+
+test('interactive terminal opens again after its owning window closes', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'echora-terminal-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const processes: Array<{ killed: boolean }> = [];
+  const terminals = new InteractiveTerminals(() => {}, () => fakeTerminal(processes));
+
+  await terminals.open({ id: 'first', sessionId: 'session', cwd, cols: 80, rows: 24 });
+  terminals.dispose();
+  const reopened = await terminals.open({ id: 'second', sessionId: 'session', cwd, cols: 80, rows: 24 });
+  assert.equal(processes.length, 2);
+  assert.deepEqual(reopened, { output: '', running: true });
+});
+
+test('interactive terminal kills an opening process when its owning window closes', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'echora-terminal-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const processes: Array<{ killed: boolean }> = [];
+  const terminals = new InteractiveTerminals(() => {}, () => fakeTerminal(processes));
+
+  const opening = terminals.open({ id: 'terminal', sessionId: 'session', cwd, cols: 80, rows: 24 });
+  terminals.dispose();
+  await opening;
+  assert.equal(processes[0]?.killed, true);
+});

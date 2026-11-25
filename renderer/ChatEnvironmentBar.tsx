@@ -71,44 +71,42 @@ export function useSessionEnvironment(
   lastListUpdateId: number | null,
 ) {
   const [environment, setEnvironment] = useState<SessionEnvironmentSnapshot | null>(null);
-  const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const requestSequence = useRef(0);
+  const activeSessionId = useRef(sessionId);
+  activeSessionId.current = sessionId;
 
   const load = useCallback(async (forceRefresh = false) => {
     if (!sessionId) {
       setEnvironment(null);
       return;
     }
+    const request = ++requestSequence.current;
     if (forceRefresh) setRefreshing(true);
-    else setLoading(current => current);
     try {
       const suffix = forceRefresh ? '?refresh=1' : '';
       const next = await window.echora.request<SessionEnvironmentSnapshot>(
         'GET',
         `/sessions/${encodeURIComponent(sessionId)}/environment${suffix}`,
       );
+      if (request !== requestSequence.current || activeSessionId.current !== sessionId) return;
       setEnvironment(next);
       setError(null);
     } catch (cause) {
+      if (request !== requestSequence.current || activeSessionId.current !== sessionId) return;
       setError(String(cause));
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (request === requestSequence.current) setRefreshing(false);
     }
   }, [sessionId]);
 
   useEffect(() => {
     if (!sessionId) {
+      requestSequence.current += 1;
       setEnvironment(null);
       return;
     }
-    setLoading(true);
-    void load(false);
-  }, [sessionId, load]);
-
-  useEffect(() => {
-    if (!sessionId || (lastGitHubUpdateId === null && lastListUpdateId === null)) return;
     void load(false);
   }, [sessionId, lastGitHubUpdateId, lastListUpdateId, load]);
 
@@ -121,7 +119,6 @@ export function useSessionEnvironment(
 
   return {
     environment,
-    loading,
     refreshing,
     error,
     refresh: () => load(true),

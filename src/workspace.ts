@@ -150,7 +150,8 @@ export async function assertDeviceDirectoryAccess(
       try {
         resolvedRoots.push(await realpath(root));
       } catch {
-        // Ignore nonexistent configured roots while enforcing any existing ones.
+        // Ignore configured roots that cannot be resolved (missing or
+        // inaccessible) while still enforcing every existing root.
       }
     }
     if (!resolvedRoots.some(root => inside(root, directory))) {

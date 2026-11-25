@@ -108,6 +108,14 @@ export function useComposerModel(session: SessionRecord | undefined, onError: (e
       }
     });
   }
+  const preference: ComposerModelPreference | undefined = optimistic
+    ?? (stored.current && model
+      ? {
+          model: { provider: model.provider, modelId: model.modelId },
+          thinkingLevel: selection.effort as PiThinkingLevel,
+          explicit: stored.current.explicit,
+        }
+      : undefined);
   return { picker: { models, defaultModel, selection, custom: !!chosen && !model && !!catalog, error, onChange: change, onOpen: refresh },
-    preference: optimistic ?? undefined, pending };
+    preference, pending };
 }

@@ -30,6 +30,7 @@ type FilePanelProps = {
   readOnly?: boolean;
   documentPath?: string | null;
   requestedFile?: RequestedFile | null;
+  onRequestHandled?(): void;
   onOpenFile?(path: string): void;
   onTitle(title: string): void;
   onDocumentState?(state: { dirty: boolean; saving: boolean; save(): Promise<boolean> }): void;
@@ -115,6 +116,7 @@ export function FilePanel({
   readOnly = false,
   documentPath,
   requestedFile = null,
+  onRequestHandled,
   onOpenFile,
   onTitle,
   onDocumentState,
@@ -171,7 +173,12 @@ export function FilePanel({
   currentSaveState.current = { sessionId, cwd, file, text, readOnly };
 
   useEffect(() => {
-    if (documentPath !== undefined) setCurrentPath(documentPath);
+    if (documentPath === undefined || documentPath === currentPath) return;
+    let cancelled = false;
+    void save().then(saved => {
+      if (saved && !cancelled) setCurrentPath(documentPath);
+    });
+    return () => { cancelled = true; };
   }, [documentPath]);
 
   async function fetchTreeEntries(paths: string[]) {
@@ -296,8 +303,11 @@ export function FilePanel({
       setExpanded((current) => new Set([...current, ...paths]));
       setTreeOpen(true);
       setQuery('');
+      if (requestedFile.kind === 'file' && requestedFile.path !== currentPath && !(await save())) return;
+      if (cancelled || request !== treeRequest.current) return;
       if (requestedFile.kind === 'file') setCurrentPath(requestedFile.path);
       handledRequest.current = requestedFile.requestId;
+      onRequestHandled?.();
     };
     void reveal().catch((cause) => {
       if (!cancelled) setError(String(cause));
