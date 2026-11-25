@@ -6,7 +6,18 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { HttpError } from '../src/errors.js';
-import { workspaceDiff, workspaceFile, workspaceSearch, workspaceSummary, workspaceTree, workspaceSave } from '../src/workspace.js';
+import {
+  assertDeviceDirectoryAccess,
+  resolveWorkspaceWorktreeMetadata,
+  workspaceDiff,
+  workspaceFile,
+  workspaceFileWithMetadata,
+  workspaceSave,
+  workspaceSearch,
+  workspaceSummary,
+  workspaceTree,
+  type ServerDevicePolicy,
+} from '../src/workspace.js';
 
 const run = promisify(execFile);
 
@@ -178,4 +189,60 @@ test('saves files whose basename is near NAME_MAX', async t => {
   await writeFile(join(cwd, path), 'before');
   assert.equal((await workspaceSave(cwd, path, 'after', 'before')).content, 'after');
   assert.equal((await workspaceFile(cwd, path) as { content: string }).content, 'after');
+});
+
+test('resolves worktree metadata, enforces device root policy, and attaches image metadata when requested', async t => {
+  const { root, cwd } = await fixture(t);
+  await run('git', ['init', '-b', 'main'], { cwd });
+  await run('git', ['config', 'user.email', 'test@echora.local'], { cwd });
+  await run('git', ['config', 'user.name', 'Test'], { cwd });
+  await mkdir(join(cwd, 'assets'));
+  const png = Buffer.from('89504e470d0a1a0a', 'hex');
+  await writeFile(join(cwd, 'assets/ui.png'), png);
+  await run('git', ['add', 'assets/ui.png'], { cwd });
+  await run('git', ['commit', '-m', 'init'], { cwd });
+
+  const worktreeDir = join(root, 'wt-feature');
+  await run('git', ['worktree', 'add', '-b', 'feat/image-meta', worktreeDir], { cwd });
+
+  const mainMeta = await resolveWorkspaceWorktreeMetadata(cwd);
+  assert.deepEqual(mainMeta, {
+    isWorktree: false,
+    rootPath: cwd,
+    mainRepositoryPath: cwd,
+    branch: 'main',
+  });
+
+  const wtMeta = await resolveWorkspaceWorktreeMetadata(worktreeDir);
+  assert.deepEqual(wtMeta, {
+    isWorktree: true,
+    rootPath: worktreeDir,
+    mainRepositoryPath: cwd,
+    branch: 'feat/image-meta',
+  });
+
+  const device: ServerDevicePolicy = {
+    id: 'device-1',
+    name: 'Workstation',
+    platform: 'darwin',
+    mode: 'device',
+    allowedRoots: [worktreeDir],
+  };
+  await assert.rejects(assertDeviceDirectoryAccess(worktreeDir, device, 'other-device'), status(403));
+  await assert.rejects(assertDeviceDirectoryAccess(cwd, device, 'device-1'), status(403));
+  assert.equal(await assertDeviceDirectoryAccess(worktreeDir, device, 'device-1'), worktreeDir);
+
+  const plain = await workspaceFile(worktreeDir, 'assets/ui.png');
+  assert.equal('metadata' in plain, false);
+
+  const enriched = await workspaceFileWithMetadata(worktreeDir, 'assets/ui.png', device, 'mention');
+  assert.equal(enriched.kind, 'image');
+  assert.deepEqual(enriched.metadata, {
+    origin: 'mention',
+    device: { id: 'device-1', name: 'Workstation', platform: 'darwin', mode: 'device' },
+    cwd: worktreeDir,
+    worktree: wtMeta,
+    path: 'assets/ui.png',
+    sourceUrl: null,
+  });
 });

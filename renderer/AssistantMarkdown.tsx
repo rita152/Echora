@@ -12,8 +12,18 @@ import {
   fileMarkdownStructure,
   findMarkdownAnchorElement,
   nodeText,
+  resolveWorkspaceMarkdownLink,
 } from './assistant-markdown-structure';
-import { urlImageViewerResource, useImageViewer } from './image-viewer-context';
+import type { ImageSourceMetadata } from '../desktop/contracts.js';
+import type { WorkspaceFile } from '../src/workspace.js';
+import {
+  defaultLocalDeviceMetadata,
+  getCachedImageAsset,
+  subscribeImageAssetChanges,
+  urlImageViewerResource,
+  useImageViewer,
+} from './image-viewer-context';
+import { workspaceRequest } from './workspace-request';
 import './assistant-markdown.css';
 
 const directionalBlocks = [
@@ -146,17 +156,126 @@ const components: Components = {
   ),
 };
 
+function WorkspaceMarkdownImage({
+  path,
+  alt,
+  title,
+  sessionId,
+  cwd,
+  deviceId,
+}: {
+  path: string;
+  alt?: string;
+  title?: string;
+  sessionId: string | null;
+  cwd: string;
+  deviceId?: string;
+}) {
+  const viewer = useImageViewer();
+  const [loaded, setLoaded] = useState<{ src: string; mimeType: string; metadata?: ImageSourceMetadata } | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const effectiveDeviceId = loaded?.metadata?.device.id ?? deviceId ?? 'local';
+  const lookupKey = `session:${sessionId ?? 'draft'}:workspace:${effectiveDeviceId}:${cwd}:${path}`;
+  const [cached, setCached] = useState(() => getCachedImageAsset({ lookupKey }));
+
+  useEffect(() => {
+    setCached(getCachedImageAsset({ lookupKey }));
+    return subscribeImageAssetChanges((asset) => {
+      if (asset.lookupKey === lookupKey) setCached(asset);
+    });
+  }, [lookupKey]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoadError(null);
+    void window.echora.request<WorkspaceFile>(
+      'GET',
+      workspaceRequest(sessionId, cwd, 'file', { path, includeMetadata: '1' }),
+      undefined,
+      deviceId,
+    ).then((file) => {
+      if (cancelled) return;
+      if (file.kind !== 'image') {
+        setLoadError('引用目标不是支持的图片文件');
+        return;
+      }
+      setLoaded({
+        src: `data:${file.mimeType};base64,${file.data}`,
+        mimeType: file.mimeType,
+        metadata: file.metadata
+          ? { ...file.metadata, origin: 'markdown' }
+          : {
+              origin: 'markdown',
+              device: defaultLocalDeviceMetadata(),
+              cwd: cwd || null,
+              worktree: null,
+              path: file.path,
+              sourceUrl: null,
+            },
+      });
+    }).catch((cause) => {
+      if (!cancelled) setLoadError(cause instanceof Error ? cause.message : String(cause));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId, cwd, path, deviceId]);
+
+  if (loadError) {
+    return <span className="inline-error" role="alert">{loadError}</span>;
+  }
+  if (!loaded && !cached) {
+    return <img alt={alt ?? path} title={title ?? path} />;
+  }
+  const displaySrc = cached?.compositeDataUrl ?? loaded!.src;
+  const name = alt || path.split('/').at(-1) || path;
+  return (
+    <button
+      type="button"
+      className="assistant-markdown-image-trigger"
+      aria-label={`预览 ${alt || path}`}
+      onClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        viewer.open({
+          id: cached?.id ?? `markdown:${lookupKey}`,
+          ...(cached ? { assetId: cached.id } : {}),
+          lookupKey,
+          sessionId,
+          name,
+          mimeType: cached?.compositeMimeType ?? loaded!.mimeType,
+          src: displaySrc,
+          baseSrc: cached?.originalDataUrl ?? loaded!.src,
+          annotations: cached?.annotations,
+          comments: cached?.comments,
+          metadata: cached?.metadata ?? loaded!.metadata,
+        });
+      }}
+    >
+      <img src={displaySrc} alt={alt ?? name} title={title} />
+    </button>
+  );
+}
+
 export const AssistantMarkdown = memo(function AssistantMarkdown({
   text,
   className,
   containerRef,
   preserveHanInlineCode = false,
+  sessionId = null,
+  workspaceCwd = '',
+  documentPath = null,
+  deviceId,
   onActivateLink,
 }: {
   text: string;
   className?: string;
   containerRef?: RefObject<HTMLDivElement | null>;
   preserveHanInlineCode?: boolean;
+  sessionId?: string | null;
+  workspaceCwd?: string;
+  documentPath?: string | null;
+  deviceId?: string;
   onActivateLink?(href: string): void;
 }) {
   const [linkError, setLinkError] = useState<string | null>(null);
@@ -194,6 +313,21 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
     img: ({ src, alt, title }) => {
       const source = typeof src === 'string' ? src : undefined;
       if (!source) return <img alt={alt} title={title} />;
+      if (!/^(?:https?:|data:|blob:|file:|\/\/)/i.test(source) && (sessionId || workspaceCwd)) {
+        const resolved = resolveWorkspaceMarkdownLink(source, documentPath, workspaceCwd);
+        if (resolved?.kind === 'file') {
+          return (
+            <WorkspaceMarkdownImage
+              path={resolved.path}
+              alt={alt}
+              title={title}
+              sessionId={sessionId}
+              cwd={workspaceCwd}
+              deviceId={deviceId}
+            />
+          );
+        }
+      }
       return (
         <button
           type="button"
@@ -206,6 +340,17 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
               `markdown:${source.slice(0, 96)}:${alt ?? ''}`,
               alt || '图片',
               source,
+              {
+                sessionId,
+                metadata: {
+                  origin: 'markdown',
+                  device: defaultLocalDeviceMetadata(),
+                  cwd: workspaceCwd || null,
+                  worktree: null,
+                  path: null,
+                  sourceUrl: source,
+                },
+              },
             ));
           }}
         >
@@ -213,7 +358,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
         </button>
       );
     },
-  }), [containerRef, viewer]);
+  }), [containerRef, deviceId, documentPath, sessionId, viewer, workspaceCwd]);
   const structurePlugin = preserveHanInlineCode ? fileMarkdownStructure : assistantMarkdownStructure;
   return (
     <div

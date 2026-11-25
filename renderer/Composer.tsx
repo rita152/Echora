@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { ArrowLeft, FileText, LoaderCircle, Paperclip, Square, X } from 'lucide-react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { ArrowLeft, FileText, Image as ImageIcon, LoaderCircle, Paperclip, Square, X } from 'lucide-react';
 import {
   checkedPromptWithReferences,
   commands,
@@ -7,7 +8,7 @@ import {
   maxAttachmentImages,
   supportedImageMimeTypes,
   type ComposerImage,
-  type FileReference,
+  type DraftFileReference,
   type SupportedImageMimeType,
 } from './model';
 import { Icon } from './Icon';
@@ -16,10 +17,23 @@ import { ModelPicker } from './ModelPicker';
 import { useComposerModel, type ComposerModelPreference } from './composer-model';
 import { resolveMentionFileIcon } from './file-icons';
 import { mentionIconSvg } from './mention-icons';
+import type { ImageSourceMetadata } from '../desktop/contracts.js';
 import type { SessionRecord } from '../src/domain.js';
 import type { WorkspaceEntry, WorkspaceFile } from '../src/workspace.js';
 import { workspaceRequest } from './workspace-request';
-import { composerImageViewerResource, ImagePreviewButton } from './image-viewer-context';
+import {
+  composerImageViewerResource,
+  defaultLocalDeviceMetadata,
+  getActiveComposerDraftKey,
+  getCachedImageAsset,
+  ImagePreviewButton,
+  persistImageAssetToServer,
+  setActiveComposerDraftKey,
+  subscribeImageAssetChanges,
+  useImageViewer,
+  type ImageViewerResource,
+} from './image-viewer-context';
+import { downloadedImageName, fitImageForComposer, fitImageForExport, flattenImage } from './image-viewer-editor';
 
 interface Props {
   sessionId: string;
@@ -31,7 +45,7 @@ interface Props {
   topBar?: ReactNode;
   onSubmit(
     text: string,
-    references: FileReference[],
+    references: DraftFileReference[],
     images: ComposerImage[],
     preference?: ComposerModelPreference,
   ): Promise<void>;
@@ -39,6 +53,16 @@ interface Props {
 }
 type MentionEntry = Pick<WorkspaceEntry, 'path' | 'kind'>;
 type MentionResults = { request: string; entries: MentionEntry[] } | { request: string; error: string };
+type ComposerImageMenuTarget =
+  | { kind: 'attachment'; image: ComposerImage }
+  | { kind: 'reference'; reference: DraftFileReference };
+type ImageContextMenuState = {
+  x: number;
+  y: number;
+  left: number;
+  top: number;
+  target: ComposerImageMenuTarget;
+};
 const mentionResultLimit = 8;
 const maxTextAttachmentBytes = 1_000_000;
 const imageExtensionTypes: Record<string, SupportedImageMimeType> = {
@@ -143,18 +167,21 @@ function ComposerEditor({
   const [directory, setDirectory] = useState('');
   const [mentionResults, setMentionResults] = useState<MentionResults | null>(null);
   const [addMenu, setAddMenu] = useState(false);
+  const [imageContextMenu, setImageContextMenu] = useState<ImageContextMenuState | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const model = useComposerModel(session, setError);
   const wrapRef = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const imageMenuRef = useRef<HTMLDivElement>(null);
   const activeMentionOption = useRef<HTMLButtonElement>(null);
   const mentionSelection = useRef(0);
   const attachFilesRef = useRef<(files: readonly File[]) => Promise<void>>(async () => {});
   const pickerId = useId();
   const mentionQuery = /(?:^|\s)@([^\s]*)$/.exec(text)?.[1];
   const workspaceSession = sessionId || null;
+  const viewer = useImageViewer();
   const showMention = !dismissed && !readOnly && !pending && mentionQuery !== undefined && !!(workspaceSession || workspaceCwd);
   const mentionRequest = !showMention ? null : directory
     ? workspaceRequest(workspaceSession, workspaceCwd, 'tree', { path: directory })
@@ -196,6 +223,79 @@ function ComposerEditor({
     activeMentionOption.current?.scrollIntoView({ block: 'nearest' });
   }, [activeIndex, currentResults]);
 
+  useEffect(() => {
+    if (readOnly) return;
+    setActiveComposerDraftKey(draftKey);
+    return () => {
+      if (getActiveComposerDraftKey() === draftKey) {
+        setActiveComposerDraftKey(null);
+      }
+    };
+  }, [draftKey, readOnly]);
+
+  useEffect(() => {
+    return subscribeImageAssetChanges((asset) => {
+      const currentDraft = composerDrafts.get(draftKey);
+      if (currentDraft.pending) return;
+      const matchesImage = currentDraft.images.some(item => item.assetId === asset.id || item.id === asset.id);
+      const matchesReference = currentDraft.references.some(ref =>
+        ref.kind === 'image' && (ref.assetId === asset.id || ref.image?.assetId === asset.id || ref.image?.id === asset.id));
+      if (!matchesImage && !matchesReference) return;
+
+      void fitImageForComposer(asset.compositeDataUrl).then((fitted) => {
+        const latest = composerDrafts.get(draftKey);
+        if (latest.pending) return;
+        let changed = false;
+        const nextImages = latest.images.map((item) => {
+          if (item.assetId !== asset.id && item.id !== asset.id) return item;
+          changed = true;
+          return {
+            ...item,
+            assetId: asset.id,
+            mimeType: fitted.mimeType,
+            data: fitted.data,
+            dataUrl: fitted.dataUrl,
+            baseDataUrl: asset.originalDataUrl,
+            annotations: asset.annotations,
+            comments: asset.comments,
+            metadata: asset.metadata,
+          };
+        });
+        const nextReferences = latest.references.map((reference) => {
+          if (reference.kind !== 'image' || !reference.image) return reference;
+          if (reference.assetId !== asset.id && reference.image.assetId !== asset.id && reference.image.id !== asset.id) {
+            return reference;
+          }
+          changed = true;
+          return {
+            ...reference,
+            assetId: asset.id,
+            mimeType: fitted.mimeType,
+            metadata: asset.metadata,
+            image: {
+              ...reference.image,
+              assetId: asset.id,
+              mimeType: fitted.mimeType,
+              data: fitted.data,
+              dataUrl: fitted.dataUrl,
+              baseDataUrl: asset.originalDataUrl,
+              annotations: asset.annotations,
+              comments: asset.comments,
+              metadata: asset.metadata,
+            },
+          };
+        });
+        if (changed) {
+          composerDrafts.update(draftKey, draft => ({
+            ...draft,
+            references: nextReferences,
+            images: nextImages,
+          }));
+        }
+      }).catch(() => undefined);
+    });
+  }, [draftKey]);
+
   function closeSuggestions() {
     mentionSelection.current++;
     setDismissed(true);
@@ -225,12 +325,76 @@ function ComposerEditor({
     const selection = ++mentionSelection.current;
     try {
       const file = await window.echora.request<WorkspaceFile>(
-        'GET', workspaceRequest(workspaceSession, workspaceCwd, 'file', { path: entry.path }),
+        'GET',
+        workspaceRequest(workspaceSession, workspaceCwd, 'file', { path: entry.path, includeMetadata: '1' }),
       );
       if (selection !== mentionSelection.current) return;
-      if (file.kind !== 'text') throw new Error('图片可在右侧预览；当前引用支持文本文件。');
       const draft = composerDrafts.get(draftKey);
       if (draft.pending || draft.text !== text) return;
+      if (file.kind === 'image') {
+        const rawDataUrl = `data:${file.mimeType};base64,${file.data}`;
+        const fitted = await fitImageForComposer(rawDataUrl);
+        if (selection !== mentionSelection.current) return;
+        const device = file.metadata?.device ?? defaultLocalDeviceMetadata();
+        const cwd = file.metadata?.cwd ?? (session?.cwd || workspaceCwd || null);
+        const metadata: ImageSourceMetadata = {
+          origin: 'mention',
+          device,
+          cwd,
+          worktree: file.metadata?.worktree ?? null,
+          path: file.path,
+          sourceUrl: null,
+        };
+        const lookupKey = `session:${workspaceSession ?? 'draft'}:mention:${device.id}:${cwd ?? ''}:${file.path}`;
+        const persisted = await persistImageAssetToServer({
+          lookupKey,
+          sessionId: workspaceSession,
+          name: file.path.split('/').at(-1) || file.path,
+          originalDataUrl: rawDataUrl,
+          compositeDataUrl: rawDataUrl,
+          annotations: [],
+          comments: [],
+          metadata,
+          deviceId: device.id,
+        }).catch(() => null);
+        if (selection !== mentionSelection.current) return;
+        const effectiveComposite = persisted && persisted.annotations.length > 0
+          ? await fitImageForComposer(persisted.compositeDataUrl)
+          : fitted;
+        const effectiveAssetId = persisted?.id;
+        const effectiveMetadata = persisted?.metadata ?? metadata;
+        const image: ComposerImage = {
+          id: effectiveAssetId ?? `mention-${Date.now()}-${++attachmentSequence}`,
+          ...(effectiveAssetId ? { assetId: effectiveAssetId } : {}),
+          name: file.path.split('/').at(-1) || file.path,
+          mimeType: effectiveComposite.mimeType,
+          data: effectiveComposite.data,
+          dataUrl: effectiveComposite.dataUrl,
+          baseDataUrl: persisted?.originalDataUrl ?? rawDataUrl,
+          annotations: persisted?.annotations ?? [],
+          comments: persisted?.comments ?? [],
+          metadata: effectiveMetadata,
+        };
+        const latestDraft = composerDrafts.get(draftKey);
+        if (latestDraft.pending || latestDraft.text !== text) return;
+        const nextText = text.replace(/@[^\s]*$/, '');
+        const mentionRef: DraftFileReference = {
+          path: entry.path,
+          content: `[图片引用: ${entry.path}]`,
+          kind: 'image',
+          mimeType: image.mimeType,
+          ...(effectiveAssetId ? { assetId: effectiveAssetId } : {}),
+          metadata: effectiveMetadata,
+          image,
+        };
+        const nextReferences = latestDraft.references.some(item => item.path === entry.path)
+          ? latestDraft.references.map(item => (item.path === entry.path ? mentionRef : item))
+          : [...latestDraft.references, mentionRef];
+        checkedPromptWithReferences(nextText, nextReferences, latestDraft.images);
+        composerDrafts.update(draftKey, () => ({ text: nextText, references: nextReferences }));
+        closeSuggestions();
+        return;
+      }
       const nextText = text.replace(/@[^\s]*$/, '');
       const nextReferences = draft.references.some(item => item.path === entry.path)
         ? draft.references
@@ -260,6 +424,14 @@ function ComposerEditor({
         }
         try {
           const image = await readImageAttachment(file, imageMimeType);
+          image.metadata = {
+            origin: 'attachment',
+            device: defaultLocalDeviceMetadata(),
+            cwd: session?.cwd || workspaceCwd || null,
+            worktree: null,
+            path: image.name,
+            sourceUrl: null,
+          };
           const candidateImages = [...nextImages, image];
           checkedPromptWithReferences(currentDraft.text, nextReferences, candidateImages);
           nextImages.push(image);
@@ -359,7 +531,110 @@ function ComposerEditor({
     };
   }, [readOnly, draftKey]);
 
+  useEffect(() => {
+    if (!imageContextMenu) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (!(event.target instanceof Node) || !imageMenuRef.current?.contains(event.target)) {
+        setImageContextMenu(null);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setImageContextMenu(null);
+      }
+    };
+    const handleDismiss = () => setImageContextMenu(null);
+    document.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('blur', handleDismiss);
+    window.addEventListener('resize', handleDismiss);
+    window.addEventListener('scroll', handleDismiss, true);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('blur', handleDismiss);
+      window.removeEventListener('resize', handleDismiss);
+      window.removeEventListener('scroll', handleDismiss, true);
+    };
+  }, [imageContextMenu]);
+
+  useLayoutEffect(() => {
+    if (!imageContextMenu || !imageMenuRef.current) return;
+    const rect = imageMenuRef.current.getBoundingClientRect();
+    const left = Math.max(8, Math.min(imageContextMenu.x, window.innerWidth - rect.width - 8));
+    const top = imageContextMenu.y + rect.height + 8 <= window.innerHeight
+      ? Math.max(8, imageContextMenu.y)
+      : Math.max(8, imageContextMenu.y - rect.height);
+    if (left !== imageContextMenu.left || top !== imageContextMenu.top) {
+      setImageContextMenu((current) => (current ? { ...current, left, top } : null));
+    }
+  }, [imageContextMenu?.x, imageContextMenu?.y]);
+
+  function openImageContextMenu(event: ReactMouseEvent, target: ComposerImageMenuTarget) {
+    event.preventDefault();
+    event.stopPropagation();
+    setAddMenu(false);
+    setImageContextMenu({
+      x: event.clientX,
+      y: event.clientY,
+      left: Math.max(8, Math.min(event.clientX, window.innerWidth - 120)),
+      top: Math.max(8, Math.min(event.clientY, window.innerHeight - 40)),
+      target,
+    });
+  }
+
+  async function copyComposerImage(target: ComposerImageMenuTarget) {
+    setImageContextMenu(null);
+    setError(null);
+    try {
+      let src: string;
+      let name: string;
+      if (target.kind === 'attachment') {
+        const cached = getCachedImageAsset({
+          assetId: target.image.assetId ?? target.image.id,
+          lookupKey: `composer:${target.image.id}`,
+        });
+        src = cached?.compositeDataUrl || target.image.dataUrl;
+        name = cached?.name || target.image.name;
+      } else {
+        const lookupKey = target.reference.metadata
+          ? `session:${workspaceSession ?? 'draft'}:mention:${target.reference.metadata.device.id}:${target.reference.metadata.cwd ?? ''}:${target.reference.path}`
+          : undefined;
+        const cached = getCachedImageAsset({
+          assetId: target.reference.assetId ?? target.reference.image?.assetId,
+          lookupKey,
+        });
+        const cachedSrc = cached?.compositeDataUrl || target.reference.image?.dataUrl;
+        if (cachedSrc) {
+          src = cachedSrc;
+        } else {
+          const loaded = await window.echora.request<WorkspaceFile>(
+            'GET',
+            workspaceRequest(workspaceSession, workspaceCwd, 'file', { path: target.reference.path, includeMetadata: '1' }),
+            undefined,
+            target.reference.metadata?.device.id,
+          );
+          if (loaded.kind !== 'image') throw new Error('引用目标不是图片文件');
+          src = `data:${loaded.mimeType};base64,${loaded.data}`;
+        }
+        name = cached?.name || target.reference.image?.name || target.reference.path.split('/').at(-1) || target.reference.path;
+      }
+      const flattened = await flattenImage(src, []);
+      const dataUrl = await fitImageForExport(flattened);
+      const mimeType = dataUrl.startsWith('data:image/jpeg;') ? 'image/jpeg' : 'image/png';
+      await window.echora.copyImage({
+        dataUrl,
+        fileName: downloadedImageName(name, mimeType),
+      });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }
+
   async function submit() {
+    setImageContextMenu(null);
     const submitted = composerDrafts.beginSubmission(draftKey);
     if (!submitted) return;
     setError(null);
@@ -461,9 +736,10 @@ function ComposerEditor({
             {images.map((image) => (
               <div className="composer-attachment-image" role="listitem" key={image.id} title={image.name}>
                 <ImagePreviewButton
-                  resource={composerImageViewerResource(image)}
+                  resource={composerImageViewerResource(image, { sessionId: workspaceSession })}
                   className="composer-attachment-preview"
                   ariaLabel={`预览 ${image.name}`}
+                  onContextMenu={(event) => openImageContextMenu(event, { kind: 'attachment', image })}
                 />
                 <button
                   type="button"
@@ -483,21 +759,85 @@ function ComposerEditor({
         {references.length > 0 && (
           <div className="reference-list">
             {references.map((reference) => (
-              <span className="reference" key={reference.path} title={reference.content}>
-                <FileText size={12} />
-                {reference.path}
-                <button
-                  aria-label={`移除引用 ${reference.path}`}
-                  disabled={pending}
-                  onClick={() =>
-                    setReferences((current) =>
-                      current.filter((file) => file.path !== reference.path),
-                    )
-                  }
-                >
-                  <X size={12} />
-                </button>
-              </span>
+              reference.kind === 'image' ? (
+                <span className="reference reference-image" key={reference.path} title={reference.path}>
+                  <button
+                    type="button"
+                    className="reference-preview-trigger"
+                    aria-label={`预览 ${reference.path}`}
+                    onContextMenu={(event) => openImageContextMenu(event, { kind: 'reference', reference })}
+                    onClick={() => {
+                      const lookupKey = reference.metadata
+                        ? `session:${workspaceSession ?? 'draft'}:mention:${reference.metadata.device.id}:${reference.metadata.cwd ?? ''}:${reference.path}`
+                        : undefined;
+                      const viewerResource: ImageViewerResource = reference.image
+                        ? {
+                            ...composerImageViewerResource(reference.image, {
+                              sessionId: workspaceSession,
+                              lookupKey,
+                            }),
+                            assetId: reference.assetId ?? reference.image.assetId,
+                          }
+                        : {
+                            id: `mention:${reference.path}`,
+                            assetId: reference.assetId,
+                            lookupKey,
+                            sessionId: workspaceSession,
+                            name: reference.path.split('/').at(-1) || reference.path,
+                            mimeType: reference.mimeType ?? 'image/png',
+                            src: '',
+                            metadata: reference.metadata,
+                            load: async () => {
+                              const loaded = await window.echora.request<WorkspaceFile>(
+                                'GET',
+                                workspaceRequest(workspaceSession, workspaceCwd, 'file', { path: reference.path, includeMetadata: '1' }),
+                                undefined,
+                                reference.metadata?.device.id,
+                              );
+                              if (loaded.kind !== 'image') throw new Error('引用目标不是图片文件');
+                              return {
+                                src: `data:${loaded.mimeType};base64,${loaded.data}`,
+                                mimeType: loaded.mimeType,
+                                metadata: loaded.metadata,
+                              };
+                            },
+                          };
+                      viewer.open(viewerResource);
+                    }}
+                  >
+                    <ImageIcon size={12} />
+                    <span>{reference.path}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`移除引用 ${reference.path}`}
+                    disabled={pending}
+                    onClick={() =>
+                      setReferences((current) =>
+                        current.filter((file) => file.path !== reference.path),
+                      )
+                    }
+                  >
+                    <X size={12} />
+                  </button>
+                </span>
+              ) : (
+                <span className="reference" key={reference.path} title={reference.content}>
+                  <FileText size={12} />
+                  {reference.path}
+                  <button
+                    aria-label={`移除引用 ${reference.path}`}
+                    disabled={pending}
+                    onClick={() =>
+                      setReferences((current) =>
+                        current.filter((file) => file.path !== reference.path),
+                      )
+                    }
+                  >
+                    <X size={12} />
+                  </button>
+                </span>
+              )
             ))}
           </div>
         )}
@@ -510,6 +850,7 @@ function ComposerEditor({
           value={text}
           rows={2}
           disabled={pending}
+          onFocus={() => { if (!readOnly) setActiveComposerDraftKey(draftKey); }}
           onChange={(event) => editText(event.target.value)}
           onPaste={(event) => {
             const pastedFiles = Array.from(event.clipboardData?.files ?? []).filter(
@@ -554,7 +895,10 @@ function ComposerEditor({
             <button
               aria-label="添加内容"
               title="添加文件等内容"
-              onClick={() => setAddMenu((value) => !value)}
+              onClick={() => {
+                setImageContextMenu(null);
+                setAddMenu((value) => !value);
+              }}
             >
               <Icon name="add" />
             </button>
@@ -644,6 +988,25 @@ function ComposerEditor({
           </div>
         )}
       </div>
+      {imageContextMenu && createPortal(
+        <div
+          ref={imageMenuRef}
+          className="composer-image-menu"
+          role="menu"
+          aria-label="图片操作"
+          style={{ left: imageContextMenu.left, top: imageContextMenu.top }}
+          onContextMenu={(event) => event.preventDefault()}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => void copyComposerImage(imageContextMenu.target)}
+          >
+            <span>复制图片</span>
+          </button>
+        </div>,
+        document.body,
+      )}
     </div>
   );
 }

@@ -150,11 +150,11 @@ interface WatchedItem {
 }
 
 export class GitHubSyncService {
-  private readonly device = {
-    id: 'local',
-    name: hostname(),
-    platform: process.platform,
-    mode: 'local' as const,
+  private readonly device: {
+    id: string;
+    name: string;
+    platform: string;
+    mode: 'local' | 'device';
   };
   private readonly watchedRepos = new Map<string, WatchedRepo>();
   private readonly watchedItems = new Map<string, WatchedItem>();
@@ -175,8 +175,17 @@ export class GitHubSyncService {
     private readonly runtime: Runtime,
     readonly credentials: GitHubCredentials,
     readonly client: GitHubClient,
-    private readonly options: { pollIntervalMs?: number } = {},
+    private readonly options: {
+      pollIntervalMs?: number;
+      device?: { id: string; name: string; platform: string; mode: 'local' | 'device' };
+    } = {},
   ) {
+    this.device = options.device ?? {
+      id: 'local',
+      name: hostname(),
+      platform: process.platform,
+      mode: 'local',
+    };
     this.taskListener = (event: EventRecord) => {
       if (event.type === 'task.completed' || event.type === 'task.failed' || event.type === 'task.interrupted') {
         this.scheduleSessionSync(event.sessionId, 150, true);

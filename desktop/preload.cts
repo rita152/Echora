@@ -3,7 +3,12 @@ import type { DesktopBridge } from './contracts.js';
 
 const bridge: DesktopBridge = {
   bootstrap: () => ipcRenderer.invoke('desktop:bootstrap'),
-  request: (method, path, body) => ipcRenderer.invoke('desktop:request', { method, path, body }),
+  request: (method, path, body, deviceId) => ipcRenderer.invoke('desktop:request', {
+    method,
+    path,
+    body,
+    ...(deviceId !== undefined ? { deviceId } : {}),
+  }),
   loadConversation: sessionId => ipcRenderer.invoke('desktop:conversation', sessionId),
   saveImage: input => ipcRenderer.invoke('desktop:image-save', input),
   openImage: input => ipcRenderer.invoke('desktop:image-open', input),

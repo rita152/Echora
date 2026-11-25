@@ -10,8 +10,16 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import originalFs from 'original-fs';
 import { z } from 'zod';
 import { readInstalledBrandFont } from './brand-font.js';
-import type { BrowserBounds, BrowserState, BrowserDownload, DesktopBootstrap, StreamStatus } from './contracts.js';
-import { desktopRequestSchema, followSession, loadConversation, serverRequest, type ServerEndpoint } from './server-client.js';
+import type { BrowserBounds, BrowserCaptureResult, BrowserState, BrowserDownload, DesktopBootstrap, StreamStatus } from './contracts.js';
+import {
+  desktopRequestSchema,
+  DeviceEndpointRegistry,
+  followSession,
+  loadConversation,
+  requestForDevice,
+  serverRequest,
+  type ServerEndpoint,
+} from './server-client.js';
 import { connectLocalServer } from './server-launcher.js';
 import { prepareProjectSources, prepareProjectSourcesSchema } from './project-directories.js';
 import {
@@ -69,7 +77,8 @@ let window: BrowserWindow | null = null;
 const browserDownloads = new Map<string, BrowserDownload>();
 const removedDownloads = new Set<string>();
 let browserSessionInitialized = false;
-const browsers = new Map<string, { view: WebContentsView; attached: boolean; sessionId: string | null }>();
+const browsers = new Map<string, { view: WebContentsView; attached: boolean; sessionId: string | null; lastBounds: BrowserBounds | null }>();
+const deviceRegistry = new DeviceEndpointRegistry();
 const interactiveTerminals = new InteractiveTerminals(event => {
   if (window && !window.isDestroyed()) window.webContents.send('desktop:terminal:data', event);
 });
@@ -182,7 +191,7 @@ function ensureBrowser(tabId: string): WebContentsView {
   contents.on('did-fail-load', (_event, code, description, _url, mainFrame) => {
     if (mainFrame && code !== -3) publishBrowserState(tabId, `Browser load failed: ${description} (${code})`);
   });
-  browsers.set(tabId, { view, attached: false, sessionId: null });
+  browsers.set(tabId, { view, attached: false, sessionId: null, lastBounds: null });
   return view;
 }
 
@@ -203,10 +212,12 @@ function setBrowserBounds(owner: BrowserWindow, tabId: string, bounds: BrowserBo
     entry.attached = true;
     if (view.webContents.getURL()) publishBrowserState(tabId);
   }
-  view.setBounds({
+  const applied = {
     x: bounds.x, y: bounds.y,
     width: Math.min(bounds.width, width - bounds.x), height: Math.min(bounds.height, height - bounds.y),
-  });
+  };
+  entry.lastBounds = applied;
+  view.setBounds(applied);
 }
 
 function closeBrowser(tabId: string): void {
@@ -302,7 +313,7 @@ function registerDesktopApi(): void {
   ipcMain.handle('desktop:request', async (event, raw: unknown) => {
     assertSender(event);
     const request = desktopRequestSchema.parse(raw);
-    const result = await serverRequest(await connectedServer(), request.method, request.path, request.body);
+    const result = await requestForDevice(await connectedServer(), deviceRegistry, request);
     if (request.method === 'POST') {
       const deleted = z.object({ deletedIds: z.array(z.string()) }).safeParse(result);
       if (deleted.success) for (const id of deleted.data.deletedIds) closeSessionResources(id);
@@ -556,12 +567,42 @@ function registerDesktopApi(): void {
       if (success || reason === 'cancelled') resolvePrint(); else reject(new Error(reason));
     }));
   });
-  ipcMain.handle('desktop:browser:capture', async (event, raw: unknown) => {
-    assertSender(event);
-    const browser = browsers.get(browserTabIdSchema.parse(raw));
+  ipcMain.handle('desktop:browser:capture', async (event, raw: unknown): Promise<BrowserCaptureResult> => {
+    const owner = assertSender(event);
+    const tabId = browserTabIdSchema.parse(raw);
+    const browser = browsers.get(tabId);
     if (!browser) throw new Error('Open a browser page first');
-    const image = await browser.view.webContents.capturePage();
-    clipboard.writeImage(nativeImage.createFromBuffer(image.toPNG()));
+    const contents = browser.view.webContents;
+    const wasAttached = browser.attached;
+    if (!wasAttached && browser.lastBounds) {
+      setBrowserBounds(owner, tabId, browser.lastBounds, browser.sessionId);
+      await new Promise(resolveDelay => setTimeout(resolveDelay, 40));
+    }
+    try {
+      const image = await contents.capturePage();
+      const png = image.toPNG();
+      if (!png.length) throw new Error('Captured browser screenshot is empty');
+      clipboard.writeImage(nativeImage.createFromBuffer(png));
+      const url = contents.getURL();
+      const title = contents.getTitle();
+      let slug = 'page';
+      try {
+        if (url) slug = new URL(url).hostname.replace(/[^a-zA-Z0-9._-]+/g, '-') || 'page';
+      } catch {
+        slug = 'page';
+      }
+      return {
+        dataUrl: `data:image/png;base64,${png.toString('base64')}`,
+        mimeType: 'image/png',
+        fileName: `screenshot-${slug}.png`,
+        url,
+        title,
+      };
+    } finally {
+      if (!wasAttached && browser.attached) {
+        setBrowserBounds(owner, tabId, null);
+      }
+    }
   });
   ipcMain.handle('desktop:browser:downloads', event => { assertSender(event); return [...browserDownloads.values()]; });
   ipcMain.handle('desktop:browser:remove-download', (event, raw: unknown) => {

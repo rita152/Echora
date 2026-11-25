@@ -5,9 +5,13 @@ import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent';
 import type { EventRecord, TaskRecord } from '../src/domain.js';
 import {
   checkedPromptWithReferences,
+  collectPromptImages,
   decodePromptWithReferences,
   projectConversation,
+  promptRequest,
   promptWithReferences,
+  type ComposerImage,
+  type DraftFileReference,
 } from '../renderer/model.js';
 
 const timestamp = '2026-11-18T00:00:00.000Z';
@@ -656,4 +660,44 @@ test('image attachments validate count and payload limits and project onto user 
     references: [],
     images: [{ mimeType: 'image/png', data: 'iVBORw0KGgo=' }],
   });
+});
+
+test('mention image references preserve metadata without serializing image bytes into prompt text and deduplicate composer attachments', () => {
+  const image: ComposerImage = {
+    id: 'img-ref-1',
+    assetId: 'asset-1',
+    name: 'mock.png',
+    mimeType: 'image/png',
+    data: 'iVBORw0KGgo=',
+    dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+  };
+  const mentionRef: DraftFileReference = {
+    path: 'assets/mock.png',
+    content: '[图片引用: assets/mock.png]',
+    kind: 'image',
+    mimeType: 'image/png',
+    assetId: 'asset-1',
+    metadata: {
+      origin: 'mention',
+      device: { id: 'local', name: 'MacBook', platform: 'darwin', mode: 'local' },
+      cwd: '/workspace',
+      worktree: { isWorktree: false, rootPath: '/workspace', mainRepositoryPath: '/workspace', branch: 'main' },
+      path: 'assets/mock.png',
+      sourceUrl: null,
+    },
+    image,
+  };
+  const combined = collectPromptImages([mentionRef], [{ ...image, id: 'img-dup' }]);
+  assert.equal(combined.length, 1);
+
+  const req = promptRequest('', [mentionRef], []);
+  assert.equal(req.text.includes('base64'), false);
+  assert.equal(req.text.includes('iVBORw0KGgo'), false);
+  assert.deepEqual(req.images, [{ type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=', assetId: 'asset-1' }]);
+
+  const decoded = decodePromptWithReferences(req.text);
+  assert.equal(decoded.references[0]?.kind, 'image');
+  assert.equal(decoded.references[0]?.assetId, 'asset-1');
+  assert.equal(decoded.references[0]?.metadata?.worktree?.branch, 'main');
+  assert.equal('image' in decoded.references[0]!, false);
 });

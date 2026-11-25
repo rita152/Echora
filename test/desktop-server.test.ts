@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { EventRecord, SessionRecord, TerminalRecord } from '../src/domain.js';
+import type {
+  EventRecord,
+  ImageAssetDetail,
+  ImageAssetSummary,
+  SessionImagesSnapshot,
+  SessionRecord,
+  TerminalRecord,
+} from '../src/domain.js';
 import { createServer } from '../src/server.js';
 import { Store } from '../src/store.js';
 import { modelConfiguration, startLocalModel } from './fixtures/local-model.js';
@@ -314,4 +321,110 @@ test('migrates v1 session metadata without replacing the original history index'
     });
     assert.deepEqual(store.listTerminals('old-session'), []);
   } finally { store.close(); }
+});
+
+test('persists non-destructive image assets, enforces device/worker boundaries, binds prompts, and cleans up files on session delete', async t => {
+  const { app, cwd, options, runtime, store } = await fixture(t);
+  const session = await runtime.createSession(cwd, null);
+  const worker = await runtime.createSession(cwd, null, { title: 'worker', kind: 'worker', parentSessionId: session.id });
+  const originalPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const compositePng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+  const originalDataUrl = `data:image/png;base64,${originalPng}`;
+  const compositeDataUrl = `data:image/png;base64,${compositePng}`;
+
+  const health = await app.inject({ method: 'GET', url: '/health' });
+  assert.equal(health.statusCode, 200);
+  const healthJson = health.json<{ apiVersion: number; device: { id: string } }>();
+  assert.equal(healthJson.apiVersion, 4);
+  const deviceId = healthJson.device.id;
+
+  const createdRes = await app.inject({
+    method: 'POST',
+    url: '/images',
+    headers,
+    payload: {
+      lookupKey: `mention:${deviceId}:${cwd}:pixel.png`,
+      sessionId: session.id,
+      name: 'pixel.png',
+      originalDataUrl,
+      compositeDataUrl,
+      annotations: [{
+        id: 'rect-1',
+        kind: 'shape',
+        shape: 'rectangle',
+        color: '#dc2626',
+        width: 4,
+        start: { x: 1, y: 1 },
+        end: { x: 10, y: 10 },
+      }],
+      comments: [{ id: 'pin-1', x: 5, y: 5, text: '检查这里' }],
+      metadata: { origin: 'mention', cwd, path: 'pixel.png' },
+    },
+  });
+  assert.equal(createdRes.statusCode, 200, createdRes.body);
+  const created = createdRes.json<ImageAssetSummary>();
+  assert.equal(created.annotations.length, 1);
+  assert.equal(created.comments[0]?.text, '检查这里');
+
+  assert.equal((await app.inject({
+    method: 'POST',
+    url: '/images',
+    headers,
+    payload: {
+      sessionId: worker.id,
+      name: 'pixel.png',
+      originalDataUrl,
+      annotations: [],
+      comments: [],
+    },
+  })).statusCode, 403);
+
+  assert.equal((await app.inject({
+    method: 'GET',
+    url: `/images/${created.id}?deviceId=wrong-device`,
+    headers,
+  })).statusCode, 403);
+
+  const clearedRes = await app.inject({
+    method: 'PATCH',
+    url: `/images/${created.id}`,
+    headers,
+    payload: {
+      annotations: [],
+      comments: [{ id: 'pin-1', x: 5, y: 5, text: '检查这里' }],
+    },
+  });
+  assert.equal(clearedRes.statusCode, 200, clearedRes.body);
+
+  const fetched = (await app.inject({ method: 'GET', url: `/images/${created.id}`, headers })).json<ImageAssetDetail>();
+  assert.equal(fetched.originalDataUrl, originalDataUrl);
+  assert.equal(fetched.compositeDataUrl, originalDataUrl);
+  assert.deepEqual(fetched.annotations, []);
+  assert.equal(fetched.comments.length, 1);
+
+  const promptRes = await app.inject({
+    method: 'POST',
+    url: `/sessions/${session.id}/prompts`,
+    headers,
+    payload: {
+      clientId: 'desktop',
+      text: '看看标注',
+      images: [{ type: 'image', mimeType: 'image/png', data: compositePng, assetId: created.id }],
+    },
+  });
+  assert.equal(promptRes.statusCode, 202, promptRes.body);
+  const promptTask = promptRes.json<{ id: string }>();
+
+  const sessionImages = (await app.inject({ method: 'GET', url: `/sessions/${session.id}/images`, headers })).json<SessionImagesSnapshot>();
+  assert.equal(sessionImages.assets.length, 1);
+  assert.deepEqual(sessionImages.taskImages, [{ taskId: promptTask.id, ordinal: 0, assetId: created.id }]);
+
+  await runtime.abort(promptTask.id);
+  const assetDir = join(options.dataDir, 'image-assets', created.id);
+  await access(assetDir);
+
+  const deleteRes = await app.inject({ method: 'POST', url: `/sessions/${session.id}/delete`, headers });
+  assert.equal(deleteRes.statusCode, 200);
+  await assert.rejects(access(assetDir));
+  assert.equal(store.getImageAssetRow(created.id), undefined);
 });

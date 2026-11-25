@@ -11,7 +11,7 @@ import {
   resolveWorkspaceMarkdownLink,
 } from './assistant-markdown-structure';
 import { fileLanguage } from './file-language';
-import { dataImageViewerResource, ImagePreviewButton } from './image-viewer-context';
+import { dataImageViewerResource, defaultLocalDeviceMetadata, ImagePreviewButton } from './image-viewer-context';
 import './workspace-files.css';
 
 type RequestedFile = {
@@ -257,7 +257,7 @@ export function FilePanel({
         return;
       }
       const result = await window.echora.request<WorkspaceFile>(
-        'GET', workspaceRequest(sessionId, cwd, 'file', { path: currentPath }),
+        'GET', workspaceRequest(sessionId, cwd, 'file', { path: currentPath, includeMetadata: '1' }),
       );
       if (request !== fileRequest.current) return;
       if (result.kind === 'image') {
@@ -549,7 +549,7 @@ export function FilePanel({
     if (!active || !currentPath || dirty || saving) return;
     let cancelled = false;
     const timer = setInterval(() => {
-      void window.echora.request<WorkspaceFile>('GET', workspaceRequest(sessionId, cwd, 'file', { path: currentPath })).then(next => {
+      void window.echora.request<WorkspaceFile>('GET', workspaceRequest(sessionId, cwd, 'file', { path: currentPath, includeMetadata: '1' })).then(next => {
         if (cancelled) return;
         setFileError(null);
         if (next.kind === 'text' && next.content !== file?.content) {
@@ -778,6 +778,9 @@ export function FilePanel({
             className="file-markdown"
             containerRef={previewElement}
             preserveHanInlineCode
+            sessionId={sessionId}
+            workspaceCwd={cwd}
+            documentPath={currentPath}
             text={text}
             onActivateLink={(href) => {
               void activateMarkdownLink(href);
@@ -821,16 +824,36 @@ export function FilePanel({
         )
       ) : image ? (
         <div className="file-image">
-          <ImagePreviewButton
-            resource={dataImageViewerResource(
-              `workspace:${sessionId ?? 'draft'}:${cwd}:${image.path}`,
-              image.path,
-              image.mimeType,
-              image.data,
-            )}
-            className="file-image-preview"
-            ariaLabel={`预览 ${image.path}`}
-          />
+          {(() => {
+            const device = image.metadata?.device ?? defaultLocalDeviceMetadata();
+            const resolvedCwd = image.metadata?.cwd ?? cwd;
+            const lookupKey = `session:${sessionId ?? 'draft'}:workspace:${device.id}:${resolvedCwd}:${image.path}`;
+            return (
+              <ImagePreviewButton
+                resource={dataImageViewerResource(
+                  lookupKey,
+                  image.path,
+                  image.mimeType,
+                  image.data,
+                  {
+                    lookupKey,
+                    sessionId,
+                    readOnly,
+                    metadata: image.metadata ?? {
+                      origin: 'workspace',
+                      device,
+                      cwd: resolvedCwd || null,
+                      worktree: null,
+                      path: image.path,
+                      sourceUrl: null,
+                    },
+                  },
+                )}
+                className="file-image-preview"
+                ariaLabel={`预览 ${image.path}`}
+              />
+            );
+          })()}
         </div>
       ) : (
         <div className="file-empty">

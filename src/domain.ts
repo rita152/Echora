@@ -387,3 +387,118 @@ export interface SessionEnvironmentSnapshot {
   links: GitHubLifecycleItem[];
   syncedAt: string;
 }
+
+export const imagePointSchema = z.object({
+  x: z.number().finite(),
+  y: z.number().finite(),
+}).strict();
+export type ImagePoint = z.infer<typeof imagePointSchema>;
+
+export const imageShapeSchema = z.enum([
+  'line',
+  'arrow',
+  'rectangle',
+  'ellipse',
+  'triangle',
+  'diamond',
+  'star',
+  'heart',
+]);
+export type ImageShape = z.infer<typeof imageShapeSchema>;
+
+export const imageAnnotationSchema = z.discriminatedUnion('kind', [
+  z.object({
+    id: z.string().min(1).max(200),
+    kind: z.literal('stroke'),
+    color: z.string().min(1).max(64),
+    width: z.number().finite().positive().max(2000),
+    points: z.array(imagePointSchema).min(1).max(50_000),
+  }).strict(),
+  z.object({
+    id: z.string().min(1).max(200),
+    kind: z.literal('text'),
+    color: z.string().min(1).max(64),
+    width: z.number().finite().positive().max(2000),
+    x: z.number().finite(),
+    y: z.number().finite(),
+    text: z.string().min(1).max(10_000),
+  }).strict(),
+  z.object({
+    id: z.string().min(1).max(200),
+    kind: z.literal('shape'),
+    color: z.string().min(1).max(64),
+    width: z.number().finite().positive().max(2000),
+    shape: imageShapeSchema,
+    start: imagePointSchema,
+    end: imagePointSchema,
+  }).strict(),
+]);
+export type ImageAnnotation = z.infer<typeof imageAnnotationSchema>;
+
+export const imageCommentSchema = z.object({
+  id: z.string().min(1).max(200),
+  x: z.number().finite(),
+  y: z.number().finite(),
+  text: z.string().min(1).max(10_000),
+}).strict();
+export type ImageComment = z.infer<typeof imageCommentSchema>;
+
+export const imageDeviceMetadataSchema = z.object({
+  id: z.string().min(1).max(200),
+  name: z.string().min(1).max(500),
+  platform: z.string().min(1).max(100),
+  mode: z.enum(['local', 'device']),
+}).strict();
+export type ImageDeviceMetadata = z.infer<typeof imageDeviceMetadataSchema>;
+
+export const imageWorktreeMetadataSchema = z.object({
+  isWorktree: z.boolean(),
+  rootPath: z.string().min(1).max(32_768).nullable(),
+  mainRepositoryPath: z.string().min(1).max(32_768).nullable(),
+  branch: z.string().min(1).max(1024).nullable(),
+}).strict();
+export type ImageWorktreeMetadata = z.infer<typeof imageWorktreeMetadataSchema>;
+
+export const imageSourceOriginSchema = z.enum([
+  'workspace',
+  'mention',
+  'attachment',
+  'browser',
+  'message',
+  'markdown',
+]);
+export type ImageSourceOrigin = z.infer<typeof imageSourceOriginSchema>;
+
+export const imageSourceMetadataSchema = z.object({
+  origin: imageSourceOriginSchema,
+  device: imageDeviceMetadataSchema,
+  cwd: z.string().max(32_768).nullable(),
+  worktree: imageWorktreeMetadataSchema.nullable(),
+  path: z.string().max(32_768).nullable(),
+  sourceUrl: z.string().max(32_768).nullable(),
+}).strict();
+export type ImageSourceMetadata = z.infer<typeof imageSourceMetadataSchema>;
+
+export interface ImageAssetSummary {
+  id: string;
+  lookupKey: string | null;
+  sessionId: string | null;
+  name: string;
+  originalMimeType: string;
+  compositeMimeType: string;
+  annotations: ImageAnnotation[];
+  comments: ImageComment[];
+  metadata: ImageSourceMetadata;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ImageAssetDetail extends ImageAssetSummary {
+  originalDataUrl: string;
+  compositeDataUrl: string;
+}
+
+export interface SessionImagesSnapshot {
+  assets: Array<ImageAssetSummary & { compositeDataUrl?: string }>;
+  taskImages: Array<{ taskId: string; ordinal: number; assetId: string }>;
+}

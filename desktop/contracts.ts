@@ -18,6 +18,16 @@ import type {
   GitHubLinkSource,
   GitHubSessionLinkRecord,
   GitHubTransportPreference,
+  ImageAnnotation,
+  ImageAssetDetail,
+  ImageAssetSummary,
+  ImageComment,
+  ImageDeviceMetadata,
+  ImagePoint,
+  ImageShape,
+  ImageSourceMetadata,
+  ImageSourceOrigin,
+  ImageWorktreeMetadata,
   PullRequestAction,
   PullRequestDetail,
   PullRequestDiff,
@@ -29,6 +39,7 @@ import type {
   PullRequestStackEntry,
   PullRequestSummary,
   SessionEnvironmentSnapshot,
+  SessionImagesSnapshot,
 } from '../src/domain.js';
 import type { ConversationHistory } from '../src/conversation.js';
 
@@ -51,6 +62,16 @@ export type {
   GitHubLinkSource,
   GitHubSessionLinkRecord,
   GitHubTransportPreference,
+  ImageAnnotation,
+  ImageAssetDetail,
+  ImageAssetSummary,
+  ImageComment,
+  ImageDeviceMetadata,
+  ImagePoint,
+  ImageShape,
+  ImageSourceMetadata,
+  ImageSourceOrigin,
+  ImageWorktreeMetadata,
   PullRequestAction,
   PullRequestDetail,
   PullRequestDiff,
@@ -62,6 +83,7 @@ export type {
   PullRequestStackEntry,
   PullRequestSummary,
   SessionEnvironmentSnapshot,
+  SessionImagesSnapshot,
 };
 
 export interface DesktopBootstrap {
@@ -100,6 +122,14 @@ export interface ImageExportPayload {
   fileName: string;
 }
 
+export interface BrowserCaptureResult {
+  dataUrl: string;
+  mimeType: 'image/png';
+  fileName: string;
+  url: string;
+  title: string;
+}
+
 export type TerminalViewEvent =
   | { id: string; data: string }
   | { id: string; exitCode: number };
@@ -136,7 +166,7 @@ export interface ProjectBranchContext {
 
 export interface DesktopBridge {
   bootstrap(): Promise<DesktopBootstrap>;
-  request<T>(method: RequestMethod, path: string, body?: unknown): Promise<T>;
+  request<T>(method: RequestMethod, path: string, body?: unknown, deviceId?: string): Promise<T>;
   loadConversation(sessionId: string): Promise<ConversationHistory>;
   subscribe(sessionId: string, after: number, onEvent: (event: EventRecord) => void,
     onStatus: (status: StreamStatus) => void): () => void;
@@ -203,7 +233,7 @@ export interface DesktopBridge {
   browserSetBounds(tabId: string, sessionId: string, bounds: BrowserBounds | null): Promise<void>;
   browserZoom(tabId: string, factor: number): Promise<number>;
   browserPrint(tabId: string): Promise<void>;
-  browserCapture(tabId: string): Promise<void>;
+  browserCapture(tabId: string): Promise<BrowserCaptureResult>;
   browserClearData(kind: 'cookies' | 'cache' | 'downloads'): Promise<void>;
   browserDownloads(): Promise<BrowserDownload[]>;
   browserRemoveDownload(id: string): Promise<void>;

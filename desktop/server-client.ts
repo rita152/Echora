@@ -21,10 +21,78 @@ export const desktopRequestSchema = z.object({
   path: z.string().max(40_000).refine(path => {
     if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\') || path.includes('#')) return false;
     const url = new URL(path, 'http://localhost');
-    return /^\/(sessions(?:\/[^/]+(?:\/(?:tasks|prompts|continue|compact|handoff|delete|model|environment|github\/links(?:\/[^/]+\/unlink)?|terminal(?:\/[^/]+\/stop)?|events|workspace\/(?:tree|summary|file|search|diff)))?)?|workspace\/(?:tree|summary|file|search)|tasks(?:\/[^/]+(?:\/abort)?)?|account(?:\/(?:login(?:\/(?:cancel|respond))?|logout))?|github\/(?:accounts(?:\/(?:token|import-gh|logout))?|preferences|inbox|pull-request(?:\/(?:diff|action))?|issue|comment|review\/(?:submit|reply|thread|request)|links)|models|usage|health)$/.test(url.pathname);
+    return /^\/(sessions(?:\/[^/]+(?:\/(?:tasks|prompts|continue|compact|handoff|delete|model|environment|images|github\/links(?:\/[^/]+\/unlink)?|terminal(?:\/[^/]+\/stop)?|events|workspace\/(?:tree|summary|file|search|diff)))?)?|workspace\/(?:tree|summary|file|search)|images(?:\/[^/]+)?|tasks(?:\/[^/]+(?:\/abort)?)?|account(?:\/(?:login(?:\/(?:cancel|respond))?|logout))?|github\/(?:accounts(?:\/(?:token|import-gh|logout))?|preferences|inbox|pull-request(?:\/(?:diff|action))?|issue|comment|review\/(?:submit|reply|thread|request)|links)|models|usage|health)$/.test(url.pathname);
   }, 'Unsupported desktop API path'),
   body: z.unknown().optional(),
+  deviceId: z.string().min(1).max(200).optional(),
 }).strict();
+
+export interface RegisteredDeviceEndpoint {
+  deviceId: string;
+  endpoint: ServerEndpoint;
+  permission: 'allow' | 'deny';
+}
+
+export class DeviceEndpointRegistry {
+  private readonly devices = new Map<string, RegisteredDeviceEndpoint>();
+
+  set(entry: RegisteredDeviceEndpoint): void {
+    this.devices.set(entry.deviceId, entry);
+  }
+
+  get(deviceId: string): RegisteredDeviceEndpoint | undefined {
+    return this.devices.get(deviceId);
+  }
+
+  delete(deviceId: string): void {
+    this.devices.delete(deviceId);
+  }
+}
+
+const deviceScopedPathPattern = /^\/(?:workspace\/(?:tree|summary|file|search)|sessions\/[^/]+\/workspace\/(?:tree|summary|file|search)|images(?:\/[^/]+)?|sessions\/[^/]+\/images)$/;
+
+export async function requestForDevice<T>(
+  localEndpoint: ServerEndpoint,
+  registry: DeviceEndpointRegistry | null,
+  request: z.infer<typeof desktopRequestSchema>,
+): Promise<T> {
+  const requestedDeviceId = request.deviceId;
+  let targetEndpoint = localEndpoint;
+  if (requestedDeviceId && requestedDeviceId !== 'local') {
+    const remote = registry?.get(requestedDeviceId);
+    if (!remote) {
+      throw new HttpError(404, `Device "${requestedDeviceId}" is not connected`);
+    }
+    if (remote.permission !== 'allow') {
+      throw new HttpError(403, `Device "${requestedDeviceId}" image/workspace access is not permitted`);
+    }
+    targetEndpoint = remote.endpoint;
+  }
+  const url = new URL(request.path, 'http://localhost');
+  const isDeviceScoped = deviceScopedPathPattern.test(url.pathname);
+  let targetPath = request.path;
+  if (requestedDeviceId && isDeviceScoped && request.method === 'GET') {
+    if (!url.searchParams.has('deviceId')) {
+      url.searchParams.set('deviceId', requestedDeviceId);
+    }
+    targetPath = `${url.pathname}${url.search}`;
+  }
+  let targetBody = request.body;
+  if (
+    requestedDeviceId
+    && isDeviceScoped
+    && request.method !== 'GET'
+    && typeof targetBody === 'object'
+    && targetBody !== null
+    && !Array.isArray(targetBody)
+  ) {
+    const record = targetBody as Record<string, unknown>;
+    if (record.deviceId === undefined) {
+      targetBody = { ...record, deviceId: requestedDeviceId };
+    }
+  }
+  return serverRequest<T>(targetEndpoint, request.method, targetPath, targetBody);
+}
 
 export async function serverRequest<T>(endpoint: ServerEndpoint, method: RequestMethod,
   path: string, body?: unknown, signal = AbortSignal.timeout(65_000)): Promise<T> {

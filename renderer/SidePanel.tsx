@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Check, LoaderCircle, Send } from 'lucide-react';
 import type { SessionRecord } from '../src/domain.js';
-import type { BrowserBounds, BrowserState, BrowserDownload } from '../desktop/contracts.js';
+import type { BrowserBounds, BrowserState, BrowserDownload, ImageSourceMetadata } from '../desktop/contracts.js';
 import { Conversation } from './Conversation';
 import { Composer } from './Composer';
-import { abortPendingTasks, isPending, submitSessionCommand } from './model';
+import { abortPendingTasks, isPending, submitSessionCommand, type ComposerImage } from './model';
 import { isDisconnected, runningTaskId, streamErrorMessage, useSession } from './use-session';
 import { Icon } from './Icon';
 import { FilePanel, FileGlyph } from './WorkspaceFiles';
@@ -13,9 +13,13 @@ import { WorkspaceChanges } from './WorkspaceChanges';
 import type { OpenReviewTarget } from './ChatEnvironmentBar';
 import { ImageViewer } from './ImageViewer';
 import {
+  defaultLocalDeviceMetadata,
+  fetchImageAssetFromServer,
   getImageViewerResource,
   isImageViewerOverlayOpen,
+  registerImageViewerResource,
   releaseImageViewerResource,
+  useImageViewer,
   type ImageViewerResource,
 } from './image-viewer-context';
 import { loadPanelState, savePanelState, newImagePanelTab, newPanelTab, closePanelTab, movePanelTab, type PanelState, type PanelTab } from './panel-state';
@@ -24,7 +28,7 @@ import './workspace-browser.css';
 export type { PanelTab } from './panel-state';
 type PanelSession = SessionRecord | { id: string; cwd: string; kind: 'draft' };
 
-export function SidePanel({ session, sessions, clientId, tab, tabRequest, setTab, onTabRequestHandled, onClose, refreshSessions, browserVisible, requestedFile = null, imageRequest = null, onImageRequestHandled, showRepository = true, showPullRequest = true, lastGitHubUpdateId = null, onOpenReviewItem }: {
+export function SidePanel({ session, sessions, clientId, tab, tabRequest, setTab, onTabRequestHandled, onClose, refreshSessions, browserVisible, requestedFile = null, imageRequest = null, onImageRequestHandled, onAddToComposer, showRepository = true, showPullRequest = true, lastGitHubUpdateId = null, onOpenReviewItem }: {
   session: PanelSession; sessions: SessionRecord[]; clientId: string;
   tab: PanelTab; tabRequest: { tab: PanelTab; id: number } | null; setTab(tab: PanelTab): void;
   onTabRequestHandled(id: number): void; onClose(): void; refreshSessions(): Promise<void>;
@@ -32,6 +36,7 @@ export function SidePanel({ session, sessions, clientId, tab, tabRequest, setTab
   requestedFile?: { path: string; kind: 'file' | 'directory'; requestId: number } | null;
   imageRequest?: { resource: ImageViewerResource; requestId: number } | null;
   onImageRequestHandled?(id: number): void;
+  onAddToComposer?(image: ComposerImage, sourceResource: ImageViewerResource): Promise<void> | void;
   showRepository?: boolean;
   showPullRequest?: boolean;
   lastGitHubUpdateId?: number | null;
@@ -243,20 +248,19 @@ export function SidePanel({ session, sessions, clientId, tab, tabRequest, setTab
           )}
           {item.kind === 'side' && session.kind !== 'draft' && <SideChat tabId={item.id} session={session} sessions={sessions} clientId={clientId} refreshSessions={refreshSessions}
             onHasMessages={() => sideMessages.current.add(item.id)} onDiscard={() => close(item.id, true)} />}
-          {item.kind === 'browser' && <BrowserPanel tabId={item.id} sessionId={session.id} initialUrl={item.url} visible={state.activeId === item.id && browserVisible && !tabMenu} onUpdate={(title, url) => updateBrowser(item.id, title, url)}
+          {item.kind === 'browser' && <BrowserPanel tabId={item.id} sessionId={session.id} sessionCwd={session.cwd} initialUrl={item.url} visible={state.activeId === item.id && browserVisible && !tabMenu} onUpdate={(title, url) => updateBrowser(item.id, title, url)}
             offersChanges={repositoryAvailable && !state.tabs.some(entry => entry.kind === 'diff')}
             sideChatAvailable={session.kind !== 'draft'}
             openTool={kind => openTool(kind, item.id)} />}
-          {item.kind === 'image' && (() => {
-            const resource = getImageViewerResource(item.imageId);
-            return resource
-              ? <ImageViewer
-                  resource={resource}
-                  compact
-                  active={state.activeId === item.id}
-                />
-              : <div className="panel-error" role="alert"><p>此图片已不在当前会话中。</p><button className="secondary-button" onClick={() => close(item.id)}>关闭标签页</button></div>;
-          })()}
+          {item.kind === 'image' && (
+            <PanelImageTab
+              imageId={item.imageId}
+              active={state.activeId === item.id}
+              readOnly={session.kind === 'worker'}
+              onClose={() => close(item.id)}
+              onAddToComposer={onAddToComposer}
+            />
+          )}
         </div>)}
       </div>
       {failedFileClose && <div className="file-close-failed" role="alert"><p>未能保存文件，保留编辑或放弃更改？</p><button onClick={() => { pendingFileClose.current.delete(failedFileClose); setFailedFileClose(null); }}>保留编辑</button><button onClick={() => { pendingFileClose.current.delete(failedFileClose); void close(failedFileClose, true); setFailedFileClose(null); }}>放弃更改并关闭</button></div>}
@@ -274,6 +278,94 @@ export function SidePanel({ session, sessions, clientId, tab, tabRequest, setTab
   </aside>;
 }
 function tabIcon(kind: PanelTab) { return { files: 'markdown-file-document', browser: 'panel-browser', terminal: 'panel-terminal', diff: 'panel-review', side: 'side-chat', image: 'image-viewer-headerFileIcon' }[kind]; }
+
+function PanelImageTab({
+  imageId,
+  active,
+  readOnly,
+  onClose,
+  onAddToComposer,
+}: {
+  imageId: string;
+  active: boolean;
+  readOnly: boolean;
+  onClose(): void;
+  onAddToComposer?(image: ComposerImage, sourceResource: ImageViewerResource): Promise<void> | void;
+}) {
+  const [resource, setResource] = useState<ImageViewerResource | null>(() => getImageViewerResource(imageId));
+  const [loading, setLoading] = useState(() => !getImageViewerResource(imageId));
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const existing = getImageViewerResource(imageId);
+    if (existing) {
+      setResource(existing);
+      setLoading(false);
+      setLoadError(null);
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    setLoadError(null);
+    void fetchImageAssetFromServer({ assetId: imageId }).then((asset) => {
+      if (cancelled) return;
+      if (!asset) {
+        setResource(null);
+        return;
+      }
+      const restored = registerImageViewerResource({
+        id: asset.id,
+        assetId: asset.id,
+        lookupKey: asset.lookupKey ?? undefined,
+        sessionId: asset.sessionId,
+        name: asset.name,
+        mimeType: asset.compositeMimeType,
+        src: asset.compositeDataUrl,
+        baseSrc: asset.originalDataUrl,
+        annotations: asset.annotations,
+        comments: asset.comments,
+        metadata: asset.metadata,
+        readOnly,
+      });
+      setResource(restored);
+    }).catch((cause) => {
+      if (!cancelled) setLoadError(cause instanceof Error ? cause.message : String(cause));
+    }).finally(() => {
+      if (!cancelled) setLoading(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [imageId, readOnly]);
+
+  if (loading) {
+    return <div className="center-hint"><LoaderCircle className="spin" size={16} />正在加载图片…</div>;
+  }
+  if (loadError) {
+    return (
+      <div className="panel-error" role="alert">
+        <p>{loadError}</p>
+        <button className="secondary-button" onClick={onClose}>关闭标签页</button>
+      </div>
+    );
+  }
+  if (!resource) {
+    return (
+      <div className="panel-error" role="alert">
+        <p>此图片已不在当前会话中。</p>
+        <button className="secondary-button" onClick={onClose}>关闭标签页</button>
+      </div>
+    );
+  }
+  return (
+    <ImageViewer
+      resource={readOnly ? { ...resource, readOnly: true } : resource}
+      compact
+      active={active}
+      onAddToComposer={onAddToComposer}
+    />
+  );
+}
 function isMissingSession(error: unknown): boolean {
   return typeof error === 'object' && error !== null
     && ('statusCode' in error ? error.statusCode === 404 : /404|Session not found/i.test(String(error)));
@@ -351,7 +443,7 @@ function Discussion({
           retry={feed.reconnect}
         />
       )}
-      {!feed.loading && feed.entries.length === 0 ? <div className="side-chat-landing"><div><Icon name="side-chat" size={32} /><h3>侧边聊天</h3><p>侧边聊天使用独立上下文。</p></div></div> : <Conversation entries={feed.entries} loading={feed.loading} runningTaskId={runningTaskId(feed.tasks)} label="讨论" />}
+      {!feed.loading && feed.entries.length === 0 ? <div className="side-chat-landing"><div><Icon name="side-chat" size={32} /><h3>侧边聊天</h3><p>侧边聊天使用独立上下文。</p></div></div> : <Conversation entries={feed.entries} loading={feed.loading} runningTaskId={runningTaskId(feed.tasks)} sessionId={session.id} sessionCwd={session.cwd} label="讨论" />}
       {feed.entries.length > 0 && <details className="handoff">
         <summary>
           <Send size={12} />
@@ -414,10 +506,11 @@ function browserVisits(): BrowserVisit[] {
   return Array.isArray(value) ? value.filter((entry): entry is BrowserVisit => typeof entry === 'object' && entry !== null
     && typeof entry.url === 'string' && typeof entry.title === 'string' && typeof entry.visits === 'number') : [];
 }
-function BrowserPanel({ tabId, sessionId, initialUrl, visible, onUpdate, openTool, offersChanges, sideChatAvailable }: {
-  tabId: string; sessionId: string; initialUrl: string | null; visible: boolean; onUpdate(title: string, url: string): void;
+function BrowserPanel({ tabId, sessionId, sessionCwd, initialUrl, visible, onUpdate, openTool, offersChanges, sideChatAvailable }: {
+  tabId: string; sessionId: string; sessionCwd: string; initialUrl: string | null; visible: boolean; onUpdate(title: string, url: string): void;
   openTool(kind: Exclude<PanelTab, 'image'>): void; offersChanges: boolean; sideChatAvailable: boolean;
 }) {
+  const viewer = useImageViewer();
   const [address, setAddress] = useState('');
   const [state, setState] = useState<BrowserState | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -534,7 +627,40 @@ function BrowserPanel({ tabId, sessionId, initialUrl, visible, onUpdate, openToo
           <hr />
           <div className="browser-zoom"><span>缩放</span><button type="button" aria-label="缩小" disabled={!state?.url} onClick={() => void changeZoom(zoom - .1)}><Icon name="browser-zoom-out" /></button><span>{Math.round(zoom * 100)}%</span><button type="button" aria-label="放大" disabled={!state?.url} onClick={() => void changeZoom(zoom + .1)}><Icon name="browser-zoom-in" /></button><button type="button" disabled={!state?.url} onClick={() => void changeZoom(1)}>重置</button></div>
           <hr />
-          <button type="button" role="menuitem" disabled={!state?.url} onClick={() => { void window.echora.browserCapture(tabId).catch(cause => setError(String(cause))); setMenu(null); }}>截取屏幕截图</button><hr />
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!state?.url}
+            onClick={() => {
+              setMenu(null);
+              void (async () => {
+                try {
+                  const shot = await window.echora.browserCapture(tabId);
+                  const metadata: ImageSourceMetadata = {
+                    origin: 'browser',
+                    device: defaultLocalDeviceMetadata(),
+                    cwd: sessionCwd || null,
+                    worktree: null,
+                    path: shot.url || null,
+                    sourceUrl: shot.url || null,
+                  };
+                  viewer.open({
+                    id: `browser-shot-${Date.now()}-${crypto.randomUUID().slice(0, 6)}`,
+                    sessionId: sessionId.startsWith('draft:') ? null : sessionId,
+                    name: shot.fileName,
+                    mimeType: shot.mimeType,
+                    src: shot.dataUrl,
+                    baseSrc: shot.dataUrl,
+                    annotations: [],
+                    comments: [],
+                    metadata,
+                  });
+                } catch (cause) {
+                  setError(String(cause));
+                }
+              })();
+            }}
+          >截取屏幕截图</button><hr />
           <button type="button" role="menuitem" onClick={() => setMenu('downloads')}>下载</button>
           <button type="button" role="menuitem" onClick={() => setMenu('clear')}>清除浏览数据<Icon name="browser-chevron-right" /></button>
         </>}

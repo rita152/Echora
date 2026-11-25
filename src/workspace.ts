@@ -2,8 +2,9 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open, readdir, realpath, rename, unlink, stat } from 'node:fs/promises';
-import { isAbsolute, relative, resolve, sep, extname, dirname } from 'node:path';
+import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
+import type { ImageSourceMetadata, ImageWorktreeMetadata } from './domain.js';
 import { HttpError } from './errors.js';
 
 const run = promisify(execFile);
@@ -30,7 +31,15 @@ export interface WorkspaceSummary {
 
 export type WorkspaceFile =
   | { path: string; kind: 'text'; content: string }
-  | { path: string; kind: 'image'; mimeType: string; data: string };
+  | { path: string; kind: 'image'; mimeType: string; data: string; metadata?: ImageSourceMetadata };
+
+export interface ServerDevicePolicy {
+  id: string;
+  name: string;
+  platform: string;
+  mode: 'local' | 'device';
+  allowedRoots?: string[];
+}
 
 const saveQueues = new Map<string, Promise<void>>();
 
@@ -115,6 +124,120 @@ export async function resolveExistingDirectory(
     if (cause instanceof HttpError) throw cause;
     throw mapError(cause);
   }
+}
+
+export async function assertDeviceDirectoryAccess(
+  cwd: string,
+  device: ServerDevicePolicy,
+  requestedDeviceId?: string,
+  mapError: (cause: unknown) => unknown = error => {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return new HttpError(404, 'Workspace directory not found');
+    if (code === 'ENOTDIR') return new HttpError(400, 'cwd must be a directory');
+    if (code === 'EACCES' || code === 'EPERM') return new HttpError(403, 'Cannot read workspace directory');
+    if (code === 'ELOOP') return new HttpError(400, 'Workspace directory contains a symbolic link loop');
+    if (code === 'ENAMETOOLONG') return new HttpError(400, 'Workspace directory path is too long');
+    return error;
+  },
+): Promise<string> {
+  if (requestedDeviceId !== undefined && requestedDeviceId !== device.id) {
+    throw new HttpError(403, `Target device "${requestedDeviceId}" does not match server device "${device.id}"`);
+  }
+  const directory = await resolveExistingDirectory(cwd, mapError);
+  if (device.allowedRoots && device.allowedRoots.length > 0) {
+    const resolvedRoots: string[] = [];
+    for (const root of device.allowedRoots) {
+      try {
+        resolvedRoots.push(await realpath(root));
+      } catch {
+        // Ignore nonexistent configured roots while enforcing any existing ones.
+      }
+    }
+    if (!resolvedRoots.some(root => inside(root, directory))) {
+      throw new HttpError(403, `Directory is outside authorized roots for device "${device.id}"`);
+    }
+  }
+  return directory;
+}
+
+export async function resolveWorkspaceWorktreeMetadata(cwd: string): Promise<ImageWorktreeMetadata | null> {
+  try {
+    const { stdout } = await run('git', [
+      '-C', cwd, 'rev-parse', '--show-toplevel', '--git-common-dir', '--abbrev-ref', 'HEAD',
+    ], { timeout: 5_000, maxBuffer: 64 * 1024 });
+    const lines = stdout.trim().split(/\r?\n/);
+    if (lines.length < 3 || !lines[0] || !lines[1]) return null;
+    const toplevel = await realpath(lines[0]);
+    const commonDir = await realpath(resolve(cwd, lines[1]));
+    const mainRepositoryPath = basename(commonDir) === '.git' ? dirname(commonDir) : commonDir;
+    const branch = lines[2] && lines[2] !== 'HEAD' ? lines[2] : null;
+    return {
+      isWorktree: toplevel !== mainRepositoryPath,
+      rootPath: toplevel,
+      mainRepositoryPath,
+      branch,
+    };
+  } catch {
+    // Handle unborn repositories (git init without commits yet) where `HEAD` does not resolve.
+    try {
+      const { stdout } = await run('git', [
+        '-C', cwd, 'rev-parse', '--show-toplevel', '--git-common-dir',
+      ], { timeout: 5_000, maxBuffer: 64 * 1024 });
+      const lines = stdout.trim().split(/\r?\n/);
+      if (lines.length < 2 || !lines[0] || !lines[1]) return null;
+      const toplevel = await realpath(lines[0]);
+      const commonDir = await realpath(resolve(cwd, lines[1]));
+      const mainRepositoryPath = basename(commonDir) === '.git' ? dirname(commonDir) : commonDir;
+      let branch: string | null = null;
+      try {
+        const ref = await run('git', ['-C', cwd, 'symbolic-ref', '--short', 'HEAD'], {
+          timeout: 5_000,
+          maxBuffer: 16 * 1024,
+        });
+        branch = ref.stdout.trim() || null;
+      } catch {
+        branch = null;
+      }
+      return {
+        isWorktree: toplevel !== mainRepositoryPath,
+        rootPath: toplevel,
+        mainRepositoryPath,
+        branch,
+      };
+    } catch {
+      return null;
+    }
+  }
+}
+
+export async function workspaceFileWithMetadata(
+  cwd: string,
+  path: string,
+  device: ServerDevicePolicy,
+  origin: ImageSourceMetadata['origin'] = 'workspace',
+): Promise<WorkspaceFile> {
+  const file = await workspaceFile(cwd, path);
+  if (file.kind !== 'image') return file;
+  const [resolvedCwd, worktree] = await Promise.all([
+    realpath(cwd).catch(() => cwd),
+    resolveWorkspaceWorktreeMetadata(cwd),
+  ]);
+  return {
+    ...file,
+    metadata: {
+      origin,
+      device: {
+        id: device.id,
+        name: device.name,
+        platform: device.platform,
+        mode: device.mode,
+      },
+      cwd: resolvedCwd,
+      worktree,
+      path: file.path,
+      sourceUrl: null,
+    },
+  };
 }
 
 export async function workspaceFile(cwd: string, path: string): Promise<WorkspaceFile> {

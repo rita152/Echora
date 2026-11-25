@@ -1,4 +1,5 @@
-import type { SessionRecord, TaskSummary } from '../src/domain.js';
+import type { ImageSourceMetadata, PiThinkingLevel, SessionRecord, TaskSummary } from '../src/domain.js';
+import type { FileReference } from '../src/conversation.js';
 import { sidebarProjectForPath, type SidebarProject } from './sidebar-state.js';
 
 export const TASKS_PAGE_STORAGE_KEY = 'echora.tasks.page.v1';
@@ -16,8 +17,8 @@ export const TASKS_NEW_TASK_DRAFT_STORAGE_KEY = 'echora.tasks.newTaskDraft.v1';
 export interface NewTaskDraft {
   projectId: string | null;
   prompt: string;
-  images: Array<{ name: string; dataUrl: string }>;
-  references: Array<{ path: string; content: string }>;
+  images: Array<{ name: string; dataUrl: string; assetId?: string }>;
+  references: FileReference[];
   sendAsDraft: boolean;
   sendAsGoal: boolean;
   environment: 'local' | 'worktree';
@@ -221,11 +222,20 @@ export function readNewTaskDraft(
       prompt: typeof value.prompt === 'string' ? value.prompt : '',
       images: parseDraftImages(value.images),
       references: Array.isArray(value.references)
-        ? value.references.flatMap(reference => (
-          reference && typeof reference.path === 'string' && typeof reference.content === 'string'
-            ? [{ path: reference.path, content: reference.content }]
-            : []
-        ))
+        ? value.references.flatMap((reference): FileReference[] => {
+          if (!reference || typeof reference.path !== 'string' || typeof reference.content !== 'string') return [];
+          const candidate = reference as Partial<FileReference>;
+          return [{
+            path: reference.path,
+            content: reference.content,
+            ...(candidate.kind === 'text' || candidate.kind === 'image' ? { kind: candidate.kind } : {}),
+            ...(typeof candidate.mimeType === 'string' ? { mimeType: candidate.mimeType } : {}),
+            ...(typeof candidate.assetId === 'string' ? { assetId: candidate.assetId } : {}),
+            ...(candidate.metadata && typeof candidate.metadata === 'object'
+              ? { metadata: candidate.metadata as ImageSourceMetadata }
+              : {}),
+          }];
+        })
         : [],
       sendAsDraft: value.sendAsDraft === true,
       sendAsGoal: value.sendAsGoal === true && value.sendAsDraft !== true,
@@ -267,13 +277,17 @@ function isAttention(value: unknown): value is TaskAttention {
     || value === 'awaiting_approval' || value === 'awaiting_input';
 }
 
-function parseDraftImages(raw: unknown): Array<{ name: string; dataUrl: string }> {
+function parseDraftImages(raw: unknown): Array<{ name: string; dataUrl: string; assetId?: string }> {
   if (!Array.isArray(raw)) return [];
   return raw.flatMap(image => {
     if (!image || typeof image !== 'object') return [];
     const candidate = image as Record<string, unknown>;
     return typeof candidate.name === 'string' && typeof candidate.dataUrl === 'string'
-      ? [{ name: candidate.name, dataUrl: candidate.dataUrl }]
+      ? [{
+          name: candidate.name,
+          dataUrl: candidate.dataUrl,
+          ...(typeof candidate.assetId === 'string' ? { assetId: candidate.assetId } : {}),
+        }]
       : [];
   });
 }

@@ -2440,6 +2440,8 @@ function CodeReviewSideChat({
             entries={feed.entries}
             loading={feed.loading}
             runningTaskId={runningTask?.id ?? null}
+            sessionId={session.id}
+            sessionCwd={session.cwd}
             label="Side chat"
           />
         ) : (

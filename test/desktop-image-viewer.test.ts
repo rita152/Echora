@@ -2,13 +2,16 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   annotationBounds,
+  annotationsEqual,
   annotationsSvg,
+  commentsEqual,
   eraserHitsAnnotation,
   hitTestAnnotation,
   hitTestAnnotationBoundary,
   translateAnnotation,
   trianglePoints,
   type Annotation,
+  type ImageComment,
 } from '../renderer/image-viewer-editor.js';
 
 test('annotationBounds computes accurate bounds for strokes, text, and shapes', () => {
@@ -209,4 +212,22 @@ test('annotationsSvg renders single-point strokes as circles and text with middl
   ], 200, 200);
   assert.match(svg, /<circle cx="25" cy="35" r="5" fill="#dc2626"\/>/);
   assert.match(svg, /dominant-baseline="middle">A&amp;B<\/text>/);
+});
+
+test('annotationsEqual and commentsEqual compare vector annotations and pins by value', () => {
+  const arrow: Annotation = {
+    id: 'a-1',
+    kind: 'shape',
+    shape: 'arrow',
+    color: '#dc2626',
+    width: 6,
+    start: { x: 10, y: 20 },
+    end: { x: 60, y: 80 },
+  };
+  assert.equal(annotationsEqual([arrow], [{ ...arrow, start: { ...arrow.start }, end: { ...arrow.end } }]), true);
+  assert.equal(annotationsEqual([arrow], [{ ...arrow, end: { x: 61, y: 80 } }]), false);
+
+  const comment: ImageComment = { id: 'c-1', x: 120, y: 140, text: '对齐间距' };
+  assert.equal(commentsEqual([comment], [{ ...comment }]), true);
+  assert.equal(commentsEqual([comment], [{ ...comment, text: '修改对齐间距' }]), false);
 });

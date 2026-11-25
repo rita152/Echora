@@ -224,7 +224,8 @@ test('home context rail mirrors the ChatGPT app controls in both themes', async 
     const result = request.url === '/sessions' ? []
       : request.url === '/tasks' ? []
         : request.url === '/models' ? { models: [], defaultModel: null, defaultThinkingLevel: 'off' }
-          : null;
+          : request.url?.startsWith('/workspace/search') ? [{ path: 'README.md', kind: 'file' }]
+            : null;
     if (result === null) {
       reply.writeHead(404).end();
       return;
@@ -308,6 +309,15 @@ test('home context rail mirrors the ChatGPT app controls in both themes', async 
     await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
 
+    const homeComposer = page.locator('.home-page').getByLabel('消息输入', { exact: true });
+    await homeComposer.fill('@');
+    await expect(page.locator('.workspace-picker')).toBeVisible();
+    await expect(rail).toHaveCSS('visibility', 'hidden');
+    await expect(rail).toHaveCSS('pointer-events', 'none');
+    await homeComposer.fill('');
+    await expect(page.locator('.workspace-picker')).toHaveCount(0);
+    await expect(rail).toHaveCSS('visibility', 'visible');
+
     await projectControl.click();
     await projectPicker.getByRole('option', { name: '不在项目中工作', exact: true }).click();
     await expect(page.getByRole('button', { name: '选择项目', exact: true })).toHaveText('选择项目');
@@ -372,6 +382,31 @@ test('home context rail mirrors the ChatGPT app controls in both themes', async 
     expect(await attachment.boundingBox()).toMatchObject({ width: 112, height: 112 });
     await expect(page.getByRole('button', { name: '发送消息', exact: true })).toBeEnabled();
     expect((await rail.boundingBox())!.y).toBeLessThan(initialRailTop - 80);
+
+    await desktop.evaluate(({ clipboard }) => clipboard.clear());
+    await attachment.click({ button: 'right' });
+    const imageMenu = page.getByRole('menu', { name: '图片操作', exact: true });
+    await expect(imageMenu).toBeVisible();
+    const imageMenuBounds = await imageMenu.boundingBox();
+    if (!imageMenuBounds) throw new Error('Missing image context menu bounds');
+    expect(imageMenuBounds.x).toBeGreaterThanOrEqual(0);
+    expect(imageMenuBounds.y).toBeGreaterThanOrEqual(0);
+    expect(imageMenuBounds.x + imageMenuBounds.width).toBeLessThanOrEqual(1440);
+    expect(imageMenuBounds.y + imageMenuBounds.height).toBeLessThanOrEqual(900);
+    expect(imageMenuBounds.width).toBeLessThan(110);
+    expect(imageMenuBounds.height).toBeLessThanOrEqual(36);
+    await page.keyboard.press('Escape');
+    await expect(imageMenu).toHaveCount(0);
+
+    await attachment.click({ button: 'right' });
+    await expect(imageMenu).toBeVisible();
+    await imageMenu.getByRole('menuitem', { name: '复制图片', exact: true }).click();
+    await expect(imageMenu).toHaveCount(0);
+    await expect.poll(() => desktop!.evaluate(({ clipboard }) => {
+      const img = clipboard.readImage();
+      return { empty: img.isEmpty(), size: img.getSize() };
+    })).toEqual({ empty: false, size: { width: 1, height: 1 } });
+
     await attachment.hover();
     await page.getByRole('button', { name: '移除附件 drop-preview.png', exact: true }).click();
     await expect(attachment).toHaveCount(0);
@@ -439,6 +474,7 @@ test('desktop connects a real server and restores workspace, terminal, conversat
     await writeFile(join(cwd, 'greeting.txt'), [...lines, 'after desktop', ''].join('\n'));
     const modelCatalog = modelConfiguration(model.baseUrl);
     Object.assign(modelCatalog.providers['echora-test'].models[0]!, {
+      input: ['text', 'image'],
       reasoning: true,
       thinkingLevelMap: { xhigh: 'xhigh', max: 'max' },
     });
@@ -946,6 +982,18 @@ async function runDesktopFlow(page: Page, desktop: ElectronApplication, cwd: str
   await expect.poll(() => desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.contentView.children.length)).toBe(childCount);
   await expect(activeBrowser.getByLabel('浏览器地址')).toHaveValue(browserUrl);
 
+  await activeBrowser.getByRole('button', { name: '浏览器选项', exact: true }).click();
+  await activeBrowser.getByRole('menuitem', { name: '截取屏幕截图', exact: true }).click();
+  const browserShotViewer = page.getByRole('dialog', { name: '图片预览', exact: true });
+  await expect(browserShotViewer).toBeVisible();
+  await browserShotViewer.getByRole('button', { name: '添加到输入区', exact: true }).click();
+  await expect(page.locator('.image-viewer-toast[role="status"]')).toContainText('已添加到输入区');
+  await page.keyboard.press('Escape');
+  await expect(browserShotViewer).toHaveCount(0);
+  await expect(page.locator('.composer-attachment-preview')).toHaveCount(1);
+  await page.locator('.composer-attachment-remove').click({ force: true });
+  await expect(page.locator('.composer-attachment-preview')).toHaveCount(0);
+
   await addWorkspaceTool(page, '讨论');
   await expect(page.locator('.side-chat').getByLabel('消息输入', { exact: true })).toBeVisible();
   model.enqueue({ type: 'text', text: 'Side chat has independent context.' });
@@ -1032,6 +1080,102 @@ async function runDesktopFlow(page: Page, desktop: ElectronApplication, cwd: str
   await page.getByRole('spinbutton', { name: '界面字号', exact: true }).fill('15');
   await page.getByRole('spinbutton', { name: '代码字体大小', exact: true }).fill('13');
   await page.getByRole('button', { name: '返回应用', exact: true }).click();
+
+  await page.evaluate(id => localStorage.setItem('echora.activeSession', id), main.id);
+  await page.reload();
+  await expect(page.locator('.chat-title')).toHaveText('Desktop integration');
+
+  const diagramPngDataUrl = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 120;
+    canvas.height = 80;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#2563eb';
+    ctx.fillRect(0, 0, 120, 80);
+    return canvas.toDataURL('image/png');
+  });
+  await writeFile(
+    join(cwd, 'diagram.png'),
+    Buffer.from(diagramPngDataUrl.slice('data:image/png;base64,'.length), 'base64'),
+  );
+
+  await composer.focus();
+  await composer.fill('@diagram.png');
+  await page.getByRole('option', { name: 'diagram.png 项目文件', exact: true }).click();
+  const composerPreview = page.locator('.composer').getByRole('button', { name: '预览 diagram.png', exact: true });
+  await expect(composerPreview).toBeVisible();
+  await composerPreview.click();
+
+  const diagramViewer = page.getByRole('dialog', { name: '图片预览', exact: true });
+  await expect(diagramViewer).toBeVisible();
+  await diagramViewer.getByRole('button', { name: 'diagram.png 的文件操作', exact: true }).click();
+  const fileMenu = diagramViewer.getByRole('menu', { name: '图像操作', exact: true });
+  await expect(fileMenu).toContainText('diagram.png');
+  await expect(fileMenu).toContainText('路径');
+  await diagramViewer.getByRole('button', { name: 'diagram.png 的文件操作', exact: true }).click();
+  await expect(fileMenu).toHaveCount(0);
+
+  await diagramViewer.getByTitle('标注', { exact: true }).click();
+  await diagramViewer.getByRole('button', { name: '形状', exact: true }).click();
+  await diagramViewer.getByRole('menuitemradio', { name: '矩形', exact: true }).click();
+  const layerBox = (await diagramViewer.locator('.image-viewer-interaction-layer').boundingBox())!;
+  expect(layerBox).toBeTruthy();
+  await page.mouse.move(layerBox.x + layerBox.width * 0.25, layerBox.y + layerBox.height * 0.25);
+  await page.mouse.down();
+  await page.mouse.move(layerBox.x + layerBox.width * 0.75, layerBox.y + layerBox.height * 0.75, { steps: 8 });
+  await page.mouse.up();
+  await expect(diagramViewer.locator('.image-viewer-annotations rect:not(.image-viewer-selection-box)')).toHaveCount(1);
+  await diagramViewer.locator('.image-viewer-save').click();
+  await expect(page.locator('.image-viewer-toast[role="status"]')).toContainText('已保存标注');
+
+  await diagramViewer.getByRole('button', { name: '添加评论', exact: true }).click();
+  await page.mouse.click(layerBox.x + layerBox.width * 0.5, layerBox.y + layerBox.height * 0.5);
+  await diagramViewer.getByLabel('添加评论', { exact: true }).fill('检查间距');
+  await diagramViewer.getByRole('button', { name: '发送', exact: true }).click();
+  await expect(diagramViewer.locator('.image-viewer-comment-pin')).toHaveCount(1);
+  await expect(diagramViewer.getByRole('button', { name: '评论 1: 检查间距', exact: true })).toBeVisible();
+
+  await diagramViewer.getByRole('button', { name: '在侧面板中打开', exact: true }).click();
+  await expect(diagramViewer).toHaveCount(0);
+  const compactDiagram = page.locator('.image-viewer.is-compact');
+  await expect(compactDiagram).toBeVisible();
+  await expect(compactDiagram.locator('.image-viewer-comment-pin')).toHaveText('1');
+
+  model.enqueue({ type: 'text', text: 'Reviewed annotated diagram.' });
+  await composer.fill('请查看标注图');
+  await page.locator('.workspace').getByRole('button', { name: '发送消息', exact: true }).click();
+  await expect(page.getByLabel('主会话消息')).toContainText('Reviewed annotated diagram.');
+  const lastUserContent = model.requests.at(-1)?.messages.findLast(message => message.role === 'user')?.content;
+  expect(Array.isArray(lastUserContent)).toBe(true);
+  const textParts = (lastUserContent as Array<{ type: string; text?: string }>)
+    .filter(part => part.type === 'text')
+    .map(part => part.text ?? '')
+    .join('\n');
+  const imageParts = (lastUserContent as Array<{ type: string; image_url?: { url: string } }>)
+    .filter(part => part.type === 'image_url');
+  expect(textParts).toContain('diagram.png');
+  expect(textParts).not.toContain('data:image/');
+  expect(textParts).not.toContain('base64');
+  expect(imageParts).toHaveLength(1);
+  expect(imageParts[0]?.image_url?.url).toMatch(/^data:image\/png;base64,/);
+
+  await page.reload();
+  await expect(page.getByLabel('主会话消息')).toContainText('Reviewed annotated diagram.');
+  await expect(compactDiagram).toBeVisible();
+  await expect(compactDiagram.getByRole('button', { name: '评论 1: 检查间距', exact: true })).toBeVisible();
+  await compactDiagram.getByTitle('标注', { exact: true }).click();
+  await expect(compactDiagram.locator('.image-viewer-annotations rect:not(.image-viewer-selection-box)')).toHaveCount(1);
+  await page.getByRole('button', { name: /^关闭.*diagram\.png.*标签页$/ }).click();
+  await expect(compactDiagram).toHaveCount(0);
+
+  await page.getByLabel('主会话消息').getByRole('button', { name: '预览 diagram.png', exact: true }).click();
+  await expect(diagramViewer).toBeVisible();
+  await expect(diagramViewer.getByRole('button', { name: '评论 1: 检查间距', exact: true })).toBeVisible();
+  await diagramViewer.getByTitle('标注', { exact: true }).click();
+  await expect(diagramViewer.locator('.image-viewer-annotations rect:not(.image-viewer-selection-box)')).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await expect(diagramViewer).toHaveCount(0);
 
   const worker = await page.evaluate(async input => window.echora.request<SessionRecord>('POST', '/sessions', {
     cwd: input.cwd, parentSessionId: input.parentId, kind: 'worker', title: 'Worker inspection',

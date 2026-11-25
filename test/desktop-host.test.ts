@@ -2,8 +2,17 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import type { EventRecord } from '../src/domain.js';
+import { HttpError } from '../src/errors.js';
 import { SERVER_API_VERSION } from '../src/server-protocol.js';
-import { desktopRequestSchema, endpointSchema, EventStreamDecoder, followSession, serverRequest } from '../desktop/server-client.js';
+import {
+  desktopRequestSchema,
+  DeviceEndpointRegistry,
+  endpointSchema,
+  EventStreamDecoder,
+  followSession,
+  requestForDevice,
+  serverRequest,
+} from '../desktop/server-client.js';
 import { hasCompatibleServerProtocol } from '../desktop/server-launcher.js';
 
 const sessionId = '5343bc51-6621-44ae-95cb-ab2cf06725c8';
@@ -25,6 +34,7 @@ test('desktop boundary permits supported API routes and rejects alternate origin
     `/sessions/${sessionId}/workspace/file?path=src%2Fmain.ts`, '/account', '/account/login', '/account/login/cancel',
     '/account/login/respond', '/account/logout', '/tasks', '/usage?clientId=desktop',
     '/workspace/summary?cwd=%2Ftmp%2Fproject', `/sessions/${sessionId}/workspace/summary`,
+    '/images?lookupKey=abc', '/images/asset-1', `/sessions/${sessionId}/images`,
     '/github/accounts', '/github/accounts/token', '/github/accounts/import-gh', '/github/accounts/logout',
     '/github/preferences', '/github/inbox?cwd=%2Ftmp%2Fproject', '/github/pull-request?cwd=%2Ftmp%2Fproject&number=42',
     '/github/pull-request/diff?cwd=%2Ftmp%2Fproject&number=42', '/github/pull-request/action',
@@ -89,4 +99,42 @@ test('desktop event transport preserves Unicode between network chunks and repor
     assert.equal(connected, true);
     assert.deepEqual(events, [record(1)]);
   } finally { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
+});
+
+test('desktop routes device-scoped image requests according to per-device permission registry', async () => {
+  const seenUrls: string[] = [];
+  const server = createServer((request, response) => {
+    seenUrls.push(request.url ?? '');
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ ok: true, url: request.url }));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const token = 'x'.repeat(32);
+  const localEndpoint = { url: `http://127.0.0.1:${address.port}`, token, pid: process.pid };
+  const remoteEndpoint = { url: `http://127.0.0.1:${address.port}`, token, pid: process.pid };
+  const registry = new DeviceEndpointRegistry();
+  registry.set({ deviceId: 'dev-allowed', endpoint: remoteEndpoint, permission: 'allow' });
+  registry.set({ deviceId: 'dev-denied', endpoint: remoteEndpoint, permission: 'deny' });
+
+  try {
+    await assert.rejects(
+      requestForDevice(localEndpoint, registry, { method: 'GET', path: '/images/asset-1', deviceId: 'dev-unknown' }),
+      (error: unknown) => error instanceof HttpError && error.statusCode === 404,
+    );
+    await assert.rejects(
+      requestForDevice(localEndpoint, registry, { method: 'GET', path: '/images/asset-1', deviceId: 'dev-denied' }),
+      (error: unknown) => error instanceof HttpError && error.statusCode === 403,
+    );
+    const allowed = await requestForDevice<{ ok: boolean; url: string }>(localEndpoint, registry, {
+      method: 'GET',
+      path: '/images/asset-1',
+      deviceId: 'dev-allowed',
+    });
+    assert.equal(allowed.ok, true);
+    assert.equal(seenUrls[0], '/images/asset-1?deviceId=dev-allowed');
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
 });

@@ -1,5 +1,7 @@
-import { memo, useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { CircleAlert, FileText, LoaderCircle, Sparkles } from 'lucide-react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { CircleAlert, FileText, Image as ImageIcon, LoaderCircle, Sparkles } from 'lucide-react';
+import type { ImageAssetSummary, SessionImagesSnapshot } from '../desktop/contracts.js';
+import type { WorkspaceFile } from '../src/workspace.js';
 import type { TranscriptEntry } from './model';
 import { AssistantMarkdown } from './AssistantMarkdown';
 import { Icon } from './Icon';
@@ -17,7 +19,16 @@ import {
   type ToolEntry,
   type ToolGroupBlock,
 } from './tool-groups';
-import { dataImageViewerResource, ImagePreviewButton } from './image-viewer-context';
+import {
+  dataImageViewerResource,
+  defaultLocalDeviceMetadata,
+  getCachedImageAsset,
+  ImagePreviewButton,
+  subscribeImageAssetChanges,
+  useImageViewer,
+  type ImageViewerResource,
+} from './image-viewer-context';
+import { workspaceRequest } from './workspace-request';
 
 function ToolDetailPanel({ label, text }: { label: string; text: string }) {
   return (
@@ -199,18 +210,76 @@ export const Conversation = memo(function Conversation({
   entries,
   loading,
   runningTaskId,
+  sessionId,
+  sessionCwd,
+  readOnly = false,
   label = '主会话',
 }: {
   entries: TranscriptEntry[];
   loading: boolean;
   runningTaskId: string | null;
+  sessionId?: string;
+  sessionCwd?: string;
+  readOnly?: boolean;
   label?: string;
 }) {
+  const viewer = useImageViewer();
   const scroll = useRef<HTMLDivElement>(null);
   const scrollState = useRef(createConversationScrollState());
   const initializedUsers = useRef(false);
   const lastUserEntryId = useRef<string | null>(null);
   const [collapseSync, setCollapseSync] = useState(0);
+  const [sessionImages, setSessionImages] = useState<SessionImagesSnapshot | null>(null);
+  const [, setAssetVersion] = useState(0);
+  const userEntryCount = entries.filter(entry => entry.kind === 'user').length;
+
+  useEffect(() => {
+    if (!sessionId || typeof window === 'undefined' || !window.echora) {
+      setSessionImages(null);
+      return;
+    }
+    let cancelled = false;
+    void window.echora.request<SessionImagesSnapshot>(
+      'GET',
+      `/sessions/${encodeURIComponent(sessionId)}/images`,
+    ).then((snapshot) => {
+      if (!cancelled) setSessionImages(snapshot);
+    }).catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId, userEntryCount]);
+
+  useEffect(() => {
+    return subscribeImageAssetChanges((asset) => {
+      if (sessionId && asset.sessionId && asset.sessionId !== sessionId) return;
+      setAssetVersion(version => version + 1);
+      setSessionImages((current) => {
+        if (!current) return current;
+        const summary: ImageAssetSummary & { compositeDataUrl?: string } = {
+          id: asset.id,
+          lookupKey: asset.lookupKey,
+          sessionId: asset.sessionId,
+          name: asset.name,
+          originalMimeType: asset.originalMimeType,
+          compositeMimeType: asset.compositeMimeType,
+          annotations: asset.annotations,
+          comments: asset.comments,
+          metadata: asset.metadata,
+          createdAt: asset.createdAt,
+          updatedAt: asset.updatedAt,
+          compositeDataUrl: asset.compositeDataUrl,
+        };
+        const exists = current.assets.some(item => item.id === asset.id);
+        return {
+          ...current,
+          assets: exists
+            ? current.assets.map(item => (item.id === asset.id ? summary : item))
+            : [summary, ...current.assets],
+        };
+      });
+    });
+  }, [sessionId]);
 
   const handleExpand = useCallback(() => {
     pauseConversationFollow(scrollState.current);
@@ -290,19 +359,54 @@ export const Conversation = memo(function Conversation({
                   </div>
                   {entry.images && entry.images.length > 0 && (
                     <div className="user-message-images" aria-label="附件图片">
-                      {entry.images.map((image, index) => (
-                        <ImagePreviewButton
-                          key={`${entry.id}:img:${index}`}
-                          resource={dataImageViewerResource(
-                            `${entry.id}:${index}`,
-                            `附件图片 ${index + 1}`,
-                            image.mimeType,
-                            image.data,
-                          )}
-                          className="user-message-image"
-                          ariaLabel={`预览附件图片 ${index + 1}`}
-                        />
-                      ))}
+                      {entry.images.map((image, index) => {
+                        const taskId = entry.id.startsWith('task:') ? entry.id.slice('task:'.length) : null;
+                        const binding = taskId
+                          ? sessionImages?.taskImages.find(item => item.taskId === taskId && item.ordinal === index)
+                          : undefined;
+                        const lookupKey = taskId ? `task:${taskId}:${index}` : undefined;
+                        const assetSummary = (binding
+                          ? sessionImages?.assets.find(item => item.id === binding.assetId)
+                          : undefined)
+                          ?? (lookupKey
+                            ? sessionImages?.assets.find(item => item.lookupKey === lookupKey)
+                            : undefined);
+                        const cached = getCachedImageAsset({ assetId: assetSummary?.id, lookupKey });
+                        const resource = dataImageViewerResource(
+                          assetSummary?.id ?? `${entry.id}:${index}`,
+                          assetSummary?.name ?? `附件图片 ${index + 1}`,
+                          image.mimeType,
+                          image.data,
+                          {
+                            assetId: assetSummary?.id,
+                            lookupKey,
+                            sessionId: sessionId ?? null,
+                            baseSrc: cached?.originalDataUrl ?? `data:${image.mimeType};base64,${image.data}`,
+                            annotations: cached?.annotations ?? assetSummary?.annotations,
+                            comments: cached?.comments ?? assetSummary?.comments,
+                            metadata: cached?.metadata ?? assetSummary?.metadata ?? {
+                              origin: 'message',
+                              device: defaultLocalDeviceMetadata(),
+                              cwd: sessionCwd ?? null,
+                              worktree: null,
+                              path: null,
+                              sourceUrl: null,
+                            },
+                            readOnly,
+                          },
+                        );
+                        if (cached?.compositeDataUrl || assetSummary?.compositeDataUrl) {
+                          resource.src = cached?.compositeDataUrl ?? assetSummary!.compositeDataUrl!;
+                        }
+                        return (
+                          <ImagePreviewButton
+                            key={`${entry.id}:img:${index}`}
+                            resource={resource}
+                            className="user-message-image"
+                            ariaLabel={`预览附件图片 ${index + 1}`}
+                          />
+                        );
+                      })}
                     </div>
                   )}
                   {entry.text && <div className="user-bubble">{entry.text}</div>}
@@ -312,20 +416,85 @@ export const Conversation = memo(function Conversation({
                   {entry.references.length > 0 && (
                     <div className="message-references">
                       {entry.references.map((reference) => (
-                        <details
-                          key={reference.path}
-                          className="message-reference"
-                          onToggle={(event) => {
-                            if (event.currentTarget.open) handleExpand();
-                            else handleCollapse();
-                          }}
-                        >
-                          <summary>
-                            <FileText size={12} />
-                            {reference.path}
-                          </summary>
-                          <pre>{reference.content}</pre>
-                        </details>
+                        reference.kind === 'image' ? (
+                          <button
+                            type="button"
+                            key={reference.path}
+                            className="message-reference message-reference-image"
+                            aria-label={`预览 ${reference.path}`}
+                            onClick={() => {
+                              const matchedAsset = reference.assetId
+                                ? sessionImages?.assets.find(item => item.id === reference.assetId)
+                                : sessionImages?.assets.find(item => item.metadata.path === reference.path);
+                              const cached = getCachedImageAsset({
+                                assetId: reference.assetId ?? matchedAsset?.id,
+                                lookupKey: matchedAsset?.lookupKey ?? undefined,
+                              });
+                              const effectiveAssetId = reference.assetId ?? matchedAsset?.id;
+                              const effectiveCwd = reference.metadata?.cwd ?? sessionCwd ?? '';
+                              const effectiveDeviceId = reference.metadata?.device.id;
+                              const viewerResource: ImageViewerResource = {
+                                id: effectiveAssetId ?? `msg-ref:${entry.id}:${reference.path}`,
+                                ...(effectiveAssetId ? { assetId: effectiveAssetId } : {}),
+                                ...(matchedAsset?.lookupKey ? { lookupKey: matchedAsset.lookupKey } : {}),
+                                sessionId: sessionId ?? null,
+                                name: reference.path.split('/').at(-1) || reference.path,
+                                mimeType: cached?.compositeMimeType ?? reference.mimeType ?? 'image/png',
+                                src: cached?.compositeDataUrl ?? matchedAsset?.compositeDataUrl ?? '',
+                                baseSrc: cached?.originalDataUrl,
+                                annotations: cached?.annotations ?? matchedAsset?.annotations,
+                                comments: cached?.comments ?? matchedAsset?.comments,
+                                metadata: cached?.metadata ?? matchedAsset?.metadata ?? reference.metadata ?? {
+                                  origin: 'mention',
+                                  device: defaultLocalDeviceMetadata(),
+                                  cwd: sessionCwd ?? null,
+                                  worktree: null,
+                                  path: reference.path,
+                                  sourceUrl: null,
+                                },
+                                readOnly,
+                                load: effectiveAssetId
+                                  ? undefined
+                                  : async () => {
+                                      const loaded = await window.echora.request<WorkspaceFile>(
+                                        'GET',
+                                        workspaceRequest(sessionId ?? null, effectiveCwd, 'file', {
+                                          path: reference.path,
+                                          includeMetadata: '1',
+                                        }),
+                                        undefined,
+                                        effectiveDeviceId,
+                                      );
+                                      if (loaded.kind !== 'image') throw new Error('引用目标不是图片文件');
+                                      return {
+                                        src: `data:${loaded.mimeType};base64,${loaded.data}`,
+                                        mimeType: loaded.mimeType,
+                                        metadata: loaded.metadata,
+                                      };
+                                    },
+                              };
+                              viewer.open(viewerResource);
+                            }}
+                          >
+                            <ImageIcon size={12} />
+                            <span>{reference.path}</span>
+                          </button>
+                        ) : (
+                          <details
+                            key={reference.path}
+                            className="message-reference"
+                            onToggle={(event) => {
+                              if (event.currentTarget.open) handleExpand();
+                              else handleCollapse();
+                            }}
+                          >
+                            <summary>
+                              <FileText size={12} />
+                              {reference.path}
+                            </summary>
+                            <pre>{reference.content}</pre>
+                          </details>
+                        )
                       ))}
                     </div>
                   )}
@@ -338,7 +507,11 @@ export const Conversation = memo(function Conversation({
                     <span className="agent-mark">✳</span> Echora{' '}
                     {entry.streaming && <span className="live-dot" />}
                   </div>
-                  <AssistantMarkdown text={entry.text} />
+                  <AssistantMarkdown
+                    text={entry.text}
+                    sessionId={sessionId ?? null}
+                    workspaceCwd={sessionCwd}
+                  />
                 </article>
               );
             if (entry.kind === 'tool_group')

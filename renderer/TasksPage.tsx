@@ -23,11 +23,23 @@ import {
   commands,
   isSupportedImageMimeType,
   supportedImageMimeTypes,
+  type ComposerImage,
+  type DraftFileReference,
   type FileReference,
 } from './model';
 import { useDictation } from './use-dictation';
 import { workspaceRequest } from './workspace-request';
-import { ImagePreviewButton, isImageViewerOverlayOpen, urlImageViewerResource } from './image-viewer-context';
+import {
+  defaultLocalDeviceMetadata,
+  ImagePreviewButton,
+  isImageViewerOverlayOpen,
+  persistImageAssetToServer,
+  subscribeImageAssetChanges,
+  urlImageViewerResource,
+  useImageViewer,
+  type ImageViewerResource,
+} from './image-viewer-context';
+import { fitImageForComposer } from './image-viewer-editor';
 import {
   baseLocalTask,
   buildBoardCards,
@@ -69,7 +81,7 @@ export interface CreateTaskInput {
   thinkingLevel: PiThinkingLevel | null;
   fastMode: boolean;
   permission: TaskPermission;
-  images: Array<{ name: string; dataUrl: string }>;
+  images: Array<{ name: string; dataUrl: string; assetId?: string }>;
 }
 
 export interface CreateTaskResult {
@@ -2153,7 +2165,7 @@ function NewTaskDialog({
   });
   const [projectId, setProjectId] = useState<string | null>(initialDraft.projectId);
   const [prompt, setPrompt] = useState(initialDraft.prompt);
-  const [images, setImages] = useState<Array<{ name: string; dataUrl: string }>>(initialDraft.images);
+  const [images, setImages] = useState<Array<{ name: string; dataUrl: string; assetId?: string }>>(initialDraft.images);
   const [sendAsDraft, setSendAsDraft] = useState(initialDraft.sendAsDraft);
   const [sendAsGoal, setSendAsGoal] = useState(initialDraft.sendAsGoal);
   const mode: TaskMode = 'default';
@@ -2166,7 +2178,8 @@ function NewTaskDialog({
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [menu, setMenu] = useState<NewTaskMenu | null>(null);
   const [projectQuery, setProjectQuery] = useState('');
-  const [references, setReferences] = useState<FileReference[]>(initialDraft.references);
+  const [references, setReferences] = useState<DraftFileReference[]>(initialDraft.references);
+  const viewer = useImageViewer();
   const [mentionEntries, setMentionEntries] = useState<WorkspaceEntry[]>([]);
   const [suggestionIndex, setSuggestionIndex] = useState(0);
   const [suggestionsDismissed, setSuggestionsDismissed] = useState(false);
@@ -2197,12 +2210,43 @@ function NewTaskDialog({
   useAutosizeText(textareaRef, prompt, 220);
 
   useEffect(() => {
+    return subscribeImageAssetChanges((asset) => {
+      setReferences(current => current.map((ref) => {
+        if (ref.kind !== 'image') return ref;
+        if (ref.assetId !== asset.id && ref.image?.assetId !== asset.id) return ref;
+        const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,(.+)$/.exec(asset.compositeDataUrl);
+        return {
+          ...ref,
+          assetId: asset.id,
+          metadata: asset.metadata,
+          ...(match ? { mimeType: match[1] } : {}),
+          ...(ref.image && match ? {
+            image: {
+              ...ref.image,
+              assetId: asset.id,
+              mimeType: match[1] as ComposerImage['mimeType'],
+              data: match[2]!,
+              dataUrl: asset.compositeDataUrl,
+              baseDataUrl: asset.originalDataUrl,
+              annotations: asset.annotations,
+              comments: asset.comments,
+              metadata: asset.metadata,
+            },
+          } : {}),
+        };
+      }));
+      setImages(current => current.map(item =>
+        item.assetId === asset.id ? { ...item, dataUrl: asset.compositeDataUrl } : item));
+    });
+  }, []);
+
+  useEffect(() => {
     try {
       saveNewTaskDraft(localStorage, {
         projectId,
         prompt,
         images,
-        references,
+        references: references.map(({ image: _image, ...reference }) => reference),
         sendAsDraft,
         sendAsGoal,
         environment,
@@ -2356,9 +2400,64 @@ function NewTaskDialog({
     try {
       const file = await window.echora.request<WorkspaceFile>(
         'GET',
-        workspaceRequest(null, currentProject!.path, 'file', { path: entry.path }),
+        workspaceRequest(null, currentProject!.path, 'file', { path: entry.path, includeMetadata: '1' }),
       );
-      if (file.kind !== 'text') throw new Error('Image references can be attached with the paperclip.');
+      if (file.kind === 'image') {
+        const rawDataUrl = `data:${file.mimeType};base64,${file.data}`;
+        const fitted = await fitImageForComposer(rawDataUrl);
+        const device = file.metadata?.device ?? defaultLocalDeviceMetadata();
+        const cwd = file.metadata?.cwd ?? currentProject!.path;
+        const metadata = {
+          origin: 'mention' as const,
+          device,
+          cwd,
+          worktree: file.metadata?.worktree ?? null,
+          path: file.path,
+          sourceUrl: null,
+        };
+        const lookupKey = `task-draft:mention:${device.id}:${cwd}:${file.path}`;
+        const persisted = await persistImageAssetToServer({
+          lookupKey,
+          name: file.path.split('/').at(-1) || file.path,
+          originalDataUrl: rawDataUrl,
+          compositeDataUrl: rawDataUrl,
+          annotations: [],
+          comments: [],
+          metadata,
+          deviceId: device.id,
+        }).catch(() => null);
+        const effectiveComposite = persisted && persisted.annotations.length > 0
+          ? await fitImageForComposer(persisted.compositeDataUrl)
+          : fitted;
+        const image: ComposerImage = {
+          id: persisted?.id ?? `task-mention:${file.path}`,
+          ...(persisted ? { assetId: persisted.id } : {}),
+          name: file.path.split('/').at(-1) || file.path,
+          mimeType: effectiveComposite.mimeType,
+          data: effectiveComposite.data,
+          dataUrl: effectiveComposite.dataUrl,
+          baseDataUrl: persisted?.originalDataUrl ?? rawDataUrl,
+          annotations: persisted?.annotations ?? [],
+          comments: persisted?.comments ?? [],
+          metadata: persisted?.metadata ?? metadata,
+        };
+        const mentionRef: DraftFileReference = {
+          path: entry.path,
+          content: `[图片引用: ${entry.path}]`,
+          kind: 'image',
+          mimeType: image.mimeType,
+          ...(persisted ? { assetId: persisted.id } : {}),
+          metadata: persisted?.metadata ?? metadata,
+          image,
+        };
+        setReferences(current => current.some(reference => reference.path === entry.path)
+          ? current.map(reference => (reference.path === entry.path ? mentionRef : reference))
+          : [...current, mentionRef]);
+        setPrompt(prompt.replace(/@[^\s]*$/, ''));
+        setSuggestionsDismissed(false);
+        textareaRef.current?.focus();
+        return;
+      }
       setReferences(current => current.some(reference => reference.path === entry.path)
         ? current
         : [...current, { path: entry.path, content: file.content }]);
@@ -2377,12 +2476,37 @@ function NewTaskDialog({
   }
 
   async function submit(): Promise<void> {
-    if (creating || (!prompt.trim() && !images.length)) return;
+    if (creating || (!prompt.trim() && !images.length && !references.length)) return;
     setCreating(true);
     setDialogError(null);
     try {
+      const mentionImages: Array<{ name: string; dataUrl: string; assetId?: string }> = [];
+      for (const reference of references) {
+        if (reference.kind !== 'image') continue;
+        if (reference.image) {
+          mentionImages.push({
+            name: reference.image.name,
+            dataUrl: reference.image.dataUrl,
+            ...(reference.assetId ?? reference.image.assetId ? { assetId: reference.assetId ?? reference.image.assetId } : {}),
+          });
+        } else if (currentProject?.hasSources) {
+          const loaded = await window.echora.request<WorkspaceFile>(
+            'GET',
+            workspaceRequest(null, currentProject.path, 'file', { path: reference.path }),
+          );
+          if (loaded.kind === 'image') {
+            const fitted = await fitImageForComposer(`data:${loaded.mimeType};base64,${loaded.data}`);
+            mentionImages.push({
+              name: reference.path.split('/').at(-1) || reference.path,
+              dataUrl: fitted.dataUrl,
+              ...(reference.assetId ? { assetId: reference.assetId } : {}),
+            });
+          }
+        }
+      }
+      const sanitizedReferences: FileReference[] = references.map(({ image: _image, ...reference }) => reference);
       await onCreate({
-        prompt: checkedPromptWithReferences(prompt, references),
+        prompt: checkedPromptWithReferences(prompt, sanitizedReferences),
         projectId,
         sendAsDraft,
         sendAsGoal: sendAsDraft ? false : sendAsGoal,
@@ -2393,7 +2517,7 @@ function NewTaskDialog({
         thinkingLevel: selectedModel ? selectedEffort as PiThinkingLevel : null,
         fastMode,
         permission,
-        images,
+        images: [...images, ...mentionImages],
       });
       clearNewTaskDraft(localStorage);
     } catch (cause) {
@@ -2557,8 +2681,66 @@ function NewTaskDialog({
             <div className="tasks-new-references">
               {references.map(reference => (
                 <span key={reference.path} title={reference.path}>
-                  <Icon name="markdown-file-document" size={12} />
-                  {reference.path}
+                  {reference.kind === 'image' ? (
+                    <button
+                      type="button"
+                      className="tasks-new-reference-preview"
+                      aria-label={`预览 ${reference.path}`}
+                      onClick={() => {
+                        const lookupKey = currentProject?.hasSources
+                          ? `task-draft:mention:${reference.metadata?.device.id ?? 'local'}:${reference.metadata?.cwd ?? currentProject.path}:${reference.path}`
+                          : undefined;
+                        const resource: ImageViewerResource = reference.image
+                          ? {
+                              id: reference.image.id,
+                              assetId: reference.assetId ?? reference.image.assetId,
+                              lookupKey,
+                              name: reference.image.name,
+                              mimeType: reference.image.mimeType,
+                              src: reference.image.dataUrl,
+                              baseSrc: reference.image.baseDataUrl ?? reference.image.dataUrl,
+                              annotations: reference.image.annotations,
+                              comments: reference.image.comments,
+                              metadata: reference.image.metadata ?? reference.metadata,
+                            }
+                          : {
+                              id: `task-mention:${reference.path}`,
+                              assetId: reference.assetId,
+                              lookupKey,
+                              name: reference.path.split('/').at(-1) || reference.path,
+                              mimeType: reference.mimeType ?? 'image/png',
+                              src: '',
+                              metadata: reference.metadata,
+                              load: currentProject?.hasSources
+                                ? async () => {
+                                    const loaded = await window.echora.request<WorkspaceFile>(
+                                      'GET',
+                                      workspaceRequest(null, currentProject.path, 'file', {
+                                        path: reference.path,
+                                        includeMetadata: '1',
+                                      }),
+                                    );
+                                    if (loaded.kind !== 'image') throw new Error('引用目标不是图片文件');
+                                    return {
+                                      src: `data:${loaded.mimeType};base64,${loaded.data}`,
+                                      mimeType: loaded.mimeType,
+                                      metadata: loaded.metadata,
+                                    };
+                                  }
+                                : undefined,
+                            };
+                        viewer.open(resource);
+                      }}
+                    >
+                      <Icon name="image-viewer-headerFileIcon" size={12} />
+                      <span>{reference.path}</span>
+                    </button>
+                  ) : (
+                    <>
+                      <Icon name="markdown-file-document" size={12} />
+                      {reference.path}
+                    </>
+                  )}
                   <button
                     type="button"
                     aria-label={`Remove ${reference.path}`}
@@ -2667,7 +2849,7 @@ function NewTaskDialog({
               <button
                 type="button"
                 className="tasks-create-button"
-                disabled={creating || (!prompt.trim() && !images.length)}
+                disabled={creating || (!prompt.trim() && !images.length && !references.length)}
                 onClick={() => void submit()}
               >
                 {creating ? 'Creating…' : 'Create task'}

@@ -384,6 +384,9 @@ try {
     await page.getByTitle('标注', { exact: true }).click();
   });
 
+  let srcBeforeCancel = '';
+  let srcAfterSave = '';
+
   await check('annotation drawing, undo/redo, text, shapes, select/move, eraser, cancel, and Save work', async () => {
     const layer = page.locator('.image-viewer-interaction-layer');
     const box = await layer.boundingBox();
@@ -454,7 +457,8 @@ try {
     await expect(page.locator('.image-viewer-annotations rect:not(.image-viewer-selection-box)')).toHaveCount(0);
 
     // Cancel discards unsaved annotations
-    const srcBeforeCancel = await page.locator('.image-viewer-image').getAttribute('src');
+    srcBeforeCancel = (await page.locator('.image-viewer-image').getAttribute('src')) ?? '';
+    assert.ok(srcBeforeCancel);
     await page.getByRole('button', { name: '取消标注', exact: true }).click();
     await expect(page.locator('.image-viewer-annotations polyline')).toHaveCount(0);
     assert.equal(await page.locator('.image-viewer-image').getAttribute('src'), srcBeforeCancel);
@@ -470,7 +474,7 @@ try {
     await expect(page.locator('.image-viewer-annotations g line')).toHaveCount(3);
     await page.locator('.image-viewer-save').click();
     await expect(page.locator('.image-viewer-toast[role="status"]')).toContainText('已保存标注');
-    const srcAfterSave = await page.locator('.image-viewer-image').getAttribute('src');
+    srcAfterSave = (await page.locator('.image-viewer-image').getAttribute('src')) ?? '';
     assert.notEqual(srcAfterSave, srcBeforeCancel);
   });
 
@@ -525,6 +529,35 @@ try {
     await expect(page.getByRole('dialog', { name: '图片预览', exact: true })).toHaveCount(0);
     await page.mouse.move(10, 10);
     await expect(page.locator('.composer-attachment-remove')).toHaveCSS('opacity', '0');
+  });
+
+  await check('non-destructive vector layer re-edits, clears all, and adds to composer', async () => {
+    await openViewer();
+    const dialog = page.getByRole('dialog', { name: '图片预览', exact: true });
+    await expect(dialog.locator('.image-viewer-image')).toHaveAttribute('src', srcAfterSave);
+    await expect(dialog.getByRole('button', { name: '添加到输入区', exact: true })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: '清空全部标注', exact: true })).toBeVisible();
+
+    await dialog.getByTitle('标注', { exact: true }).click();
+    await expect(dialog.locator('.image-viewer-image')).toHaveAttribute('src', srcBeforeCancel);
+    await expect(dialog.locator('.image-viewer-annotations g line')).toHaveCount(3);
+
+    await dialog.getByRole('button', { name: '清空全部标注', exact: true }).click();
+    await expect(dialog.locator('.image-viewer-annotations g line')).toHaveCount(0);
+    await dialog.getByRole('button', { name: '撤销', exact: true }).click();
+    await expect(dialog.locator('.image-viewer-annotations g line')).toHaveCount(3);
+
+    await dialog.getByRole('button', { name: '清空全部标注', exact: true }).click();
+    await dialog.locator('.image-viewer-save').click();
+    await expect(page.locator('.image-viewer-toast[role="status"]')).toContainText('已保存标注');
+    await expect(dialog.locator('.image-viewer-image')).toHaveAttribute('src', srcBeforeCancel);
+
+    await dialog.getByTitle('标注', { exact: true }).click();
+    await dialog.getByRole('button', { name: '添加到输入区', exact: true }).click();
+    await expect(page.locator('.image-viewer-toast[role="status"]')).toContainText('已添加到输入区');
+    await expect(page.locator('.composer-attachment-preview')).toHaveCount(1);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
   });
 
   report.completedAt = new Date().toISOString();

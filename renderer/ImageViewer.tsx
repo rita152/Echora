@@ -6,15 +6,18 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { Check, LoaderCircle, Pencil, Trash2, X } from 'lucide-react';
+import { Check, ImagePlus, LoaderCircle, Pencil, Trash2, X } from 'lucide-react';
 import { Icon } from './Icon';
 import { trapDialogTab } from './focus';
 import {
   annotationBounds,
+  annotationsEqual,
   arrowHeadPoints,
   diamondPoints,
   downloadedImageName,
+  ensureDataUrl,
   eraserHitsAnnotation,
+  fitImageForComposer,
   fitImageForExport,
   flattenImage,
   heartPath,
@@ -28,8 +31,16 @@ import {
   type ImageComment,
   type ImagePoint,
 } from './image-viewer-editor';
-import { setImageViewerOverlayOpen, type ImageViewerResource } from './image-viewer-context';
-import type { ImageExportPayload } from '../desktop/contracts.js';
+import {
+  defaultLocalDeviceMetadata,
+  fetchImageAssetFromServer,
+  getCachedImageAsset,
+  persistImageAssetToServer,
+  setImageViewerOverlayOpen,
+  type ImageViewerResource,
+} from './image-viewer-context';
+import type { ImageExportPayload, ImageSourceMetadata } from '../desktop/contracts.js';
+import type { ComposerImage } from './model';
 import './image-viewer.css';
 
 type ViewerMode = 'idle' | 'annotate' | 'comment';
@@ -38,7 +49,8 @@ type ShapeValue = 'line' | 'arrow' | 'rectangle' | 'ellipse' | 'triangle' | 'dia
 type Menu = 'file' | 'zoom' | 'open' | 'colors' | 'shapes' | null;
 
 interface Snapshot {
-  src: string;
+  baseSrc: string;
+  compositeSrc: string;
   annotations: Annotation[];
   comments: ImageComment[];
 }
@@ -78,7 +90,8 @@ const shapeOptions: ReadonlyArray<{ value: ShapeValue; label: string }> = [
 
 function snapshot(editor: EditorState): Snapshot {
   return {
-    src: editor.src,
+    baseSrc: editor.baseSrc,
+    compositeSrc: editor.compositeSrc,
     annotations: editor.annotations,
     comments: editor.comments,
   };
@@ -108,17 +121,34 @@ function recordAnnotationsUndo(
   return {
     undo: [
       ...editor.undo,
-      { src: editor.src, annotations: originalAnnotations, comments: editor.comments },
+      {
+        baseSrc: editor.baseSrc,
+        compositeSrc: editor.compositeSrc,
+        annotations: originalAnnotations,
+        comments: editor.comments,
+      },
     ].slice(-80),
     redo: [],
   };
 }
 
 function initialEditor(resource: ImageViewerResource): EditorState {
+  const cached = getCachedImageAsset(resource);
+  if (cached) {
+    return {
+      baseSrc: cached.originalDataUrl,
+      compositeSrc: cached.compositeDataUrl,
+      annotations: cached.annotations,
+      comments: cached.comments,
+      undo: [],
+      redo: [],
+    };
+  }
   return {
-    src: resource.src,
-    annotations: [],
-    comments: [],
+    baseSrc: resource.baseSrc ?? resource.src,
+    compositeSrc: resource.src,
+    annotations: resource.annotations ?? [],
+    comments: resource.comments ?? [],
     undo: [],
     redo: [],
   };
@@ -338,16 +368,26 @@ export function ImageViewer({
   active = true,
   onClose,
   onOpenSidePanel,
+  onAddToComposer,
 }: {
   resource: ImageViewerResource;
   compact?: boolean;
   active?: boolean;
   onClose?(): void;
   onOpenSidePanel?(resource: ImageViewerResource): void;
+  onAddToComposer?(image: ComposerImage, sourceResource: ImageViewerResource): Promise<void> | void;
 }) {
   const activeResource = resource;
-  const requestKey = `${resource.id}:${resource.src.length}:${resource.src.slice(-24)}`;
+  const fallbackBaseSrc = resource.baseSrc ?? resource.src;
+  const requestKey = resource.assetId || resource.lookupKey
+    ? `${resource.id}::${resource.assetId ?? ''}::${resource.lookupKey ?? ''}`
+    : `${resource.id}:${fallbackBaseSrc.length}:${fallbackBaseSrc.slice(-24)}`;
   const [editor, setEditor] = useState<EditorState>(() => initialEditor(resource));
+  const [assetMetadata, setAssetMetadata] = useState<ImageSourceMetadata | undefined>(
+    () => getCachedImageAsset(resource)?.metadata ?? resource.metadata,
+  );
+  const [loadingAsset, setLoadingAsset] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [mode, setMode] = useState<ViewerMode>('idle');
   const [annotationTool, setAnnotationTool] = useState<AnnotationTool>('brush');
   const [annotationColor, setAnnotationColor] = useState('#dc2626');
@@ -369,7 +409,7 @@ export function ImageViewer({
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [toolbarOffset, setToolbarOffset] = useState({ x: 0, y: 0 });
-  const [busy, setBusy] = useState<'side' | 'save-annotations' | null>(null);
+  const [busy, setBusy] = useState<'side' | 'save-annotations' | 'composer' | 'clear' | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const canvas = useRef<HTMLDivElement>(null);
@@ -382,6 +422,10 @@ export function ImageViewer({
   const toolbarDrag = useRef<{ x: number; y: number; offsetX: number; offsetY: number } | null>(null);
   const annotationBaselineRef = useRef<AnnotationBaseline | null>(null);
   const skipTextBlurRef = useRef(false);
+  const persistedAssetIdRef = useRef<string | null>(getCachedImageAsset(resource)?.id ?? resource.assetId ?? null);
+  const dirtyRef = useRef(false);
+  const latestEditorRef = useRef(editor);
+  latestEditorRef.current = editor;
   const selectionDragRef = useRef<{
     id: string;
     startPoint: ImagePoint;
@@ -409,12 +453,22 @@ export function ImageViewer({
   const minUndoCount = mode === 'annotate' && annotationBaselineRef.current
     ? annotationBaselineRef.current.undo.length
     : 0;
-  const canUndo = editor.undo.length > minUndoCount;
-  const hasAnnotationChanges = editor.annotations.length > 0 || Boolean(pendingText && annotationText.trim());
+  const canUndo = !activeResource.readOnly && editor.undo.length > minUndoCount;
+  const baselineAnnotations = annotationBaselineRef.current?.snapshot.annotations ?? [];
+  const hasAnnotationChanges = !activeResource.readOnly && (
+    !annotationsEqual(editor.annotations, baselineAnnotations)
+    || Boolean(pendingText && annotationText.trim())
+  );
+  const canClearAnnotations = !activeResource.readOnly
+    && (editor.annotations.length > 0 || Boolean(pendingText && annotationText.trim()));
   const isCustomColor = !presetColors.includes(annotationColor.toLowerCase());
+  const displaySrc = mode === 'annotate' ? editor.baseSrc : editor.compositeSrc;
+  const measureSrc = editor.baseSrc || editor.compositeSrc;
 
   useEffect(() => {
-    setEditor(initialEditor(resource));
+    const initial = initialEditor(resource);
+    setEditor(initial);
+    setAssetMetadata(getCachedImageAsset(resource)?.metadata ?? resource.metadata);
     setMode('idle');
     setMenu(null);
     setPendingComment(null);
@@ -426,9 +480,75 @@ export function ImageViewer({
     setDraft(null);
     setFitZoom(true);
     setPan({ x: 0, y: 0 });
+    setError(null);
+    setLoadFailed(false);
     annotationBaselineRef.current = null;
     selectionDragRef.current = null;
     widthDragRef.current = null;
+    persistedAssetIdRef.current = getCachedImageAsset(resource)?.id ?? resource.assetId ?? null;
+    dirtyRef.current = false;
+
+    let cancelled = false;
+    const needsLoad = !initial.baseSrc && Boolean(resource.load);
+    const needsFetch = Boolean(resource.assetId || resource.lookupKey);
+    if (!needsLoad && !needsFetch) {
+      setLoadingAsset(false);
+      return;
+    }
+
+    setLoadingAsset(needsLoad);
+    void (async () => {
+      try {
+        let deviceId = resource.metadata?.device.id;
+        if (needsLoad && resource.load) {
+          const loaded = await resource.load();
+          if (cancelled) return;
+          if (loaded.metadata) {
+            setAssetMetadata(loaded.metadata);
+            deviceId = loaded.metadata.device.id;
+          }
+          if (!dirtyRef.current) {
+            setEditor(current => ({
+              ...current,
+              baseSrc: loaded.src,
+              compositeSrc: current.annotations.length > 0 ? current.compositeSrc : loaded.src,
+            }));
+          }
+        }
+        if (needsFetch) {
+          const remote = await fetchImageAssetFromServer({
+            assetId: resource.assetId,
+            lookupKey: resource.lookupKey,
+            deviceId,
+          });
+          if (cancelled) return;
+          if (remote) {
+            persistedAssetIdRef.current = remote.id;
+            setAssetMetadata(remote.metadata);
+            if (!dirtyRef.current) {
+              setEditor(current => ({
+                ...current,
+                baseSrc: remote.originalDataUrl,
+                compositeSrc: remote.compositeDataUrl,
+                annotations: remote.annotations,
+                comments: remote.comments,
+              }));
+            }
+          }
+        }
+      } catch (cause) {
+        if (!cancelled) {
+          setError(cause instanceof Error ? cause.message : String(cause));
+          if (needsLoad) setLoadFailed(true);
+        }
+      } finally {
+        if (!cancelled) setLoadingAsset(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [requestKey]);
 
   useEffect(() => {
@@ -446,16 +566,31 @@ export function ImageViewer({
   }, [compact]);
 
   useEffect(() => {
-    setNaturalSize(null);
+    if (!measureSrc) {
+      setNaturalSize(null);
+      return;
+    }
+    let cancelled = false;
     const image = new Image();
-    image.onload = () => setNaturalSize({ width: image.naturalWidth, height: image.naturalHeight });
-    image.onerror = () => setError('无法加载图片');
-    image.src = editor.src;
+    image.onload = () => {
+      if (!cancelled) {
+        setLoadFailed(false);
+        setNaturalSize({ width: image.naturalWidth, height: image.naturalHeight });
+      }
+    };
+    image.onerror = () => {
+      if (!cancelled) {
+        setLoadFailed(true);
+        setError('无法加载图片');
+      }
+    };
+    image.src = measureSrc;
     return () => {
+      cancelled = true;
       image.onload = null;
       image.onerror = null;
     };
-  }, [editor.src]);
+  }, [measureSrc]);
 
   useEffect(() => {
     const element = canvas.current;
@@ -487,7 +622,54 @@ export function ImageViewer({
     return () => clearTimeout(timer);
   }, [notice]);
 
+  const persistEditorSnapshot = useCallback(async (
+    target: Snapshot,
+    options: { allowCreateEmpty?: boolean } = {},
+  ): Promise<string | null> => {
+    if (activeResource.readOnly) return persistedAssetIdRef.current;
+    const hasLayers = target.annotations.length > 0 || target.comments.length > 0;
+    const shouldPersist = Boolean(
+      persistedAssetIdRef.current
+      || activeResource.assetId
+      || activeResource.lookupKey
+      || hasLayers
+      || options.allowCreateEmpty,
+    );
+    if (!shouldPersist || !target.baseSrc) return persistedAssetIdRef.current;
+    const original = await ensureDataUrl(target.baseSrc, activeResource.mimeType);
+    const composite = target.annotations.length > 0
+      ? await ensureDataUrl(target.compositeSrc, 'image/png')
+      : original;
+    const metadata = assetMetadata ?? activeResource.metadata ?? {
+      origin: 'attachment' as const,
+      device: defaultLocalDeviceMetadata(),
+      cwd: null,
+      worktree: null,
+      path: activeResource.name,
+      sourceUrl: null,
+    };
+    const saved = await persistImageAssetToServer({
+      id: persistedAssetIdRef.current ?? activeResource.assetId,
+      lookupKey: activeResource.lookupKey ?? null,
+      sessionId: activeResource.sessionId ?? null,
+      name: activeResource.name,
+      originalDataUrl: original.dataUrl,
+      compositeDataUrl: composite.dataUrl,
+      annotations: target.annotations,
+      comments: target.comments,
+      metadata,
+      deviceId: metadata.device.id,
+    });
+    if (saved) {
+      persistedAssetIdRef.current = saved.id;
+      setAssetMetadata(saved.metadata);
+      return saved.id;
+    }
+    return persistedAssetIdRef.current;
+  }, [activeResource, assetMetadata]);
+
   const mutate = useCallback((operation: (current: EditorState) => EditorState, record = true) => {
+    dirtyRef.current = true;
     setEditor((current) => {
       const next = operation(current);
       return {
@@ -499,37 +681,43 @@ export function ImageViewer({
   }, []);
 
   const undo = useCallback(() => {
-    if (busy === 'save-annotations') return;
-    setEditor((current) => {
-      const floor = mode === 'annotate' && annotationBaselineRef.current
-        ? annotationBaselineRef.current.undo.length
-        : 0;
-      if (current.undo.length <= floor) return current;
-      const previous = current.undo.at(-1);
-      if (!previous) return current;
-      return {
-        ...previous,
-        undo: current.undo.slice(0, -1),
-        redo: [snapshot(current), ...current.redo].slice(0, 80),
-      };
+    if (busy !== null || activeResource.readOnly) return;
+    const current = latestEditorRef.current;
+    const floor = mode === 'annotate' && annotationBaselineRef.current
+      ? annotationBaselineRef.current.undo.length
+      : 0;
+    if (current.undo.length <= floor) return;
+    const previous = current.undo.at(-1);
+    if (!previous) return;
+    dirtyRef.current = true;
+    setEditor({
+      ...previous,
+      undo: current.undo.slice(0, -1),
+      redo: [snapshot(current), ...current.redo].slice(0, 80),
     });
     setDraft(null);
     setSelectedAnnotation(null);
-  }, [busy, mode]);
+    if (mode !== 'annotate') {
+      void persistEditorSnapshot(previous).catch(cause => setError(String(cause)));
+    }
+  }, [activeResource.readOnly, busy, mode, persistEditorSnapshot]);
 
   const redo = useCallback(() => {
-    if (busy === 'save-annotations') return;
-    setEditor((current) => {
-      const next = current.redo[0];
-      if (!next) return current;
-      return {
-        ...next,
-        undo: [...current.undo, snapshot(current)].slice(-80),
-        redo: current.redo.slice(1),
-      };
+    if (busy !== null || activeResource.readOnly) return;
+    const current = latestEditorRef.current;
+    const next = current.redo[0];
+    if (!next) return;
+    dirtyRef.current = true;
+    setEditor({
+      ...next,
+      undo: [...current.undo, snapshot(current)].slice(-80),
+      redo: current.redo.slice(1),
     });
     setSelectedAnnotation(null);
-  }, [busy]);
+    if (mode !== 'annotate') {
+      void persistEditorSnapshot(next).catch(cause => setError(String(cause)));
+    }
+  }, [activeResource.readOnly, busy, mode, persistEditorSnapshot]);
 
   const leaveMode = useCallback(() => {
     setDraft(null);
@@ -676,7 +864,7 @@ export function ImageViewer({
   }
 
   function commitPendingText(): boolean {
-    if (!pendingText || busy === 'save-annotations') return false;
+    if (!pendingText || busy !== null || activeResource.readOnly) return false;
     const trimmed = annotationText.trim();
     const position = pendingText;
     skipTextBlurRef.current = true;
@@ -694,7 +882,7 @@ export function ImageViewer({
   }
 
   function beginAnnotation(event: ReactPointerEvent<HTMLDivElement>) {
-    if (!naturalSize || mode !== 'annotate' || busy === 'save-annotations') return;
+    if (!naturalSize || mode !== 'annotate' || busy !== null || activeResource.readOnly) return;
     const point = pointInImage(event, naturalSize.width, naturalSize.height);
     if (pendingText) commitPendingText();
     setSelectedAnnotation(null);
@@ -732,7 +920,7 @@ export function ImageViewer({
   }
 
   function moveAnnotation(event: ReactPointerEvent<HTMLDivElement>) {
-    if (!naturalSize || mode !== 'annotate' || busy === 'save-annotations') return;
+    if (!naturalSize || mode !== 'annotate' || busy !== null || activeResource.readOnly) return;
     const point = pointInImage(event, naturalSize.width, naturalSize.height);
     if (selectionDragRef.current) {
       const activeDrag = selectionDragRef.current;
@@ -742,6 +930,7 @@ export function ImageViewer({
         activeDrag.moved = true;
       }
       activeDrag.lastPoint = point;
+      dirtyRef.current = true;
       setEditor(current => ({
         ...current,
         annotations: current.annotations.map(annotation =>
@@ -758,7 +947,7 @@ export function ImageViewer({
   }
 
   function endAnnotation(event: ReactPointerEvent<HTMLDivElement>) {
-    if (busy === 'save-annotations') return;
+    if (busy !== null || activeResource.readOnly) return;
     if (selectionDragRef.current) {
       event.currentTarget.releasePointerCapture?.(event.pointerId);
       const completedDrag = selectionDragRef.current;
@@ -819,7 +1008,7 @@ export function ImageViewer({
 
   function applyAnnotationColor(nextColor: string, closeMenu: boolean) {
     setAnnotationColor(nextColor);
-    if (annotationTool === 'select' && selectedAnnotation && busy !== 'save-annotations') {
+    if (annotationTool === 'select' && selectedAnnotation && busy === null && !activeResource.readOnly) {
       mutate(current => ({
         ...current,
         annotations: current.annotations.map(annotation =>
@@ -830,7 +1019,7 @@ export function ImageViewer({
   }
 
   function handleSizeDragStart() {
-    if (mode !== 'annotate' || annotationTool !== 'select' || !selectedAnnotation || busy === 'save-annotations') {
+    if (mode !== 'annotate' || annotationTool !== 'select' || !selectedAnnotation || busy !== null || activeResource.readOnly) {
       widthDragRef.current = null;
       return;
     }
@@ -843,11 +1032,12 @@ export function ImageViewer({
 
   function handleSizeChange(nextValue: number, viaDrag: boolean) {
     setAnnotationWidth(nextValue);
-    if (mode !== 'annotate' || annotationTool !== 'select' || !selectedAnnotation || busy === 'save-annotations') return;
+    if (mode !== 'annotate' || annotationTool !== 'select' || !selectedAnnotation || busy !== null || activeResource.readOnly) return;
     const nextWidth = strokeWidthForDisplaySize(nextValue);
     const activeDrag = widthDragRef.current;
     if (viaDrag && activeDrag && activeDrag.id === selectedAnnotation) {
       activeDrag.changed = true;
+      dirtyRef.current = true;
       setEditor(current => ({
         ...current,
         annotations: current.annotations.map(annotation =>
@@ -883,48 +1073,73 @@ export function ImageViewer({
   }
 
   function submitComment() {
-    if (!pendingComment || !commentText.trim()) return;
+    if (!pendingComment || !commentText.trim() || activeResource.readOnly) return;
     const comment: ImageComment = {
       id: crypto.randomUUID(),
       x: pendingComment.x,
       y: pendingComment.y,
       text: commentText.trim(),
     };
-    mutate(current => ({
-      ...current,
+    const current = latestEditorRef.current;
+    const nextSnapshot: Snapshot = {
+      ...snapshot(current),
       comments: [...current.comments, comment],
-    }));
+    };
+    dirtyRef.current = true;
+    setEditor({
+      ...nextSnapshot,
+      undo: [...current.undo, snapshot(current)].slice(-80),
+      redo: [],
+    });
     setPendingComment(null);
     setCommentText('');
+    void persistEditorSnapshot(nextSnapshot).catch(cause => setError(String(cause)));
   }
 
   function saveEditedComment() {
-    if (!editingCommentId || !editingCommentText.trim()) return;
+    if (!editingCommentId || !editingCommentText.trim() || activeResource.readOnly) return;
     const nextText = editingCommentText.trim();
     const targetId = editingCommentId;
-    mutate(current => ({
-      ...current,
+    const current = latestEditorRef.current;
+    const nextSnapshot: Snapshot = {
+      ...snapshot(current),
       comments: current.comments.map(comment =>
         comment.id === targetId ? { ...comment, text: nextText } : comment),
-    }));
+    };
+    dirtyRef.current = true;
+    setEditor({
+      ...nextSnapshot,
+      undo: [...current.undo, snapshot(current)].slice(-80),
+      redo: [],
+    });
     setEditingCommentId(null);
     setEditingCommentText('');
+    void persistEditorSnapshot(nextSnapshot).catch(cause => setError(String(cause)));
   }
 
   function deleteComment(id: string) {
-    mutate(current => ({
-      ...current,
+    if (activeResource.readOnly) return;
+    const current = latestEditorRef.current;
+    const nextSnapshot: Snapshot = {
+      ...snapshot(current),
       comments: current.comments.filter(comment => comment.id !== id),
-    }));
+    };
+    dirtyRef.current = true;
+    setEditor({
+      ...nextSnapshot,
+      undo: [...current.undo, snapshot(current)].slice(-80),
+      redo: [],
+    });
     if (activeCommentId === id) setActiveCommentId(null);
     if (editingCommentId === id) {
       setEditingCommentId(null);
       setEditingCommentText('');
     }
+    void persistEditorSnapshot(nextSnapshot).catch(cause => setError(String(cause)));
   }
 
   async function saveAnnotations() {
-    if (busy === 'save-annotations') return;
+    if (busy !== null || activeResource.readOnly) return;
     const trimmed = annotationText.trim();
     const nextAnnotations: Annotation[] = pendingText && trimmed
       ? [
@@ -932,16 +1147,24 @@ export function ImageViewer({
           textAnnotation(pendingText, trimmed, annotationColor, effectiveStrokeWidth),
         ]
       : editor.annotations;
-    if (!nextAnnotations.length) return;
+    const currentBaseline = annotationBaselineRef.current?.snapshot.annotations ?? [];
+    if (annotationsEqual(nextAnnotations, currentBaseline)) return;
     setBusy('save-annotations');
     setError(null);
+    dirtyRef.current = true;
     try {
-      const flattened = await flattenImage(editor.src, nextAnnotations);
+      const nextComposite = nextAnnotations.length > 0
+        ? await flattenImage(editor.baseSrc, nextAnnotations)
+        : editor.baseSrc;
       const baseline = annotationBaselineRef.current;
+      const nextSnapshot: Snapshot = {
+        baseSrc: editor.baseSrc,
+        compositeSrc: nextComposite,
+        annotations: nextAnnotations,
+        comments: editor.comments,
+      };
       setEditor(current => ({
-        src: flattened,
-        annotations: [],
-        comments: current.comments,
+        ...nextSnapshot,
         undo: baseline
           ? [...baseline.undo, baseline.snapshot].slice(-80)
           : [...current.undo, snapshot(current)].slice(-80),
@@ -949,6 +1172,7 @@ export function ImageViewer({
       }));
       annotationBaselineRef.current = null;
       leaveMode();
+      await persistEditorSnapshot(nextSnapshot);
       setNotice('已保存标注');
     } catch (cause) {
       setError(String(cause));
@@ -957,18 +1181,132 @@ export function ImageViewer({
     }
   }
 
+  async function clearAllAnnotations() {
+    if (busy !== null || activeResource.readOnly) return;
+    setMenu(null);
+    setError(null);
+    skipTextBlurRef.current = true;
+    setPendingText(null);
+    setAnnotationText('');
+    setSelectedAnnotation(null);
+    setDraft(null);
+    const current = latestEditorRef.current;
+    if (!current.annotations.length) return;
+    dirtyRef.current = true;
+    if (mode === 'annotate') {
+      mutate(state => ({
+        ...state,
+        compositeSrc: state.baseSrc,
+        annotations: [],
+      }));
+      return;
+    }
+    setBusy('clear');
+    try {
+      const nextSnapshot: Snapshot = {
+        baseSrc: current.baseSrc,
+        compositeSrc: current.baseSrc,
+        annotations: [],
+        comments: current.comments,
+      };
+      setEditor({
+        ...nextSnapshot,
+        undo: [...current.undo, snapshot(current)].slice(-80),
+        redo: [],
+      });
+      await persistEditorSnapshot(nextSnapshot);
+      setNotice('已清空全部标注');
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleAddToComposer() {
+    if (!onAddToComposer || busy !== null) return;
+    setMenu(null);
+    setBusy('composer');
+    setError(null);
+    try {
+      const current = latestEditorRef.current;
+      const trimmed = annotationText.trim();
+      const nextAnnotations: Annotation[] = mode === 'annotate' && pendingText && trimmed
+        ? [
+            ...current.annotations,
+            textAnnotation(pendingText, trimmed, annotationColor, effectiveStrokeWidth),
+          ]
+        : current.annotations;
+      const rawComposite = nextAnnotations.length > 0
+        ? await flattenImage(current.baseSrc, nextAnnotations)
+        : (current.compositeSrc || current.baseSrc);
+      const nextSnapshot: Snapshot = {
+        baseSrc: current.baseSrc,
+        compositeSrc: rawComposite,
+        annotations: nextAnnotations,
+        comments: current.comments,
+      };
+      if (mode === 'annotate') {
+        dirtyRef.current = true;
+        const baseline = annotationBaselineRef.current;
+        setEditor({
+          ...nextSnapshot,
+          undo: baseline && !annotationsEqual(nextAnnotations, baseline.snapshot.annotations)
+            ? [...baseline.undo, baseline.snapshot].slice(-80)
+            : current.undo,
+          redo: [],
+        });
+        annotationBaselineRef.current = null;
+        leaveMode();
+      }
+      const fitted = await fitImageForComposer(rawComposite);
+      const assetId = await persistEditorSnapshot(nextSnapshot, { allowCreateEmpty: true });
+      const effectiveMetadata = assetMetadata ?? activeResource.metadata;
+      const composerImage: ComposerImage = {
+        id: activeResource.id,
+        ...(assetId ? { assetId } : {}),
+        name: downloadedImageName(activeResource.name, fitted.mimeType),
+        mimeType: fitted.mimeType,
+        data: fitted.data,
+        dataUrl: fitted.dataUrl,
+        baseDataUrl: current.baseSrc,
+        annotations: nextAnnotations,
+        comments: current.comments,
+        metadata: effectiveMetadata,
+      };
+      await onAddToComposer(composerImage, {
+        ...activeResource,
+        ...(assetId ? { assetId } : {}),
+        src: rawComposite,
+        baseSrc: current.baseSrc,
+        annotations: nextAnnotations,
+        comments: current.comments,
+        metadata: effectiveMetadata,
+      });
+      setNotice('已添加到输入区');
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function finalImage(preserveOriginal = true): Promise<{ src: string; resource: ImageViewerResource }> {
-    const raw = preserveOriginal
-      && editor.annotations.length === 0
-      && /^data:image\/(?:png|jpeg);base64,/i.test(editor.src)
-      ? editor.src
-      : await flattenImage(editor.src, editor.annotations);
+    const raw = editor.annotations.length === 0
+      ? (preserveOriginal && /^data:image\/(?:png|jpeg);base64,/i.test(editor.baseSrc)
+          ? editor.baseSrc
+          : await flattenImage(editor.baseSrc, []))
+      : await flattenImage(editor.baseSrc, editor.annotations);
     const src = await fitImageForExport(raw);
     return {
       src,
       resource: {
         ...activeResource,
         src,
+        baseSrc: editor.baseSrc,
+        annotations: editor.annotations,
+        comments: editor.comments,
+        metadata: assetMetadata ?? activeResource.metadata,
         mimeType: resourceMimeType(src, activeResource.mimeType),
       },
     };
@@ -1013,12 +1351,26 @@ export function ImageViewer({
   }
 
   async function openSidePanel() {
-    if (!onOpenSidePanel) return;
+    if (!onOpenSidePanel || busy !== null) return;
     setBusy('side');
     setError(null);
     try {
-      const { resource } = await finalImage();
-      onOpenSidePanel(resource);
+      const { src, resource } = await finalImage();
+      const currentSnapshot: Snapshot = {
+        baseSrc: editor.baseSrc || src,
+        compositeSrc: editor.annotations.length > 0 ? src : (editor.compositeSrc || src),
+        annotations: editor.annotations,
+        comments: editor.comments,
+      };
+      const assetId = await persistEditorSnapshot(currentSnapshot, { allowCreateEmpty: true }).catch(() => null);
+      onOpenSidePanel({
+        ...resource,
+        id: assetId ?? persistedAssetIdRef.current ?? activeResource.assetId ?? activeResource.id,
+        ...(assetId ? { assetId } : persistedAssetIdRef.current ? { assetId: persistedAssetIdRef.current } : {}),
+        lookupKey: activeResource.lookupKey,
+        sessionId: activeResource.sessionId,
+        readOnly: activeResource.readOnly,
+      });
     } catch (cause) {
       setError(String(cause));
     } finally {
@@ -1027,6 +1379,7 @@ export function ImageViewer({
   }
 
   function startAnnotation() {
+    if (activeResource.readOnly) return;
     setError(null);
     setMenu(null);
     setSelectedAnnotation(null);
@@ -1149,7 +1502,7 @@ export function ImageViewer({
         return;
       }
       if (event.key === 'Delete' || event.key === 'Backspace') {
-        if (busy === 'save-annotations' || mode !== 'annotate' || annotationTool !== 'select' || !selectedAnnotation) return;
+        if (busy !== null || activeResource.readOnly || mode !== 'annotate' || annotationTool !== 'select' || !selectedAnnotation) return;
         event.preventDefault();
         mutate(current => ({
           ...current,
@@ -1282,6 +1635,52 @@ export function ImageViewer({
                     <Icon name="image-viewer-headerFileIcon" size={16} />
                     <span className="image-viewer-menu-heading">{activeResource.name}</span>
                   </div>
+                  {assetMetadata && (
+                    <div className="image-viewer-menu-metadata" aria-label="图片来源信息">
+                      <div className="image-viewer-meta-row">
+                        <span>设备</span>
+                        <strong title={assetMetadata.device.id}>
+                          {assetMetadata.device.name} ({assetMetadata.device.mode === 'local' ? '本机' : assetMetadata.device.id})
+                        </strong>
+                      </div>
+                      {assetMetadata.worktree && (
+                        <div className="image-viewer-meta-row">
+                          <span>工作树</span>
+                          <strong title={assetMetadata.worktree.rootPath ?? undefined}>
+                            {assetMetadata.worktree.branch ?? 'HEAD'}
+                            {assetMetadata.worktree.isWorktree ? ' · worktree' : ''}
+                          </strong>
+                        </div>
+                      )}
+                      {(assetMetadata.path || assetMetadata.sourceUrl || assetMetadata.cwd) && (
+                        <div className="image-viewer-meta-row">
+                          <span>路径</span>
+                          <strong title={assetMetadata.sourceUrl ?? assetMetadata.path ?? assetMetadata.cwd ?? undefined}>
+                            {assetMetadata.path ?? assetMetadata.sourceUrl ?? assetMetadata.cwd}
+                          </strong>
+                        </div>
+                      )}
+                      {(editor.annotations.length > 0 || editor.comments.length > 0) && (
+                        <div className="image-viewer-meta-row">
+                          <span>图层</span>
+                          <strong>标注 {editor.annotations.length} · 评论 {editor.comments.length}</strong>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {(onAddToComposer || (!activeResource.readOnly && editor.annotations.length > 0)) && (
+                    <span className="image-viewer-menu-separator" />
+                  )}
+                  {onAddToComposer && (
+                    <button type="button" role="menuitem" disabled={busy !== null} onClick={() => void handleAddToComposer()}>
+                      添加到输入区
+                    </button>
+                  )}
+                  {!activeResource.readOnly && editor.annotations.length > 0 && (
+                    <button type="button" role="menuitem" disabled={busy !== null} onClick={() => void clearAllAnnotations()}>
+                      清空全部标注
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -1347,6 +1746,19 @@ export function ImageViewer({
                     <span className="image-viewer-menu-separator" />
                     <button type="button" role="menuitem" onClick={() => void copyImage()}>复制图片</button>
                     <button type="button" role="menuitem" onClick={() => void saveImage()}>另存为…</button>
+                    {onAddToComposer && (
+                      <>
+                        <span className="image-viewer-menu-separator" />
+                        <button type="button" role="menuitem" disabled={busy !== null} onClick={() => void handleAddToComposer()}>
+                          添加到输入区
+                        </button>
+                      </>
+                    )}
+                    {!activeResource.readOnly && editor.annotations.length > 0 && (
+                      <button type="button" role="menuitem" disabled={busy !== null} onClick={() => void clearAllAnnotations()}>
+                        清空全部标注
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -1388,7 +1800,7 @@ export function ImageViewer({
             </div>
           </header>
           <div className="image-viewer-canvas" ref={canvas}>
-            {naturalSize && (
+            {naturalSize && displaySrc && (
               <div
                 ref={imageFrame}
                 className="image-viewer-image-frame"
@@ -1402,7 +1814,7 @@ export function ImageViewer({
               >
                 <img
                   className="image-viewer-image"
-                  src={editor.src}
+                  src={displaySrc}
                   alt={activeResource.name}
                   draggable={false}
                 />
@@ -1412,7 +1824,10 @@ export function ImageViewer({
                   preserveAspectRatio="none"
                   aria-hidden="true"
                 >
-                  {[...editor.annotations, ...(draftAnnotation ? [draftAnnotation] : [])].map(annotation => {
+                  {(mode === 'annotate'
+                    ? [...editor.annotations, ...(draftAnnotation ? [draftAnnotation] : [])]
+                    : []
+                  ).map(annotation => {
                     if (annotation.kind === 'stroke') {
                       if (annotation.points.length === 1) {
                         const point = annotation.points[0]!;
@@ -1539,7 +1954,7 @@ export function ImageViewer({
                 </svg>
                 <div
                   className="image-viewer-interaction-layer"
-                  style={busy === 'save-annotations' ? { pointerEvents: 'none' } : undefined}
+                  style={busy !== null ? { pointerEvents: 'none' } : undefined}
                   onPointerDown={(event) => {
                     if (mode === 'annotate') beginAnnotation(event);
                     else if (mode === 'comment') clickForComment(event);
@@ -1636,6 +2051,7 @@ export function ImageViewer({
                                 className="image-viewer-comment-action"
                                 aria-label="编辑评论"
                                 title="编辑评论"
+                                disabled={activeResource.readOnly}
                                 onClick={() => {
                                   setEditingCommentId(comment.id);
                                   setEditingCommentText(comment.text);
@@ -1648,6 +2064,7 @@ export function ImageViewer({
                                 className="image-viewer-comment-action is-danger"
                                 aria-label="删除评论"
                                 title="删除评论"
+                                disabled={activeResource.readOnly}
                                 onClick={() => deleteComment(comment.id)}
                               >
                                 <Trash2 size={13} />
@@ -1731,7 +2148,17 @@ export function ImageViewer({
                 )}
               </div>
             )}
-            {!naturalSize && <div className="image-viewer-loading"><LoaderCircle className="spin" />正在加载图片…</div>}
+            {!naturalSize && !loadFailed && (
+              <div className="image-viewer-loading">
+                <LoaderCircle className="spin" />
+                {loadingAsset ? '正在加载图片…' : '正在加载图片…'}
+              </div>
+            )}
+            {!naturalSize && loadFailed && (
+              <div className="image-viewer-loading" role="alert">
+                {error ?? '无法加载图片'}
+              </div>
+            )}
           </div>
           <div
             className="image-viewer-toolbar-wrap"
@@ -1759,14 +2186,56 @@ export function ImageViewer({
               </button>
               {mode === 'idle' && (
                 <div className="image-viewer-toolbar-items">
-                  <button type="button" className="image-viewer-tool" title="标注"
-                    onClick={startAnnotation}>
+                  <button
+                    type="button"
+                    className="image-viewer-tool"
+                    title="标注"
+                    disabled={activeResource.readOnly || !naturalSize}
+                    onClick={startAnnotation}
+                  >
                     <Icon name="image-viewer-annotateMenu" size={20} /><span>标注</span>
                   </button>
-                  <button type="button" className="image-viewer-tool" aria-label="添加评论" title="添加评论"
-                    onClick={() => { setMode('comment'); setMenu(null); }}>
+                  <button
+                    type="button"
+                    className="image-viewer-tool"
+                    aria-label="添加评论"
+                    title="添加评论"
+                    disabled={activeResource.readOnly || !naturalSize}
+                    onClick={() => { setMode('comment'); setMenu(null); }}
+                  >
                     <Icon name="image-viewer-commentMenu" size={16} /><span>添加评论</span>
                   </button>
+                  {onAddToComposer && (
+                    editor.annotations.length > 0
+                    || editor.comments.length > 0
+                    || compact
+                    || assetMetadata?.origin === 'browser'
+                    || assetMetadata?.origin === 'mention'
+                    || assetMetadata?.origin === 'workspace'
+                  ) && (
+                    <button
+                      type="button"
+                      className="image-viewer-tool image-viewer-tool-extra"
+                      aria-label="添加到输入区"
+                      title="添加到输入区"
+                      disabled={busy !== null || !naturalSize}
+                      onClick={() => void handleAddToComposer()}
+                    >
+                      <ImagePlus size={16} /><span>添加到输入区</span>
+                    </button>
+                  )}
+                  {!activeResource.readOnly && editor.annotations.length > 0 && (
+                    <button
+                      type="button"
+                      className="image-viewer-tool compact image-viewer-tool-clear"
+                      aria-label="清空全部标注"
+                      title="清空全部标注"
+                      disabled={busy !== null}
+                      onClick={() => void clearAllAnnotations()}
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  )}
                 </div>
               )}
               {mode === 'annotate' && (
@@ -1858,12 +2327,34 @@ export function ImageViewer({
                   <IconButton icon="image-viewer-redo" label="重做" className="compact" disabled={!editor.redo.length} onClick={redo} />
                   <button
                     type="button"
+                    className="image-viewer-icon-button compact"
+                    aria-label="清空全部标注"
+                    title="清空全部标注"
+                    disabled={!canClearAnnotations || busy !== null}
+                    onClick={() => void clearAllAnnotations()}
+                  >
+                    <Trash2 size={17} />
+                  </button>
+                  <button
+                    type="button"
                     className="image-viewer-send image-viewer-save"
-                    disabled={!hasAnnotationChanges || busy === 'save-annotations'}
+                    disabled={!hasAnnotationChanges || busy !== null}
                     onClick={() => void saveAnnotations()}
                   >
                     Save
                   </button>
+                  {onAddToComposer && (
+                    <button
+                      type="button"
+                      className="image-viewer-icon-button compact"
+                      aria-label="添加到输入区"
+                      title="添加到输入区"
+                      disabled={busy !== null}
+                      onClick={() => void handleAddToComposer()}
+                    >
+                      <ImagePlus size={17} />
+                    </button>
+                  )}
                   <IconButton icon="image-viewer-cancelAnnotation" label="取消标注" className="compact"
                     onClick={cancelAnnotation} />
                 </div>

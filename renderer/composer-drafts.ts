@@ -1,14 +1,14 @@
 import { useCallback, useSyncExternalStore } from 'react';
-import type { ComposerImage, FileReference } from './model.js';
+import type { ComposerImage, DraftFileReference } from './model.js';
 
 interface DraftContent {
   text: string;
-  references: FileReference[];
+  references: DraftFileReference[];
   images: ComposerImage[];
 }
 type DraftUpdate = {
   text: string;
-  references: FileReference[];
+  references: DraftFileReference[];
   images?: ComposerImage[];
 };
 interface ComposerDraft extends DraftContent {
@@ -95,7 +95,7 @@ export function useComposerDraft(key: string) {
   const setText = (value: string | ((current: string) => string)) => composerDrafts.update(key, current => ({
     ...current, text: typeof value === 'function' ? value(current.text) : value,
   }));
-  const setReferences = (value: (current: FileReference[]) => FileReference[]) => composerDrafts.update(key, current => ({
+  const setReferences = (value: (current: DraftFileReference[]) => DraftFileReference[]) => composerDrafts.update(key, current => ({
     ...current, references: value(current.references),
   }));
   const setImages = (value: (current: ComposerImage[]) => ComposerImage[]) => composerDrafts.update(key, current => ({

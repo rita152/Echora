@@ -7,7 +7,12 @@ export {
   type TranscriptEntry,
 } from '../src/conversation.js';
 import { isPending, promptWithReferences, type FileReference } from '../src/conversation.js';
-import type { TaskRecord } from '../src/domain.js';
+import type {
+  ImageAnnotation,
+  ImageComment,
+  ImageSourceMetadata,
+  TaskRecord,
+} from '../src/domain.js';
 
 export const supportedImageMimeTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;
 export type SupportedImageMimeType = (typeof supportedImageMimeTypes)[number];
@@ -18,16 +23,24 @@ export function isSupportedImageMimeType(value: string): value is SupportedImage
 
 export interface ComposerImage {
   id: string;
+  assetId?: string;
   name: string;
   mimeType: SupportedImageMimeType;
   data: string;
   dataUrl: string;
+  baseDataUrl?: string;
+  annotations?: ImageAnnotation[];
+  comments?: ImageComment[];
+  metadata?: ImageSourceMetadata;
 }
+
+export type DraftFileReference = FileReference & { image?: ComposerImage };
 
 export interface PromptImagePayload {
   type: 'image';
   data: string;
   mimeType: SupportedImageMimeType;
+  assetId?: string;
 }
 
 export const maxAttachmentImages = 8;
@@ -36,7 +49,32 @@ const maxRequestBodyBytes = 4 * 1024 * 1024;
 const requestBodyOverheadBytes = 256;
 
 export function toPromptImages(images: readonly ComposerImage[]): PromptImagePayload[] {
-  return images.map(({ mimeType, data }) => ({ type: 'image', mimeType, data }));
+  return images.map(({ mimeType, data, assetId }) => ({
+    type: 'image',
+    mimeType,
+    data,
+    ...(assetId ? { assetId } : {}),
+  }));
+}
+
+export function collectPromptImages(
+  references: readonly DraftFileReference[],
+  images: readonly ComposerImage[],
+): ComposerImage[] {
+  const combined: ComposerImage[] = [];
+  const seenAssets = new Set<string>();
+  for (const image of images) {
+    if (image.assetId) seenAssets.add(image.assetId);
+    combined.push(image);
+  }
+  for (const reference of references) {
+    if (reference.kind !== 'image' || !reference.image) continue;
+    const assetId = reference.image.assetId ?? reference.assetId;
+    if (assetId && seenAssets.has(assetId)) continue;
+    if (assetId) seenAssets.add(assetId);
+    combined.push(assetId && !reference.image.assetId ? { ...reference.image, assetId } : reference.image);
+  }
+  return combined;
 }
 
 export function imageOnlyPromptText(images: readonly ComposerImage[]): string {
@@ -45,17 +83,19 @@ export function imageOnlyPromptText(images: readonly ComposerImage[]): string {
 
 export function promptRequest(
   text: string,
-  references: FileReference[],
+  references: readonly DraftFileReference[],
   images: readonly ComposerImage[] = [],
 ): { text: string; images?: PromptImagePayload[] } {
-  if (images.length > maxAttachmentImages) {
+  const combinedImages = collectPromptImages(references, images);
+  if (combinedImages.length > maxAttachmentImages) {
     throw new Error(`单次最多上传 ${maxAttachmentImages} 张图片附件。`);
   }
-  const prompt = promptWithReferences(text, references) || imageOnlyPromptText(images);
+  const sanitizedReferences: FileReference[] = references.map(({ image: _image, ...reference }) => reference);
+  const prompt = promptWithReferences(text, sanitizedReferences) || imageOnlyPromptText(combinedImages);
   if (prompt.length > maxPromptCharacters) {
     throw new Error(`引用后的消息超过 ${maxPromptCharacters.toLocaleString('en-US')} 字符上限，请移除部分引用或缩短消息。`);
   }
-  const payloadImages = toPromptImages(images);
+  const payloadImages = toPromptImages(combinedImages);
   const payload = payloadImages.length > 0 ? { text: prompt, images: payloadImages } : { text: prompt };
   if (new TextEncoder().encode(JSON.stringify(payload)).byteLength + requestBodyOverheadBytes > maxRequestBodyBytes) {
     throw new Error(
@@ -69,7 +109,7 @@ export function promptRequest(
 
 export function checkedPromptWithReferences(
   text: string,
-  references: FileReference[],
+  references: readonly DraftFileReference[],
   images: readonly ComposerImage[] = [],
 ): string {
   return promptRequest(text, references, images).text;
@@ -79,12 +119,13 @@ export async function submitSessionCommand(
   sessionId: string,
   clientId: string,
   text: string,
-  references: FileReference[],
+  references: readonly DraftFileReference[],
   images: readonly ComposerImage[] = [],
 ): Promise<'new' | 'side' | 'submitted'> {
   const match = /^\/(new|continue|compact|side)(?:\s+([\s\S]*))?$/.exec(text.trim());
   const kind = match?.[1];
-  if (kind && images.length > 0) {
+  const combinedImages = collectPromptImages(references, images);
+  if (kind && combinedImages.length > 0) {
     throw new Error(`/${kind} 命令不支持附带图片，请先移除图片或直接发送普通消息。`);
   }
   if (kind === 'new') return 'new';

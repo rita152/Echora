@@ -199,9 +199,9 @@ test('refuses unknown schema versions instead of overwriting a newer database', 
   try {
     store.close();
     const db = new DatabaseSync(path);
-    db.exec('PRAGMA user_version = 9');
+    db.exec('PRAGMA user_version = 10');
     db.close();
-    assert.throws(() => new Store(path), /Unsupported database schema version: 9/);
+    assert.throws(() => new Store(path), /Unsupported database schema version: 10/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -323,4 +323,79 @@ test('commits task state with its event and rolls both back on failure', () => {
     assert.equal(store.getTask('task-1')!.status, 'completed');
     assert.equal(store.listEvents('session-1', 0)[0]!.type, 'task.completed');
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('upgrades v8 to v9 image_assets schema, preserves original file on update, and cleans up exclusive assets on delete', () => {
+  const { dir, path, store } = fixture();
+  try {
+    store.createSession(session('session-1'));
+    store.createTask(task('task-1', 'session-1'));
+    store.close();
+    const v8 = new DatabaseSync(path);
+    v8.exec('DROP TABLE session_task_images; DROP TABLE image_assets; PRAGMA user_version = 8');
+    v8.close();
+
+    const upgraded = new Store(path);
+    try {
+      const metadata = {
+        origin: 'mention' as const,
+        device: { id: 'local', name: 'MacBook', platform: 'darwin', mode: 'local' as const },
+        cwd: '/workspace',
+        worktree: null,
+        path: 'screens/mock.png',
+        sourceUrl: null,
+      };
+      const created = upgraded.upsertImageAsset({
+        id: 'asset-1',
+        lookupKey: 'mention:local:/workspace:screens/mock.png',
+        sessionId: 'session-1',
+        name: 'mock.png',
+        originalMimeType: 'image/png',
+        originalFile: 'original.png',
+        compositeMimeType: 'image/png',
+        compositeFile: 'composite-1.png',
+        annotations: [{
+          id: 'shape-1',
+          kind: 'shape',
+          shape: 'rectangle',
+          color: '#dc2626',
+          width: 4,
+          start: { x: 10, y: 10 },
+          end: { x: 40, y: 40 },
+        }],
+        comments: [{ id: 'comment-1', x: 15, y: 15, text: 'Pin note' }],
+        metadata,
+      });
+      assert.equal(created.originalFile, 'original.png');
+      assert.equal(created.compositeFile, 'composite-1.png');
+
+      const updated = upgraded.upsertImageAsset({
+        id: 'asset-1',
+        lookupKey: 'mention:local:/workspace:screens/mock.png',
+        sessionId: 'session-1',
+        name: 'mock.png',
+        compositeMimeType: 'image/png',
+        compositeFile: 'original.png',
+        annotations: [],
+        comments: [{ id: 'comment-1', x: 15, y: 15, text: 'Updated pin note' }],
+        metadata,
+      });
+      assert.equal(updated.originalFile, 'original.png');
+      assert.deepEqual(updated.annotations, []);
+      assert.equal(updated.comments[0]?.text, 'Updated pin note');
+
+      upgraded.bindTaskImageAssets('session-1', 'task-1', [{ ordinal: 0, assetId: 'asset-1' }]);
+      assert.equal(upgraded.listSessionImageAssetRows('session-1').length, 1);
+      assert.deepEqual(upgraded.listSessionTaskImages('session-1'), [
+        { taskId: 'task-1', ordinal: 0, assetId: 'asset-1' },
+      ]);
+      assert.deepEqual(upgraded.listSessionExclusiveImageAssetIds(new Set(['session-1'])), ['asset-1']);
+
+      upgraded.deleteSession('session-1');
+      assert.equal(upgraded.getImageAssetRow('asset-1'), undefined);
+      assert.deepEqual(upgraded.listSessionImageAssetRows('session-1'), []);
+    } finally {
+      upgraded.close();
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

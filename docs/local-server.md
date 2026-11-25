@@ -67,11 +67,11 @@ curl -fsS "$ECHORA_URL/health"
 
 | 方法与路径 | 请求内容或查询 | 响应 |
 | --- | --- | --- |
-| `GET /health` | 无需 token | 运行状态、`apiVersion`、运行模式、SDK 名称和版本 |
+| `GET /health` | 无需 token | 运行状态、`apiVersion`（当前 `4`）、运行模式、`device` 信息、SDK 名称和版本 |
 | `POST /sessions` | `{cwd, model?: {provider, modelId}}` | `201`，SessionRecord |
 | `GET /sessions` | 无 | SessionRecord 数组 |
 | `GET /sessions/:id` | 无 | `{session, runtime, lastEventId}` |
-| `POST /sessions/:id/prompts` | `{clientId, text, images?: [{type, data, mimeType}]}` | `202`，TaskRecord |
+| `POST /sessions/:id/prompts` | `{clientId, text, images?: [{type, data, mimeType, assetId?}]}` | `202`，TaskRecord（传 `assetId` 时同时写入 `session_task_images` 绑定） |
 | `POST /sessions/:id/continue` | `{clientId, text?}` | `202`，TaskRecord |
 | `POST /sessions/:id/compact` | `{clientId, instructions?}` | `202`，TaskRecord |
 | `GET /sessions/:id/tasks` | 无 | 该会话的 TaskRecord 数组 |
@@ -139,7 +139,7 @@ TaskRecord 字段为 `id`、`sessionId`、`clientId`、`kind`、`text`、`status
 | `clientId`、`model.provider`、`model.modelId` | 1–200 字符 |
 | prompt 的 `text`、continue 可选的 `text` | 去除首尾空白后为 1–1000000 字符 |
 | compact 可选的 `instructions` | 最多 100000 字符，允许空字符串 |
-| prompt 的 `images` | 最多 8 张；每张为 `{type: "image", data: Base64, mimeType}`，`mimeType` 仅限 `image/png`、`image/jpeg`、`image/webp`、`image/gif`；图片与文本合计受请求体 `4 MiB` 上限约束；continue 和 compact 不接受图片 |
+| prompt 的 `images` | 最多 8 张；每张为 `{type: "image", data: Base64, mimeType, assetId?}`，`mimeType` 仅限 `image/png`、`image/jpeg`、`image/webp`、`image/gif`；图片与文本合计受请求体 `4 MiB` 上限约束；continue 和 compact 不接受图片 |
 
 ## 事件查询与服务器推送（SSE）
 
@@ -237,7 +237,8 @@ curl -fsS "$ECHORA_URL/usage?clientId=api-example" \
 | `client-id` | 默认 CLI 客户端 UUID，重启后保持一致 |
 | `github-credentials.json` | 独立 GitHub API 凭据及传输/刷新偏好，权限 `0600`（不返回原始 token） |
 | `server.lock.sqlite` | 数据目录的进程独占锁；文件保留，锁在 server 退出时自动释放 |
-| `server.sqlite` 及 WAL 文件 | 会话索引、任务、事件、用量与 `github_links` 生命周期绑定（`user_version = 8`） |
+| `server.sqlite` 及 WAL 文件 | 会话索引、任务、事件、用量、`github_links` 与 `image_assets`/`session_task_images` 生命周期绑定（`user_version = 9`） |
+| `image-assets/<assetId>/` | 按资产 ID 隔离存放原图与合成图二进制文件，权限 `0600`（删除会话时清理独占目录） |
 | `sessions/<sessionId>/` | Pi JSONL 历史和 runtime.log |
 
 Pi 的 `agentDir` 独立保存认证、模型、settings 和全局资源，不与 Echora 会话存储混用。备份完整 Echora 数据时先停止 server，再复制数据目录；需要迁移认证时另外处理 Pi 配置目录。
@@ -271,9 +272,9 @@ Electron 主进程通过相同 Bearer API 访问本地 server，界面不直接�
 | `GET /sessions/:id/workspace/tree?path=` | `{path,entries:[{name,path,kind}]}`；kind 为 `directory` 或 `file` |
 | `GET /sessions/:id/workspace/search?q=` | `[{path,kind}]`，最多返回 50 项 |
 | `PATCH /sessions/:id/workspace/file` | `{path,content,expectedContent}` 保存已有 UTF-8 文本。`expectedContent` 与原文件逐字比较，包括换行和 BOM。内容冲突时返回 `409`，worker 返回 `403` |
-| `GET /sessions/:id/workspace/file?path=` | 文本 `{path,kind:"text",content}` 保留原文件的换行和 BOM。图片 `{path,kind:"image",mimeType,data}` 的 data 为 Base64 |
-| `GET /workspace/search?cwd=&q=` | 用绝对项目目录搜索文件，可在创建会话前调用 |
-| `GET /workspace/file?cwd=&path=` | 用绝对项目目录读取相对路径下的文件，可在创建会话前调用 |
+| `GET /sessions/:id/workspace/file?path=` | 文本 `{path,kind:"text",content}` 保留原文件的换行和 BOM。图片 `{path,kind:"image",mimeType,data,metadata?}` 的 data 为 Base64；可选 `?includeMetadata=1&deviceId=` 返回设备、Git worktree 与路径元数据 |
+| `GET /workspace/search?cwd=&q=` | 用绝对项目目录搜索文件，可在创建会话前调用（支持 `?deviceId=` 与 `allowedRoots` 校验） |
+| `GET /workspace/file?cwd=&path=` | 用绝对项目目录读取相对路径下的文件，可在创建会话前调用（支持 `?includeMetadata=1&deviceId=`） |
 | `GET /sessions/:id/workspace/diff` | `{diff}`，相对 HEAD 的已跟踪文件改动 |
 | `POST /sessions/:id/terminal` | `{command}`，返回新 TerminalRecord（202） |
 | `GET /sessions/:id/terminal` | 该会话的 TerminalRecord 数组 |
@@ -329,3 +330,18 @@ server 内置 `GitHubClient`、`GitHubCredentials` 与 `GitHubSyncService`，统
 | `POST /sessions/:id/github/links/:linkId/unlink` | 无 | 写入 `unlinked = 1` tombstone 解除绑定；`worker` 返回 `403` |
 
 `GitHubSyncService` 在任务结束（`task.completed` / `failed` / `interrupted`）及后台自适应轮询（存在运行中 PR checks 时加速至 `15s`）中自动同步分支同名 PR 与 `Fixes/Closes/Resolves #N` 关联，并将变更通过 `session.github_updated` 事件写入对应会话的 SSE 流，由桌面或远端客户端实时刷新环境栏与代码评审详情。
+
+## 图片资产与设备边界持久化（`apiVersion: 4`）
+
+server 内置 `ImageAssetService`，在 `<dataDir>/image-assets/<assetId>/` 原子写入原图与合成图二进制（单文件上限 `48 MiB`，请求体上限 `64 MiB`，权限 `0600`），并在 SQLite `image_assets` 与 `session_task_images`（`user_version = 9`）中保存 `annotations` 矢量数组、`comments` 图钉列表及 `ImageSourceMetadata`（`origin`、`device`、`cwd`、`worktree`、`path`、`sourceUrl`）：
+
+| 方法与路径 | 请求内容或查询 | 响应与说明 |
+| --- | --- | --- |
+| `POST /images` | `{id?, lookupKey?, sessionId?, name, originalDataUrl, compositeDataUrl?, annotations, comments, metadata?, deviceId?}` | 首次创建或按 `id`/`lookupKey` 更新，始终保留最初的原图；`worker` 会话返回 `403` |
+| `PATCH /images/:id` | `{sessionId?, name?, compositeDataUrl?, annotations, comments, metadata?, deviceId?}` | 更新可编辑矢量标注、评论与合成图；当 `annotations` 为空时将合成图还原为原图 |
+| `GET /images` | `?lookupKey=&deviceId=` | 按唯一 `lookupKey` 读取原图、合成图及编辑图层详情（`ImageAssetDetail`） |
+| `GET /images/:id` | 可选 `?deviceId=` | 读取指定资产详情（校验 `assetId` 格式、`deviceId` 与 `allowedRoots`） |
+| `GET /sessions/:id/images` | 可选 `?deviceId=` | 返回 `{assets, taskImages}` 快照供会话历史、`@` 引用与侧面板重载恢复 |
+
+- **设备策略与元数据**：`createServer({ device })` 支持配置当前服务端设备标识、名称、平台、模式与 `allowedRoots`；对带有 `deviceId` 的工作区与图片请求进行归属及根目录边界校验（不匹配或越界返回 `403`），并在读取带 `?includeMetadata=1` 的工作区图片及保存图片资产时解析 Git 主仓库、当前 `worktree` 根路径及分支元数据。
+- **独占资源清理**：`POST /sessions/:id/prompts` 为带 `assetId` 的图片写入 `session_task_images` 绑定并关联会话；调用 `POST /sessions/:id/delete` 删除会话时，会同步清理不再被其他会话引用的独占 `<dataDir>/image-assets/<assetId>/` 目录。

@@ -1,5 +1,11 @@
 import { z } from 'zod';
-import type { EventRecord, TaskRecord, TaskStatus } from './domain.js';
+import {
+  imageSourceMetadataSchema,
+  type EventRecord,
+  type ImageSourceMetadata,
+  type TaskRecord,
+  type TaskStatus,
+} from './domain.js';
 
 const taskSchema = z.object({
   id: z.string(),
@@ -351,20 +357,42 @@ export function isPending(task: Pick<TaskRecord, 'status'>): boolean {
 export interface FileReference {
   path: string;
   content: string;
+  kind?: 'text' | 'image';
+  mimeType?: string;
+  assetId?: string;
+  metadata?: ImageSourceMetadata;
 }
 const referencePromptStart = '<echora_prompt>\n';
 const referencePromptEnd = '\n</echora_prompt>';
+const referenceItemSchema = z
+  .object({
+    path: z.string(),
+    content: z.string(),
+    kind: z.enum(['text', 'image']).optional(),
+    mimeType: z.string().optional(),
+    assetId: z.string().optional(),
+    metadata: imageSourceMetadataSchema.optional(),
+  })
+  .strict();
 const referencePromptSchema = z
   .object({
     prompt: z.string(),
-    references: z.array(z.object({ path: z.string(), content: z.string() }).strict()),
+    references: z.array(referenceItemSchema),
   })
   .strict();
 
 export function promptWithReferences(text: string, references: FileReference[]): string {
   const prompt = text.trim();
   if (!references.length) return prompt;
-  return `${referencePromptStart}${JSON.stringify({ prompt, references })}${referencePromptEnd}`;
+  const sanitized = references.map((reference) => ({
+    path: reference.path,
+    content: reference.content,
+    ...(reference.kind !== undefined ? { kind: reference.kind } : {}),
+    ...(reference.mimeType !== undefined ? { mimeType: reference.mimeType } : {}),
+    ...(reference.assetId !== undefined ? { assetId: reference.assetId } : {}),
+    ...(reference.metadata !== undefined ? { metadata: reference.metadata } : {}),
+  }));
+  return `${referencePromptStart}${JSON.stringify({ prompt, references: sanitized })}${referencePromptEnd}`;
 }
 
 export function decodePromptWithReferences(text: string): {

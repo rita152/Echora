@@ -217,9 +217,12 @@ export class Runtime {
         }
         await this.drains.get(id)?.catch(() => undefined);
       }
+      const exclusiveAssetIds = this.store.listSessionExclusiveImageAssetIds(ids);
       const deletedIds = this.store.deleteSession(sessionId);
-      await Promise.allSettled(deletedIds.map(id =>
-        rm(join(this.dataDir, 'sessions', id), { recursive: true, force: true })));
+      await Promise.allSettled([
+        ...deletedIds.map(id => rm(join(this.dataDir, 'sessions', id), { recursive: true, force: true })),
+        ...exclusiveAssetIds.map(id => rm(join(this.dataDir, 'image-assets', id), { recursive: true, force: true })),
+      ]);
       return deletedIds;
     } finally {
       for (const id of ids) this.deletingSessions.delete(id);

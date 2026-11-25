@@ -1,16 +1,37 @@
 import Fastify from 'fastify';
 import { timingSafeEqual, randomBytes } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import { resolve, join, dirname, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setImmediate as yieldToServer } from 'node:timers/promises';
 import { z, ZodError } from 'zod';
 import { Store } from './store.js';
 import { Runtime } from './runtime.js';
-import { defaultContinuePrompt, thinkingLevelSchema, type EventRecord } from './domain.js';
+import {
+  defaultContinuePrompt,
+  imageAnnotationSchema,
+  imageCommentSchema,
+  imageDeviceMetadataSchema,
+  imageSourceOriginSchema,
+  imageWorktreeMetadataSchema,
+  thinkingLevelSchema,
+  type EventRecord,
+} from './domain.js';
 import { HttpError, errorMessage } from './errors.js';
 import { acquireServerLock } from './server-lock.js';
-import { resolveExistingDirectory, workspaceDiff, workspaceFile, workspaceSearch, workspaceSummary, workspaceTree, workspaceSave } from './workspace.js';
+import {
+  assertDeviceDirectoryAccess,
+  workspaceDiff,
+  workspaceFile,
+  workspaceFileWithMetadata,
+  workspaceSearch,
+  workspaceSummary,
+  workspaceTree,
+  workspaceSave,
+  type ServerDevicePolicy,
+} from './workspace.js';
+import { ImageAssetService } from './image-assets.js';
 import { Terminals } from './terminal.js';
 import { Accounts } from './account.js';
 import { ConversationProjector, updatesConversationList, type ConversationHistory } from './conversation.js';
@@ -30,25 +51,59 @@ const client = z.object({ clientId: identifier });
 const cursor = z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const workspaceCwdSchema = z.string().min(1).max(32_768)
   .refine(path => isAbsolute(path) && !path.includes('\0'), 'cwd must be an absolute local directory');
-const workspaceInput = z.object({ cwd: workspaceCwdSchema });
-const workspaceTreeQuery = z.object({ path: z.string().max(32_768).default('') });
-const workspaceFileQuery = z.object({ path: z.string().min(1).max(32_768) });
-const workspaceSearchQuery = z.object({ q: z.string().max(200).default('') });
+const deviceIdSchema = z.string().min(1).max(200);
+const assetIdSchema = z.string().regex(/^(?!\.\.?$)[A-Za-z0-9._-]{1,200}$/, 'Invalid image asset id');
+const workspaceInput = z.object({ cwd: workspaceCwdSchema, deviceId: deviceIdSchema.optional() });
+const workspaceTreeQuery = z.object({ path: z.string().max(32_768).default(''), deviceId: deviceIdSchema.optional() });
+const workspaceFileQuery = z.object({
+  path: z.string().min(1).max(32_768),
+  includeMetadata: z.enum(['0', '1', 'true', 'false']).optional(),
+  deviceId: deviceIdSchema.optional(),
+});
+const workspaceSearchQuery = z.object({ q: z.string().max(200).default(''), deviceId: deviceIdSchema.optional() });
 const workspaceSaveBody = z.object({
   path: z.string().min(1).max(32_768),
   content: z.string().max(2 * 1024 * 1024),
   expectedContent: z.string().max(2 * 1024 * 1024),
 });
-async function parseWorkspaceDirectory(cwd: string): Promise<string> {
-  return resolveExistingDirectory(cwd, cause => {
-    const code = (cause as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT') return new HttpError(404, 'Workspace directory not found');
-    if (code === 'ENOTDIR') return new HttpError(400, 'cwd must be a directory');
-    if (code === 'EACCES' || code === 'EPERM') return new HttpError(403, 'Cannot read workspace directory');
-    if (code === 'ELOOP') return new HttpError(400, 'Workspace directory contains a symbolic link loop');
-    if (code === 'ENAMETOOLONG') return new HttpError(400, 'Workspace directory path is too long');
-    return cause;
-  });
+const partialImageMetadataSchema = z.object({
+  origin: imageSourceOriginSchema.optional(),
+  device: imageDeviceMetadataSchema.optional(),
+  cwd: z.string().max(32_768).nullable().optional(),
+  worktree: imageWorktreeMetadataSchema.nullable().optional(),
+  path: z.string().max(32_768).nullable().optional(),
+  sourceUrl: z.string().max(32_768).nullable().optional(),
+}).strict();
+const saveImageAssetBody = z.object({
+  id: assetIdSchema.optional(),
+  lookupKey: z.string().min(1).max(1000).nullable().optional(),
+  sessionId: z.uuid().nullable().optional(),
+  name: z.string().trim().min(1).max(500),
+  originalDataUrl: z.string().min(1).max(64 * 1024 * 1024),
+  compositeDataUrl: z.string().min(1).max(64 * 1024 * 1024).optional(),
+  annotations: z.array(imageAnnotationSchema).max(5_000).default([]),
+  comments: z.array(imageCommentSchema).max(1_000).default([]),
+  metadata: partialImageMetadataSchema.optional(),
+  deviceId: deviceIdSchema.optional(),
+}).strict();
+const patchImageAssetBody = z.object({
+  sessionId: z.uuid().nullable().optional(),
+  name: z.string().trim().min(1).max(500).optional(),
+  compositeDataUrl: z.string().min(1).max(64 * 1024 * 1024).optional(),
+  annotations: z.array(imageAnnotationSchema).max(5_000),
+  comments: z.array(imageCommentSchema).max(1_000),
+  metadata: partialImageMetadataSchema.optional(),
+  deviceId: deviceIdSchema.optional(),
+}).strict();
+
+function mapWorkspaceDirectoryError(cause: unknown): unknown {
+  const code = (cause as NodeJS.ErrnoException).code;
+  if (code === 'ENOENT') return new HttpError(404, 'Workspace directory not found');
+  if (code === 'ENOTDIR') return new HttpError(400, 'cwd must be a directory');
+  if (code === 'EACCES' || code === 'EPERM') return new HttpError(403, 'Cannot read workspace directory');
+  if (code === 'ELOOP') return new HttpError(400, 'Workspace directory contains a symbolic link loop');
+  if (code === 'ENAMETOOLONG') return new HttpError(400, 'Workspace directory path is too long');
+  return cause;
 }
 const sessionInput = z.object({
   cwd: workspaceCwdSchema,
@@ -67,11 +122,21 @@ export interface ServerOptions {
   logger?: boolean;
   githubApiBaseUrl?: string;
   githubPollIntervalMs?: number;
+  device?: Partial<ServerDevicePolicy>;
 }
 
 export async function createServer(options: ServerOptions) {
   const dataDir = resolve(options.dataDir);
   await mkdir(dataDir, { recursive: true, mode: 0o700 });
+  const serverDevice: ServerDevicePolicy = {
+    id: options.device?.id ?? 'local',
+    name: options.device?.name ?? hostname(),
+    platform: options.device?.platform ?? process.platform,
+    mode: options.device?.mode ?? 'local',
+    ...(options.device?.allowedRoots ? { allowedRoots: options.device.allowedRoots } : {}),
+  };
+  const parseWorkspaceDirectory = (cwd: string, requestedDeviceId?: string) =>
+    assertDeviceDirectoryAccess(cwd, serverDevice, requestedDeviceId, mapWorkspaceDirectoryError);
   const sdkVersion = await installedSdkVersion();
   const release = acquireServerLock(dataDir);
   let store: Store;
@@ -84,6 +149,7 @@ export async function createServer(options: ServerOptions) {
     throw new Error('Server token must contain at least 32 characters');
   }
   const runtime = new Runtime(store, dataDir, resolve(options.agentDir));
+  const imageAssets = new ImageAssetService(store, dataDir, serverDevice);
   const app = Fastify({ logger: options.logger ?? false, bodyLimit: 4 * 1024 * 1024, requestTimeout: 30_000 });
   const streams = new Set<() => void>();
   const terminals = new Terminals(store, event => { runtime.events.emit(event.sessionId, event); });
@@ -96,6 +162,12 @@ export async function createServer(options: ServerOptions) {
   const githubSync = new GitHubSyncService(store, runtime, githubCredentials, githubClient, {
     pollIntervalMs: options.githubPollIntervalMs
       ?? (envPollMs !== undefined && Number.isFinite(envPollMs) ? envPollMs : undefined),
+    device: {
+      id: serverDevice.id,
+      name: serverDevice.name,
+      platform: serverDevice.platform,
+      mode: serverDevice.mode,
+    },
   });
 
   app.addHook('onRequest', async (request) => {
@@ -123,7 +195,17 @@ export async function createServer(options: ServerOptions) {
   app.setNotFoundHandler((_request, reply) => reply.code(404).send({ error: 'Route not found' }));
 
   app.get('/health', async () => ({
-    status: 'ok', apiVersion: SERVER_API_VERSION, mode: 'local', sdk: '@earendil-works/pi-coding-agent', sdkVersion,
+    status: 'ok',
+    apiVersion: SERVER_API_VERSION,
+    mode: serverDevice.mode,
+    device: {
+      id: serverDevice.id,
+      name: serverDevice.name,
+      platform: serverDevice.platform,
+      mode: serverDevice.mode,
+    },
+    sdk: '@earendil-works/pi-coding-agent',
+    sdkVersion,
   }));
   app.get('/account', async () => accounts.snapshot());
   app.post('/account/login', async () => accounts.startLogin());
@@ -283,29 +365,62 @@ export async function createServer(options: ServerOptions) {
   });
   app.get('/workspace/search', async request => {
     const input = workspaceInput.extend(workspaceSearchQuery.shape).strict().parse(request.query);
-    return workspaceSearch(await parseWorkspaceDirectory(input.cwd), input.q);
+    return workspaceSearch(await parseWorkspaceDirectory(input.cwd, input.deviceId), input.q);
   });
   app.get('/workspace/tree', async request => {
     const input = workspaceInput.extend(workspaceTreeQuery.shape).strict().parse(request.query);
-    return workspaceTree(await parseWorkspaceDirectory(input.cwd), input.path);
+    return workspaceTree(await parseWorkspaceDirectory(input.cwd, input.deviceId), input.path);
   });
   app.get('/workspace/summary', async request => {
     const input = workspaceInput.strict().parse(request.query);
-    return workspaceSummary(await parseWorkspaceDirectory(input.cwd));
+    return workspaceSummary(await parseWorkspaceDirectory(input.cwd, input.deviceId));
   });
   app.get('/workspace/file', async request => {
     const input = workspaceInput.extend(workspaceFileQuery.shape).strict().parse(request.query);
-    return workspaceFile(await parseWorkspaceDirectory(input.cwd), input.path);
+    const directory = await parseWorkspaceDirectory(input.cwd, input.deviceId);
+    const includeMetadata = input.includeMetadata === '1' || input.includeMetadata === 'true';
+    return includeMetadata
+      ? workspaceFileWithMetadata(directory, input.path, serverDevice, 'workspace')
+      : workspaceFile(directory, input.path);
   });
   app.patch('/workspace/file', { bodyLimit: 12 * 1024 * 1024 }, async request => {
     const input = workspaceInput.extend(workspaceSaveBody.shape).strict().parse(request.body);
-    return workspaceSave(await parseWorkspaceDirectory(input.cwd), input.path, input.content, input.expectedContent);
+    return workspaceSave(await parseWorkspaceDirectory(input.cwd, input.deviceId), input.path, input.content, input.expectedContent);
   });
   app.patch<{ Params: { id: string } }>('/sessions/:id/workspace/file', { bodyLimit: 12 * 1024 * 1024 }, async request => {
     const session = runtime.getSession(request.params.id);
     if (session.kind === 'worker') throw new HttpError(403, 'Worker workspace is read-only');
     const input = workspaceSaveBody.strict().parse(request.body);
     return workspaceSave(session.cwd, input.path, input.content, input.expectedContent);
+  });
+  app.post('/images', { bodyLimit: 64 * 1024 * 1024 }, async request => {
+    const input = saveImageAssetBody.parse(request.body);
+    return imageAssets.save(input);
+  });
+  app.patch<{ Params: { id: string } }>('/images/:id', { bodyLimit: 64 * 1024 * 1024 }, async request => {
+    const id = assetIdSchema.parse(request.params.id);
+    const input = patchImageAssetBody.parse(request.body);
+    return imageAssets.patch(id, input);
+  });
+  app.get('/images', async request => {
+    const query = z.object({
+      lookupKey: z.string().min(1).max(1000),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.query);
+    return imageAssets.getByLookupKey(query.lookupKey, query.deviceId);
+  });
+  app.get<{ Params: { id: string } }>('/images/:id', async request => {
+    const id = assetIdSchema.parse(request.params.id);
+    const query = z.object({
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.query);
+    return imageAssets.get(id, query.deviceId);
+  });
+  app.get<{ Params: { id: string } }>('/sessions/:id/images', async request => {
+    const query = z.object({
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.query);
+    return imageAssets.listForSession(request.params.id, query.deviceId);
   });
   app.post<{ Params: { id: string } }>('/sessions/:id/delete', async request => {
     return { deletedIds: await runtime.deleteSession(request.params.id, sessionId => terminals.stopSession(sessionId)) };
@@ -339,15 +454,22 @@ export async function createServer(options: ServerOptions) {
         type: z.literal('image'),
         data: z.string().min(1),
         mimeType: z.string().regex(/^image\/(?:png|jpeg|webp|gif)$/),
+        assetId: assetIdSchema.optional(),
       }).strict()).max(8).default([]),
     }).strict().parse(request.body);
-    return reply.code(202).send(runtime.submit(
+    const task = runtime.submit(
       request.params.id,
       input.clientId,
       'prompt',
       input.text,
-      input.images,
-    ));
+      input.images.map(({ type, data, mimeType }) => ({ type, data, mimeType })),
+    );
+    const bindings = input.images.flatMap((image, ordinal) =>
+      image.assetId ? [{ ordinal, assetId: image.assetId }] : []);
+    if (bindings.length > 0) {
+      store.bindTaskImageAssets(request.params.id, task.id, bindings);
+    }
+    return reply.code(202).send(task);
   });
   app.post<{ Params: { id: string } }>('/sessions/:id/continue', async (request, reply) => {
     const input = client.extend({ text: z.string().trim().min(1).max(1_000_000).optional() }).strict().parse(request.body);
@@ -369,20 +491,28 @@ export async function createServer(options: ServerOptions) {
   app.get<{ Params: { id: string } }>('/sessions/:id/workspace/tree', async request => {
     const session = runtime.getSession(request.params.id);
     const input = workspaceTreeQuery.strict().parse(request.query);
+    await parseWorkspaceDirectory(session.cwd, input.deviceId);
     return workspaceTree(session.cwd, input.path);
   });
   app.get<{ Params: { id: string } }>('/sessions/:id/workspace/summary', async request => {
     const session = runtime.getSession(request.params.id);
+    const input = z.object({ deviceId: deviceIdSchema.optional() }).strict().parse(request.query);
+    await parseWorkspaceDirectory(session.cwd, input.deviceId);
     return workspaceSummary(session.cwd);
   });
   app.get<{ Params: { id: string } }>('/sessions/:id/workspace/file', async request => {
     const session = runtime.getSession(request.params.id);
     const input = workspaceFileQuery.strict().parse(request.query);
-    return workspaceFile(session.cwd, input.path);
+    const directory = await parseWorkspaceDirectory(session.cwd, input.deviceId);
+    const includeMetadata = input.includeMetadata === '1' || input.includeMetadata === 'true';
+    return includeMetadata
+      ? workspaceFileWithMetadata(directory, input.path, serverDevice, 'workspace')
+      : workspaceFile(directory, input.path);
   });
   app.get<{ Params: { id: string } }>('/sessions/:id/workspace/search', async request => {
     const session = runtime.getSession(request.params.id);
     const input = workspaceSearchQuery.strict().parse(request.query);
+    await parseWorkspaceDirectory(session.cwd, input.deviceId);
     return workspaceSearch(session.cwd, input.q);
   });
   app.get<{ Params: { id: string } }>('/sessions/:id/workspace/diff', async request => {

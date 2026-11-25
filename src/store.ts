@@ -8,6 +8,10 @@ import type {
   GitHubChecksSummary,
   GitHubLinkSource,
   GitHubSessionLinkRecord,
+  ImageAnnotation,
+  ImageAssetSummary,
+  ImageComment,
+  ImageSourceMetadata,
   ModelSelection,
   SessionRecord,
   TaskRecord,
@@ -171,6 +175,70 @@ function linkSourcePriority(source: GitHubLinkSource): number {
   return 1;
 }
 
+export interface StoredImageAssetRow {
+  id: string;
+  lookupKey: string | null;
+  sessionId: string | null;
+  name: string;
+  originalMimeType: string;
+  originalFile: string;
+  compositeMimeType: string;
+  compositeFile: string;
+  annotations: ImageAnnotation[];
+  comments: ImageComment[];
+  metadata: ImageSourceMetadata;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpsertImageAssetInput {
+  id: string;
+  lookupKey?: string | null;
+  sessionId?: string | null;
+  name: string;
+  originalMimeType?: string;
+  originalFile?: string;
+  compositeMimeType: string;
+  compositeFile: string;
+  annotations: ImageAnnotation[];
+  comments: ImageComment[];
+  metadata: ImageSourceMetadata;
+}
+
+function imageAssetRowFromDb(row: Row): StoredImageAssetRow {
+  return {
+    id: row.id as string,
+    lookupKey: row.lookup_key as string | null,
+    sessionId: row.session_id as string | null,
+    name: row.name as string,
+    originalMimeType: row.original_mime_type as string,
+    originalFile: row.original_file as string,
+    compositeMimeType: row.composite_mime_type as string,
+    compositeFile: row.composite_file as string,
+    annotations: JSON.parse(row.annotations_json as string) as ImageAnnotation[],
+    comments: JSON.parse(row.comments_json as string) as ImageComment[],
+    metadata: JSON.parse(row.metadata_json as string) as ImageSourceMetadata,
+    createdAt: row.created_at as string,
+    updatedAt: row.updated_at as string,
+  };
+}
+
+export function toImageAssetSummary(row: StoredImageAssetRow): ImageAssetSummary {
+  return {
+    id: row.id,
+    lookupKey: row.lookupKey,
+    sessionId: row.sessionId,
+    name: row.name,
+    originalMimeType: row.originalMimeType,
+    compositeMimeType: row.compositeMimeType,
+    annotations: row.annotations,
+    comments: row.comments,
+    metadata: row.metadata,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
 export class Store {
   private readonly db: DatabaseSync;
 
@@ -181,7 +249,7 @@ export class Store {
       this.db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()!.user_version);
       if (version === 0) this.createSchema();
-      else if (version < 1 || version > 8) {
+      else if (version < 1 || version > 9) {
         throw new Error(`Unsupported database schema version: ${version}`);
       }
       if (version < 2) this.migrateDesktopSchema();
@@ -191,12 +259,44 @@ export class Store {
       if (version < 6) this.migrateTaskTitles();
       if (version < 7) this.migrateSearchIndex();
       if (version < 8) this.migrateGitHubLinks();
+      if (version < 9) this.migrateImageAssets();
       this.db.function('has_visible_text', { deterministic: true },
         value => typeof value === 'string' && /\S/.test(value) ? 1 : 0);
     } catch (error) {
       this.db.close();
       throw error;
     }
+  }
+
+  private migrateImageAssets(): void {
+    this.transaction(() => {
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS image_assets (
+          id TEXT PRIMARY KEY,
+          lookup_key TEXT UNIQUE,
+          session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          original_mime_type TEXT NOT NULL,
+          original_file TEXT NOT NULL,
+          composite_mime_type TEXT NOT NULL,
+          composite_file TEXT NOT NULL,
+          annotations_json TEXT NOT NULL,
+          comments_json TEXT NOT NULL,
+          metadata_json TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS image_assets_session ON image_assets(session_id, updated_at DESC);
+        CREATE TABLE IF NOT EXISTS session_task_images (
+          task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+          ordinal INTEGER NOT NULL,
+          asset_id TEXT NOT NULL REFERENCES image_assets(id) ON DELETE CASCADE,
+          PRIMARY KEY (task_id, ordinal)
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS session_task_images_asset ON session_task_images(asset_id);
+        PRAGMA user_version = 9;
+      `);
+    });
   }
 
   private migrateGitHubLinks(): void {
@@ -504,6 +604,15 @@ export class Store {
       if (deletedIds.length) {
         const placeholders = deletedIds.map(() => '?').join(', ');
         this.db.prepare(`DELETE FROM search_fts WHERE session_id IN (${placeholders})`).run(...deletedIds);
+        this.db.prepare(`DELETE FROM session_task_images WHERE task_id IN (SELECT id FROM tasks WHERE session_id IN (${placeholders}))`).run(...deletedIds);
+        this.db.prepare(`DELETE FROM image_assets
+          WHERE session_id IN (${placeholders})
+            AND id NOT IN (
+              SELECT sti.asset_id FROM session_task_images sti
+              JOIN tasks t ON t.id = sti.task_id
+              WHERE t.session_id NOT IN (${placeholders})
+            )`).run(...deletedIds, ...deletedIds);
+        this.db.prepare(`UPDATE image_assets SET session_id = NULL WHERE session_id IN (${placeholders})`).run(...deletedIds);
       }
       for (const sessionId of deletedIds) {
         this.db.prepare('DELETE FROM github_links WHERE session_id = ?').run(sessionId);
@@ -1049,5 +1158,140 @@ export class Store {
       WHERE id = ? AND session_id = ? AND unlinked = 0`)
       .run(new Date().toISOString(), linkId, sessionId);
     return result.changes === 1;
+  }
+
+  getImageAssetRow(id: string): StoredImageAssetRow | undefined {
+    const row = this.db.prepare('SELECT * FROM image_assets WHERE id = ?').get(id);
+    return row ? imageAssetRowFromDb(row) : undefined;
+  }
+
+  getImageAssetRowByLookupKey(lookupKey: string): StoredImageAssetRow | undefined {
+    const row = this.db.prepare('SELECT * FROM image_assets WHERE lookup_key = ?').get(lookupKey);
+    return row ? imageAssetRowFromDb(row) : undefined;
+  }
+
+  upsertImageAsset(input: UpsertImageAssetInput): StoredImageAssetRow {
+    return this.transaction(() => {
+      const lookupKey = input.lookupKey ?? null;
+      const byId = this.db.prepare('SELECT * FROM image_assets WHERE id = ?').get(input.id);
+      const byLookup = !byId && lookupKey
+        ? this.db.prepare('SELECT * FROM image_assets WHERE lookup_key = ?').get(lookupKey)
+        : undefined;
+      const existingRow = byId ?? byLookup;
+      const now = new Date().toISOString();
+
+      if (!existingRow) {
+        if (!input.originalMimeType || !input.originalFile) {
+          throw new Error('New image asset requires original image data');
+        }
+        this.db.prepare(`INSERT INTO image_assets (
+          id, lookup_key, session_id, name,
+          original_mime_type, original_file,
+          composite_mime_type, composite_file,
+          annotations_json, comments_json, metadata_json,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+          input.id,
+          lookupKey,
+          input.sessionId ?? null,
+          input.name,
+          input.originalMimeType,
+          input.originalFile,
+          input.compositeMimeType,
+          input.compositeFile,
+          JSON.stringify(input.annotations),
+          JSON.stringify(input.comments),
+          JSON.stringify(input.metadata),
+          now,
+          now,
+        );
+        return imageAssetRowFromDb(this.db.prepare('SELECT * FROM image_assets WHERE id = ?').get(input.id)!);
+      }
+
+      const existing = imageAssetRowFromDb(existingRow);
+      const nextSessionId = existing.sessionId ?? input.sessionId ?? null;
+      const nextLookupKey = existing.lookupKey ?? lookupKey;
+      this.db.prepare(`UPDATE image_assets SET
+        lookup_key = ?,
+        session_id = ?,
+        name = ?,
+        composite_mime_type = ?,
+        composite_file = ?,
+        annotations_json = ?,
+        comments_json = ?,
+        metadata_json = ?,
+        updated_at = ?
+        WHERE id = ?`).run(
+        nextLookupKey,
+        nextSessionId,
+        input.name,
+        input.compositeMimeType,
+        input.compositeFile,
+        JSON.stringify(input.annotations),
+        JSON.stringify(input.comments),
+        JSON.stringify(input.metadata),
+        now,
+        existing.id,
+      );
+      return imageAssetRowFromDb(this.db.prepare('SELECT * FROM image_assets WHERE id = ?').get(existing.id)!);
+    });
+  }
+
+  bindTaskImageAssets(
+    sessionId: string,
+    taskId: string,
+    bindings: ReadonlyArray<{ ordinal: number; assetId: string }>,
+  ): void {
+    if (!bindings.length) return;
+    this.transaction(() => {
+      const insert = this.db.prepare(`INSERT INTO session_task_images (task_id, ordinal, asset_id)
+        VALUES (?, ?, ?) ON CONFLICT(task_id, ordinal) DO UPDATE SET asset_id = excluded.asset_id`);
+      const claimSession = this.db.prepare(`UPDATE image_assets SET session_id = ? WHERE id = ? AND session_id IS NULL`);
+      for (const binding of bindings) {
+        if (!this.db.prepare('SELECT 1 FROM image_assets WHERE id = ?').get(binding.assetId)) continue;
+        insert.run(taskId, binding.ordinal, binding.assetId);
+        claimSession.run(sessionId, binding.assetId);
+      }
+    });
+  }
+
+  listSessionImageAssetRows(sessionId: string): StoredImageAssetRow[] {
+    return this.db.prepare(`
+      SELECT DISTINCT ia.*
+      FROM image_assets ia
+      LEFT JOIN session_task_images sti ON sti.asset_id = ia.id
+      LEFT JOIN tasks t ON t.id = sti.task_id
+      WHERE ia.session_id = ? OR t.session_id = ?
+      ORDER BY ia.updated_at DESC, ia.id
+    `).all(sessionId, sessionId).map(imageAssetRowFromDb);
+  }
+
+  listSessionTaskImages(sessionId: string): Array<{ taskId: string; ordinal: number; assetId: string }> {
+    return this.db.prepare(`
+      SELECT sti.task_id, sti.ordinal, sti.asset_id
+      FROM session_task_images sti
+      JOIN tasks t ON t.id = sti.task_id
+      WHERE t.session_id = ?
+      ORDER BY t.created_at, sti.ordinal
+    `).all(sessionId).map(row => ({
+      taskId: row.task_id as string,
+      ordinal: row.ordinal as number,
+      assetId: row.asset_id as string,
+    }));
+  }
+
+  listSessionExclusiveImageAssetIds(sessionIds: ReadonlySet<string>): string[] {
+    const ids = [...sessionIds];
+    if (!ids.length) return [];
+    const placeholders = ids.map(() => '?').join(', ');
+    return this.db.prepare(`
+      SELECT id FROM image_assets
+      WHERE session_id IN (${placeholders})
+        AND id NOT IN (
+          SELECT sti.asset_id FROM session_task_images sti
+          JOIN tasks t ON t.id = sti.task_id
+          WHERE t.session_id NOT IN (${placeholders})
+        )
+    `).all(...ids, ...ids).map(row => row.id as string);
   }
 }

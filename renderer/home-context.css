@@ -31,6 +31,11 @@
   background: #282828;
 }
 
+.home-page .composer-wrap:has(.workspace-picker, .suggestions) .home-utilities {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .home-context-toolbar {
   position: relative;
   z-index: 1;

@@ -1,41 +1,8 @@
-export interface ImagePoint {
-  x: number;
-  y: number;
-}
+import type { ImageAnnotation, ImageComment, ImagePoint } from '../src/domain.js';
+import type { SupportedImageMimeType } from './model.js';
 
-export type Annotation =
-  | {
-      id: string;
-      kind: 'stroke';
-      color: string;
-      width: number;
-      points: ImagePoint[];
-    }
-  | {
-      id: string;
-      kind: 'text';
-      color: string;
-      width: number;
-      x: number;
-      y: number;
-      text: string;
-    }
-  | {
-      id: string;
-      kind: 'shape';
-      color: string;
-      width: number;
-      shape: 'line' | 'arrow' | 'rectangle' | 'ellipse' | 'triangle' | 'diamond' | 'star' | 'heart';
-      start: ImagePoint;
-      end: ImagePoint;
-    };
-
-export interface ImageComment {
-  id: string;
-  x: number;
-  y: number;
-  text: string;
-}
+export type { ImageAnnotation, ImageComment, ImagePoint };
+export type Annotation = ImageAnnotation;
 
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -581,4 +548,139 @@ export async function flattenImage(
     context.drawImage(overlay, 0, 0);
   }
   return canvas.toDataURL('image/png');
+}
+
+export function annotationsEqual(left: readonly Annotation[], right: readonly Annotation[]): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index++) {
+    const a = left[index]!;
+    const b = right[index]!;
+    if (a.id !== b.id || a.kind !== b.kind || a.color !== b.color || a.width !== b.width) return false;
+    if (a.kind === 'stroke' && b.kind === 'stroke') {
+      if (a.points.length !== b.points.length) return false;
+      for (let p = 0; p < a.points.length; p++) {
+        if (a.points[p]!.x !== b.points[p]!.x || a.points[p]!.y !== b.points[p]!.y) return false;
+      }
+    } else if (a.kind === 'text' && b.kind === 'text') {
+      if (a.x !== b.x || a.y !== b.y || a.text !== b.text) return false;
+    } else if (a.kind === 'shape' && b.kind === 'shape') {
+      if (a.shape !== b.shape || a.start.x !== b.start.x || a.start.y !== b.start.y || a.end.x !== b.end.x || a.end.y !== b.end.y) {
+        return false;
+      }
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function commentsEqual(left: readonly ImageComment[], right: readonly ImageComment[]): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index++) {
+    const a = left[index]!;
+    const b = right[index]!;
+    if (a.id !== b.id || a.x !== b.x || a.y !== b.y || a.text !== b.text) return false;
+  }
+  return true;
+}
+
+const persistedDataUrlPattern = /^data:(image\/(?:png|jpeg|webp|gif|avif));base64,([A-Za-z0-9+/=]+)$/i;
+const promptDataUrlPattern = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i;
+const maximumComposerImageDataUrlLength = 2_800_000;
+
+export async function ensureDataUrl(
+  src: string,
+  _fallbackMimeType = 'image/png',
+): Promise<{ dataUrl: string; mimeType: string }> {
+  const existing = persistedDataUrlPattern.exec(src);
+  if (existing) {
+    return { dataUrl: src, mimeType: existing[1]!.toLowerCase() };
+  }
+  const image = await loadImage(src);
+  const canvas = document.createElement('canvas');
+  canvas.width = image.naturalWidth;
+  canvas.height = image.naturalHeight;
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('无法创建图片画布');
+  context.drawImage(image, 0, 0);
+  try {
+    const dataUrl = canvas.toDataURL('image/png');
+    return { dataUrl, mimeType: 'image/png' };
+  } catch (cause) {
+    throw new Error(`无法读取或导出该图片：${String(cause)}`);
+  }
+}
+
+export async function fitImageForComposer(
+  src: string,
+): Promise<{ dataUrl: string; mimeType: SupportedImageMimeType; data: string }> {
+  const direct = promptDataUrlPattern.exec(src);
+  if (direct && src.length <= maximumComposerImageDataUrlLength) {
+    return {
+      dataUrl: src,
+      mimeType: direct[1]!.toLowerCase() as SupportedImageMimeType,
+      data: direct[2]!,
+    };
+  }
+  const image = await loadImage(src);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, image.naturalWidth);
+  canvas.height = Math.max(1, image.naturalHeight);
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  if (!context) throw new Error('无法创建图片画布');
+  context.drawImage(image, 0, 0);
+  const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+  let opaque = true;
+  for (let index = 3; index < pixels.length; index += 4) {
+    if (pixels[index] !== 255) {
+      opaque = false;
+      break;
+    }
+  }
+
+  const encode = (sourceCanvas: HTMLCanvasElement): { dataUrl: string; mimeType: SupportedImageMimeType; data: string } => {
+    const png = sourceCanvas.toDataURL('image/png');
+    if (png.length <= maximumComposerImageDataUrlLength) {
+      return {
+        dataUrl: png,
+        mimeType: 'image/png',
+        data: png.slice('data:image/png;base64,'.length),
+      };
+    }
+    if (opaque) {
+      const jpeg = sourceCanvas.toDataURL('image/jpeg', 0.9);
+      return {
+        dataUrl: jpeg,
+        mimeType: 'image/jpeg',
+        data: jpeg.slice('data:image/jpeg;base64,'.length),
+      };
+    }
+    return {
+      dataUrl: png,
+      mimeType: 'image/png',
+      data: png.slice('data:image/png;base64,'.length),
+    };
+  };
+
+  const initial = encode(canvas);
+  if (initial.dataUrl.length <= maximumComposerImageDataUrlLength) return initial;
+
+  let width = canvas.width;
+  let height = canvas.height;
+  for (;;) {
+    width = Math.max(1, Math.floor(width * 0.85));
+    height = Math.max(1, Math.floor(height * 0.85));
+    const scaled = document.createElement('canvas');
+    scaled.width = width;
+    scaled.height = height;
+    const scaledContext = scaled.getContext('2d');
+    if (!scaledContext) throw new Error('无法创建图片画布');
+    scaledContext.drawImage(canvas, 0, 0, width, height);
+    const attempt = encode(scaled);
+    if (attempt.dataUrl.length <= maximumComposerImageDataUrlLength || (width === 1 && height === 1)) {
+      return attempt;
+    }
+  }
 }

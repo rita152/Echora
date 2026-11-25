@@ -16,11 +16,14 @@ import { composerDrafts } from './composer-drafts';
 import { Conversation } from './Conversation';
 import {
   abortPendingTasks,
+  checkedPromptWithReferences,
+  collectPromptImages,
   isPending,
+  maxAttachmentImages,
   promptRequest,
   submitSessionCommand,
   type ComposerImage,
-  type FileReference,
+  type DraftFileReference,
 } from './model';
 import { CustomPage, SettingsPage } from './Pages';
 import { TasksPage, type CreateTaskInput, type CreateTaskResult } from './TasksPage';
@@ -38,9 +41,11 @@ import { HomeContextBar } from './HomeContextBar';
 import { ChatEnvironmentBar, type OpenReviewTarget } from './ChatEnvironmentBar';
 import { ImageViewer } from './ImageViewer';
 import {
+  getActiveComposerDraftKey,
   ImageViewerContext,
   isImageViewerOverlayOpen,
   registerImageViewerResource,
+  setLocalDeviceDescriptor,
   type ImageViewerResource,
 } from './image-viewer-context';
 import { assignSidebarSession, deriveSidebar, defaultSidebarPreferences, loadSidebarPreferences, moveSidebarItem, orderSidebarProjects, reconcileSidebarProjects, saveSidebarPreferences, sidebarProjectForPath, sidebarProjectName, SIDEBAR_STORAGE_KEY, type SidebarPreferences, type SidebarProject } from './sidebar-state';
@@ -57,9 +62,11 @@ function sameNavigationLocation(left: NavigationLocation | undefined, right: Nav
   return left.projectId === right.projectId && left.sectionId === right.sectionId && left.cwd === right.cwd;
 }
 
-const promptImages = (images: ReadonlyArray<{ dataUrl: string }>) => images.flatMap(image => {
+const promptImages = (images: ReadonlyArray<{ dataUrl: string; assetId?: string }>) => images.flatMap(image => {
   const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,(.+)$/.exec(image.dataUrl);
-  return match ? [{ type: 'image' as const, mimeType: match[1]!, data: match[2]! }] : [];
+  return match
+    ? [{ type: 'image' as const, mimeType: match[1]!, data: match[2]!, ...(image.assetId ? { assetId: image.assetId } : {}) }]
+    : [];
 });
 
 function sameModelPreference(
@@ -291,6 +298,7 @@ export function App() {
       if (!window.echora) throw new Error('请使用 npm run desktop 启动 Electron 桌面工作台。');
       const info = await window.echora.bootstrap();
       if (sequence !== sessionRefreshSequence.current) return;
+      setLocalDeviceDescriptor(info.device);
       if (info.brandFont && ![...document.fonts].some((face) => face.family === 'Echora Brand')) {
         const brand = new FontFace(
           'Echora Brand',
@@ -573,6 +581,81 @@ export function App() {
     setPanelTab('image');
     setPanelOpen(true);
   }
+  const homeDraftKey = JSON.stringify(['home', draftProjectId, draftSectionId, projectDraftCwd]);
+  const mountedActiveComposerKey = getActiveComposerDraftKey();
+  const targetComposerDraftKey = mountedActiveComposerKey
+    ?? (selected ? (selected.kind === 'worker' ? null : selected.id) : homeDraftKey);
+
+  function addImageToComposer(image: ComposerImage, sourceResource: ImageViewerResource) {
+    const activeKey = getActiveComposerDraftKey();
+    const targetKey = activeKey
+      ?? (selected && selected.kind !== 'worker' ? selected.id : homeDraftKey);
+    const currentDraft = composerDrafts.get(targetKey);
+    if (currentDraft.pending) {
+      throw new Error('当前消息正在发送，请稍候再添加到输入区。');
+    }
+    const matchAssetId = image.assetId ?? sourceResource.assetId;
+    const existingImageIndex = currentDraft.images.findIndex(item =>
+      item.id === sourceResource.id
+      || item.id === image.id
+      || (matchAssetId !== undefined && item.assetId === matchAssetId),
+    );
+    const existingRefIndex = existingImageIndex < 0
+      ? currentDraft.references.findIndex(reference =>
+        reference.kind === 'image'
+        && ((matchAssetId !== undefined && reference.assetId === matchAssetId)
+          || reference.image?.id === sourceResource.id
+          || (sourceResource.metadata?.path && reference.path === sourceResource.metadata.path)),
+      )
+      : -1;
+
+    if (existingImageIndex >= 0) {
+      const nextImages = currentDraft.images.map((item, index) =>
+        index === existingImageIndex
+          ? {
+              ...item,
+              ...image,
+              id: item.id,
+            }
+          : item,
+      );
+      checkedPromptWithReferences(currentDraft.text, currentDraft.references, nextImages);
+      composerDrafts.update(targetKey, draft => ({ ...draft, images: nextImages }));
+    } else if (existingRefIndex >= 0) {
+      const nextReferences = currentDraft.references.map((reference, index) =>
+        index === existingRefIndex
+          ? {
+              ...reference,
+              ...(image.assetId ? { assetId: image.assetId } : {}),
+              mimeType: image.mimeType,
+              ...(image.metadata ? { metadata: image.metadata } : {}),
+              image: {
+                ...image,
+                id: reference.image?.id ?? image.id,
+              },
+            }
+          : reference,
+      );
+      checkedPromptWithReferences(currentDraft.text, nextReferences, currentDraft.images);
+      composerDrafts.update(targetKey, draft => ({ ...draft, references: nextReferences }));
+    } else {
+      if (collectPromptImages(currentDraft.references, currentDraft.images).length >= maxAttachmentImages) {
+        throw new Error(`单次最多上传 ${maxAttachmentImages} 张图片附件。`);
+      }
+      const nextImage: ComposerImage = {
+        ...image,
+        id: `img-${Date.now()}-${crypto.randomUUID().slice(0, 6)}`,
+      };
+      const nextImages = [...currentDraft.images, nextImage];
+      checkedPromptWithReferences(currentDraft.text, currentDraft.references, nextImages);
+      composerDrafts.update(targetKey, draft => ({ ...draft, images: nextImages }));
+    }
+
+    if (page !== 'chat' && !activeKey) {
+      setPage('chat');
+      setImageViewerResource(null);
+    }
+  }
   function openPanelTab(tab: Exclude<PanelTab, 'image'>) {
     setPanelTab(tab);
     setPanelTabRequest({ tab, id: ++panelRequestSequence.current });
@@ -591,7 +674,7 @@ export function App() {
       setError(String(cause));
     }
   }
-  async function submit(text: string, references: FileReference[], images: ComposerImage[]) {
+  async function submit(text: string, references: DraftFileReference[], images: ComposerImage[]) {
     if (!selected || !bootstrap) return;
     const command = await submitSessionCommand(selected.id, bootstrap.clientId, text, references, images);
     if (command === 'new') {
@@ -696,7 +779,7 @@ export function App() {
   }
   async function submitHome(
     text: string,
-    references: FileReference[],
+    references: DraftFileReference[],
     images: ComposerImage[],
     preference?: ComposerModelPreference,
   ) {
@@ -1097,6 +1180,9 @@ export function App() {
               entries={feed.entries}
               loading={feed.loading}
               runningTaskId={runningTaskId(feed.tasks)}
+              sessionId={selected.id}
+              sessionCwd={selected.cwd}
+              readOnly={selected.kind === 'worker'}
             />
             <Composer
               key={`composer:${selected.id}`}
@@ -1116,10 +1202,11 @@ export function App() {
           session={selected ?? { id: `draft:${workspaceCwd}`, cwd: workspaceCwd, kind: 'draft' }}
           sessions={sessions} clientId={bootstrap.clientId} tab={panelTab} tabRequest={panelTabRequest} setTab={setPanelTab}
           onTabRequestHandled={id => setPanelTabRequest(current => current?.id === id ? null : current)}
-          browserVisible={!newSession && !searchOpen && !sidebarOverlayOpen}
+          browserVisible={!newSession && !searchOpen && !sidebarOverlayOpen && !imageViewerResource}
           requestedFile={selected ? (requestedFile?.sessionId === selected.id ? requestedFile : null) : draftFile?.cwd === workspaceCwd ? draftFile : null}
           imageRequest={panelImageRequest}
           onImageRequestHandled={id => setPanelImageRequest(current => current?.requestId === id ? null : current)}
+          onAddToComposer={targetComposerDraftKey ? addImageToComposer : undefined}
           showRepository={environmentShowRepository}
           showPullRequest={environmentShowPullRequest}
           lastGitHubUpdateId={feed.lastGitHubUpdateId}
@@ -1159,6 +1246,7 @@ export function App() {
         resource={imageViewerResource}
         onClose={() => setImageViewerResource(null)}
         onOpenSidePanel={page === 'chat' ? openImageInPanel : undefined}
+        onAddToComposer={targetComposerDraftKey ? addImageToComposer : undefined}
       />
     )}
     </ImageViewerContext.Provider>

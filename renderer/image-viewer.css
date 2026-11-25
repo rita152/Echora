@@ -671,6 +671,11 @@
 .image-viewer-toolbar-items:not(.annotation) > :nth-child(1) { width: 68px; }
 .image-viewer-toolbar-items:not(.annotation) > :nth-child(2) { width: 90px; }
 
+.image-viewer-tool.image-viewer-tool-extra {
+  width: auto;
+  padding: 0 10px;
+}
+
 .image-viewer-tool.compact,
 .image-viewer-icon-button.compact {
   width: 36px;
@@ -826,8 +831,39 @@
 .image-viewer-file-menu {
   top: calc(100% + 6px);
   left: 0;
-  width: 220px;
+  width: 248px;
   min-height: 40px;
+}
+
+.image-viewer-menu-metadata {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 2px 8px 6px;
+}
+
+.image-viewer-meta-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.image-viewer-meta-row > span {
+  flex: none;
+  color: rgba(223, 223, 223, .55);
+}
+
+.image-viewer-meta-row > strong {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 450;
+  color: rgba(223, 223, 223, .88);
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .image-viewer-colors {
