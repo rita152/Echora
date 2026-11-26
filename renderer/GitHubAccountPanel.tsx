@@ -192,19 +192,22 @@ export function GitHubAccountPanel({
               <p>定时在后台同步评论、提交与 CI 检查状态；存在运行中检查时自动加速到 15 秒。</p>
             </div>
             <div className="reference-settings-value">
-              <select
-                className="github-refresh-select"
-                aria-label="后台自动刷新间隔"
-                value={snapshot?.autoRefreshSeconds ?? 30}
-                disabled={loading || saving}
-                onChange={event => void patchPreferences({ autoRefreshSeconds: Number(event.target.value) })}
-              >
-                {refreshOptions.map(option => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
+              <div className="reference-select-wrap">
+                <select
+                  className="github-refresh-select"
+                  aria-label="后台自动刷新间隔"
+                  value={snapshot?.autoRefreshSeconds ?? 30}
+                  disabled={loading || saving}
+                  onChange={event => void patchPreferences({ autoRefreshSeconds: Number(event.target.value) })}
+                >
+                  {refreshOptions.map(option => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+                <Icon name="chevron-down" size={12} className="reference-select-chevron" />
+              </div>
             </div>
           </div>
         </div>

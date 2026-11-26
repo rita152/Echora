@@ -1,7 +1,5 @@
 import {
   useEffect,
-  useLayoutEffect,
-  useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
@@ -391,32 +389,80 @@ interface SettingsProps {
   onOpenArchived(): void;
 }
 
+interface SettingsNavItem {
+  id: string;
+  label: string;
+  description: string;
+  icon: string;
+  keywords: string;
+}
+
 const settingsNavigation: ReadonlyArray<{
   label: string;
-  items: ReadonlyArray<{ id: string; label: string; icon: string }>;
+  items: ReadonlyArray<SettingsNavItem>;
 }> = [
   {
     label: '个人',
     items: [
-      { id: 'general', label: '常规', icon: 'settings-general-settings' },
-      { id: 'appearance', label: '外观', icon: 'settings-appearance' },
-      { id: 'agent', label: '配置', icon: 'settings-agent' },
+      {
+        id: 'general',
+        label: '常规',
+        description: '配置应用语言、后台行为与右侧环境面板显示',
+        icon: 'settings-general-settings',
+        keywords: 'general 语言 后台 归档 聊天 编辑器 排队 环境面板 仓库 拉取请求',
+      },
+      {
+        id: 'appearance',
+        label: '外观',
+        description: '切换浅色或深色主题，并调整界面与代码字号',
+        icon: 'settings-appearance',
+        keywords: 'appearance theme 主题 系统 浅色 深色 字体 字号 代码',
+      },
+      {
+        id: 'agent',
+        label: '配置',
+        description: '查看本机 Pi 模型配置、登录命令与设备数据信息',
+        icon: 'settings-agent',
+        keywords: 'agent pi 模型 认证 登录 设备 数据目录 客户端 版本',
+      },
       {
         id: 'personalization',
         label: '个性化',
+        description: '管理个人偏好与对话交互体验',
         icon: 'settings-personalization',
+        keywords: 'personalization 偏好 习惯',
       },
     ],
   },
   {
     label: '集成',
-    items: [{ id: 'plugins', label: '插件', icon: 'settings-plugins-settings' }],
+    items: [
+      {
+        id: 'plugins',
+        label: '插件',
+        description: '管理当前项目的插件、技能与 MCP 服务',
+        icon: 'settings-plugins-settings',
+        keywords: 'plugins extensions skills mcp prompts 技能 提示词 模板',
+      },
+    ],
   },
   {
     label: '编码',
     items: [
-      { id: 'hooks', label: '钩子', icon: 'settings-hooks-settings' },
-      { id: 'git', label: 'Git', icon: 'settings-git-settings' },
+      {
+        id: 'hooks',
+        label: '钩子',
+        description: '查看当前项目生效的扩展与钩子行为',
+        icon: 'settings-hooks-settings',
+        keywords: 'hooks 扩展 生命周期',
+      },
+      {
+        id: 'git',
+        label: 'Git',
+        description: '配置 GitHub 账号凭据、数据接入方式与后台刷新频率',
+        icon: 'settings-git-settings',
+        keywords: 'git github token pat cli 同步 刷新 凭据 仓库',
+      },
     ],
   },
 ];
@@ -432,7 +478,7 @@ function SettingsRow({
 }) {
   return (
     <div className="reference-settings-row">
-      <div>
+      <div className="reference-settings-row-info">
         <span>{label}</span>
         {description && <p>{description}</p>}
       </div>
@@ -465,31 +511,22 @@ export function SettingsPage({
     ui: String(fontSizes.ui),
     code: String(fontSizes.code),
   }));
-  const navigation = useRef<HTMLElement>(null);
-  const [scrollbar, setScrollbar] = useState({ top: 133, height: 0 });
-  function updateNavigationScrollbar(node: HTMLElement) {
-    const trackHeight = Math.max(1, node.clientHeight - 6);
-    const height = Math.min(
-      trackHeight,
-      Math.max(24, (trackHeight * node.clientHeight) / node.scrollHeight),
-    );
-    const maxScroll = node.scrollHeight - node.clientHeight;
-    const progress = maxScroll > 0 ? node.scrollTop / maxScroll : 0;
-    setScrollbar({
-      top: node.offsetTop + 3 + (trackHeight - height) * progress,
-      height,
-    });
-  }
-  useLayoutEffect(() => {
-    const node = navigation.current!;
-    const resize = new ResizeObserver(() => updateNavigationScrollbar(node));
-    resize.observe(node);
-    updateNavigationScrollbar(node);
-    return () => resize.disconnect();
-  }, [query]);
-  const label = settingsNavigation
+  const currentItem = settingsNavigation
     .flatMap((group) => group.items)
-    .find((item) => item.id === page)!.label;
+    .find((item) => item.id === page)!;
+  const normalizedQuery = query.trim().toLowerCase();
+  const filteredNavigation = settingsNavigation
+    .map((group) => ({
+      ...group,
+      items: group.items.filter(
+        (item) =>
+          !normalizedQuery ||
+          item.label.toLowerCase().includes(normalizedQuery) ||
+          item.description.toLowerCase().includes(normalizedQuery) ||
+          item.keywords.toLowerCase().includes(normalizedQuery),
+      ),
+    }))
+    .filter((group) => group.items.length > 0);
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();
@@ -519,275 +556,316 @@ export function SettingsPage({
     <main className="reference-settings-shell" aria-label="设置">
       <aside className="reference-settings-sidebar">
         <div className="reference-settings-safe-top" />
-        <button className="reference-settings-back" onClick={onClose}>
-          <Icon name="back" />
-          返回应用
+        <div className="sidebar-brand reference-settings-brand">
+          <div className="sidebar-brand-mode" title="设置">
+            <strong>设置</strong>
+          </div>
+        </div>
+        <button type="button" className="reference-settings-back" onClick={onClose}>
+          <Icon name="back" size={16} />
+          <span>返回应用</span>
         </button>
         <label className="reference-settings-search">
-          <Icon name="search" size={18} />
+          <Icon name="search" size={15} />
           <input
             aria-label="搜索设置"
             placeholder="搜索设置…"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
           />
+          {query && (
+            <button
+              type="button"
+              className="reference-settings-search-clear"
+              aria-label="清除搜索"
+              onClick={() => setQuery('')}
+            >
+              <Icon name="close-dialog" size={12} />
+            </button>
+          )}
         </label>
-        <nav
-          className="reference-settings-navigation"
-          ref={navigation}
-          onScroll={(event) => updateNavigationScrollbar(event.currentTarget)}
-        >
-          {settingsNavigation.map((group) => (
-            <section key={group.label}>
-              <h2>{group.label}</h2>
-              {group.items
-                .filter((item) => item.label.includes(query))
-                .map((item) => (
-                  <button
-                    key={item.id}
-                    aria-current={page === item.id ? 'page' : undefined}
-                    className={page === item.id ? 'selected' : ''}
-                    onClick={() => setPage(item.id)}
-                  >
-                    <Icon name={item.icon} />
-                    {item.label}
-                  </button>
-                ))}
-            </section>
-          ))}
-        </nav>
-        <span className="reference-settings-scrollbar" style={scrollbar} aria-hidden="true" />
-      </aside>
-      <div className="reference-settings-scroll">
-        <div
-          className={`reference-settings-content ${page === 'appearance' ? 'reference-appearance-content' : ''} ${page === 'general' ? 'reference-general-content' : ''}`}
-        >
-          {page !== 'plugins' && <h1 aria-label="设置">{label}</h1>}
-          {page === 'appearance' ? (
-            <>
-              <h2 className="reference-theme-label">主题</h2>
-              <div className="reference-theme-options">
-                {(
-                  [
-                    { id: 'system', label: '系统' },
-                    { id: 'light', label: '浅色' },
-                    { id: 'dark', label: '深色' },
-                  ] as const
-                ).map((item) => (
-                  <button
-                    key={item.id}
-                    aria-label={`${item.label}主题`}
-                    aria-pressed={theme === item.id}
-                    className={theme === item.id ? 'selected' : ''}
-                    onClick={() => onThemeChange(item.id)}
-                  >
-                    <span className="reference-theme-preview">
-                      <img
-                        src={
-                          new URL(
-                            `reference/icons/settings-theme-${item.id}.svg`,
-                            window.location.href,
-                          ).href
-                        }
-                        alt=""
-                      />
-                    </span>
-                    <span>{item.label}</span>
-                  </button>
-                ))}
-              </div>
-              <div className="reference-font-settings">
-                {(
-                  [
-                    {
-                      id: 'ui',
-                      label: '界面字号',
-                      description: '调整 Echora 的基础字号',
-                      min: fontSizeRanges.ui.min,
-                      max: fontSizeRanges.ui.max,
-                    },
-                    {
-                      id: 'code',
-                      label: '代码字体大小',
-                      description: '调整聊天和差异视图中代码使用的基础字号',
-                      min: fontSizeRanges.code.min,
-                      max: fontSizeRanges.code.max,
-                    },
-                  ] as const
-                ).map((item) => (
-                  <SettingsRow key={item.id} label={item.label} description={item.description}>
-                    <input
-                      type="number"
-                      aria-label={item.label}
-                      value={fontDrafts[item.id]}
-                      min={item.min}
-                      max={item.max}
-                      onChange={(event) =>
-                        setFontDrafts((current) => ({
-                          ...current,
-                          [item.id]: event.target.value,
-                        }))
-                      }
-                      onBlur={() => commitFont(item.id, item.min, item.max)}
-                      onKeyDown={(event) => {
-                        if (event.key !== 'Enter') return;
-                        event.currentTarget.blur();
-                      }}
-                    />
-                    <span>px</span>
-                  </SettingsRow>
-                ))}
-              </div>
-            </>
-          ) : page === 'general' ? (
-            <>
-              <section className="reference-settings-section">
-                <h2>常规</h2>
-                <div className="reference-settings-card">
-                  <SettingsRow label="语言" description="应用 UI 语言">
+        <nav className="reference-settings-navigation" aria-label="设置导航">
+          {filteredNavigation.length > 0 ? (
+            filteredNavigation.map((group) => (
+              <section key={group.label}>
+                <h2>{group.label}</h2>
+                <div className="reference-settings-nav-list">
+                  {group.items.map((item) => (
                     <button
-                      className="reference-language-select"
-                      disabled
-                      aria-label="语言：简体中文"
-                      title="当前桌面界面使用简体中文"
+                      type="button"
+                      key={item.id}
+                      aria-current={page === item.id ? 'page' : undefined}
+                      className={page === item.id ? 'selected' : ''}
+                      onClick={() => setPage(item.id)}
                     >
-                      简体中文
-                      <Icon name="chevron-down" size={12} />
+                      <Icon name={item.icon} size={16} />
+                      <span className="truncate">{item.label}</span>
                     </button>
-                  </SettingsRow>
-                  <SettingsRow
-                    label="关闭窗口后在后台保留 Echora"
-                    description="会话与任务在独立 server 中继续运行；再次打开可恢复。"
-                  >
-                    <span className="reference-switch selected" aria-label="后台运行已启用" />
-                  </SettingsRow>
-                </div>
-              </section>
-              <section className="reference-settings-section">
-                <h2>聊天</h2>
-                <div className="reference-settings-card">
-                  <SettingsRow label="已归档聊天">
-                    <button className="reference-setting-pill" aria-label="管理已归档聊天" onClick={onOpenArchived}>管理</button>
-                  </SettingsRow>
-                </div>
-              </section>
-              <section className="reference-settings-section">
-                <h2>编辑器</h2>
-                <div className="reference-settings-card">
-                  <SettingsRow
-                    label="跟进处理方式"
-                    description="Agent 运行时发送新消息，将在当前任务结束后处理。"
-                  >
-                    <span className="reference-setting-pill">排队</span>
-                  </SettingsRow>
-                </div>
-              </section>
-              <section className="reference-settings-section">
-                <h2>Environment panel</h2>
-                <div className="reference-settings-card">
-                  <SettingsRow
-                    label="Open by default"
-                    description="Open the Environment panel automatically."
-                  >
-                    <button
-                      className={`reference-switch ${environmentDefaultOpen ? 'selected' : ''}`}
-                      role="switch"
-                      aria-label="Open by default"
-                      aria-checked={environmentDefaultOpen}
-                      onClick={() => onEnvironmentDefaultOpenChange(!environmentDefaultOpen)}
-                    />
-                  </SettingsRow>
-                  {[
-                    {
-                      label: 'Repository',
-                      description:
-                        'Show the GitHub repository link. The git block always stays visible.',
-                      checked: environmentShowRepository,
-                      onChange: onEnvironmentShowRepositoryChange,
-                      unavailable: undefined,
-                    },
-                    {
-                      label: 'Pull request',
-                      description: 'Show pull requests attached to this chat and their checks.',
-                      checked: environmentShowPullRequest,
-                      onChange: onEnvironmentShowPullRequestChange,
-                      unavailable: undefined,
-                    },
-                    {
-                      label: 'Editor',
-                      description: 'Show Editor view and the Open in editor picker.',
-                      checked: false,
-                      onChange: undefined,
-                      unavailable: '外部编辑器选择器将在后续阶段接入；当前可在文件标签中查看文件',
-                    },
-                  ].map((item) => (
-                    <SettingsRow key={item.label} label={item.label} description={item.description}>
-                      <button
-                        className={`reference-switch ${item.checked ? 'selected' : ''}`}
-                        role="switch"
-                        aria-label={item.label}
-                        aria-checked={item.checked}
-                        disabled={!item.onChange}
-                        title={item.unavailable}
-                        onClick={() => item.onChange?.(!item.checked)}
-                      />
-                    </SettingsRow>
                   ))}
                 </div>
               </section>
-            </>
-          ) : page === 'plugins' ? (
-            <CustomPage session={session} embedded />
-          ) : page === 'agent' ? (
-            <>
-              <section className="reference-settings-section">
-                <h2>模型与认证</h2>
-                <div className="reference-settings-card">
-                  <SettingsRow
-                    label="Pi 配置"
-                    description="创建会话时可指定 provider 与模型 ID，留空使用 Pi 默认配置。"
-                  >
-                    <span>本机</span>
-                  </SettingsRow>
-                  <SettingsRow label="订阅登录" description="在终端启动 Pi，输入 /login 完成登录。">
-                    <code>npx --no-install pi</code>
-                  </SettingsRow>
-                </div>
-              </section>
-              <section className="reference-settings-section">
-                <h2>设备与数据</h2>
-                <div className="reference-settings-card">
-                  <SettingsRow label="执行设备">
-                    <span>{bootstrap.device.name}</span>
-                  </SettingsRow>
-                  <SettingsRow label="数据目录">
-                    <code>{bootstrap.dataDir}</code>
-                  </SettingsRow>
-                  <SettingsRow label="桌面客户端 ID">
-                    <code>{bootstrap.clientId}</code>
-                  </SettingsRow>
-                  <SettingsRow label="版本">
-                    <span>Echora {bootstrap.version}</span>
-                  </SettingsRow>
-                </div>
-              </section>
-            </>
-          ) : page === 'git' ? (
-            <>
-              <GitHubAccountPanel />
-              <div className="reference-state-card">
-                Git 操作在当前项目目录执行。右侧 Diff 可查看工作区与暂存区的改动。
-              </div>
-            </>
+            ))
           ) : (
-            <div className="reference-state-card">
-              {page === 'personalization'
-                ? '个性化配置将在后续功能阶段接入。'
-                : '当前项目的扩展与钩子沿用 Pi 配置。'}
-            </div>
+            <p className="reference-settings-empty-search">没有匹配的设置项</p>
           )}
+        </nav>
+      </aside>
+      <section className="reference-settings-main" aria-label={currentItem.label}>
+        <div className="reference-settings-topbar" />
+        <div className="reference-settings-scroll">
+          <div
+            key={page}
+            className={`reference-settings-content ${page === 'appearance' ? 'reference-appearance-content' : ''} ${page === 'general' ? 'reference-general-content' : ''}`}
+          >
+            {page !== 'plugins' && (
+              <header className="reference-settings-header">
+                <h1 aria-label="设置">{currentItem.label}</h1>
+                <p>{currentItem.description}</p>
+              </header>
+            )}
+            {page === 'appearance' ? (
+              <>
+                <section className="reference-settings-section">
+                  <h2 className="reference-theme-label">主题</h2>
+                  <div className="reference-theme-options">
+                    {(
+                      [
+                        { id: 'system', label: '系统' },
+                        { id: 'light', label: '浅色' },
+                        { id: 'dark', label: '深色' },
+                      ] as const
+                    ).map((item) => (
+                      <button
+                        type="button"
+                        key={item.id}
+                        aria-label={`${item.label}主题`}
+                        aria-pressed={theme === item.id}
+                        className={theme === item.id ? 'selected' : ''}
+                        onClick={() => onThemeChange(item.id)}
+                      >
+                        <span className="reference-theme-preview">
+                          <img
+                            src={
+                              new URL(
+                                `reference/icons/settings-theme-${item.id}.svg`,
+                                window.location.href,
+                              ).href
+                            }
+                            alt=""
+                          />
+                        </span>
+                        <span className="reference-theme-name">{item.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+                <section className="reference-settings-section reference-font-settings">
+                  <h2>字体</h2>
+                  <div className="reference-settings-card">
+                    {(
+                      [
+                        {
+                          id: 'ui',
+                          label: '界面字号',
+                          description: `调整 Echora 界面的基础字号（${fontSizeRanges.ui.min}–${fontSizeRanges.ui.max} px）`,
+                          min: fontSizeRanges.ui.min,
+                          max: fontSizeRanges.ui.max,
+                        },
+                        {
+                          id: 'code',
+                          label: '代码字体大小',
+                          description: `调整对话代码块与差异视图的基础字号（${fontSizeRanges.code.min}–${fontSizeRanges.code.max} px）`,
+                          min: fontSizeRanges.code.min,
+                          max: fontSizeRanges.code.max,
+                        },
+                      ] as const
+                    ).map((item) => (
+                      <SettingsRow key={item.id} label={item.label} description={item.description}>
+                        <div className="reference-font-input-group">
+                          <input
+                            type="number"
+                            aria-label={item.label}
+                            value={fontDrafts[item.id]}
+                            min={item.min}
+                            max={item.max}
+                            onChange={(event) =>
+                              setFontDrafts((current) => ({
+                                ...current,
+                                [item.id]: event.target.value,
+                              }))
+                            }
+                            onBlur={() => commitFont(item.id, item.min, item.max)}
+                            onKeyDown={(event) => {
+                              if (event.key !== 'Enter') return;
+                              event.currentTarget.blur();
+                            }}
+                          />
+                          <span>px</span>
+                        </div>
+                      </SettingsRow>
+                    ))}
+                  </div>
+                </section>
+              </>
+            ) : page === 'general' ? (
+              <>
+                <section className="reference-settings-section">
+                  <h2>通用</h2>
+                  <div className="reference-settings-card">
+                    <SettingsRow label="语言" description="应用界面显示语言">
+                      <button
+                        type="button"
+                        className="reference-language-select"
+                        disabled
+                        aria-label="语言：简体中文"
+                        title="当前桌面界面使用简体中文"
+                      >
+                        <span>简体中文</span>
+                        <Icon name="chevron-down" size={12} />
+                      </button>
+                    </SettingsRow>
+                    <SettingsRow
+                      label="关闭窗口后在后台保留 Echora"
+                      description="会话与任务在独立 server 中继续运行，再次打开时自动恢复。"
+                    >
+                      <span className="reference-switch selected" aria-label="后台运行已启用" />
+                    </SettingsRow>
+                  </div>
+                </section>
+                <section className="reference-settings-section">
+                  <h2>聊天</h2>
+                  <div className="reference-settings-card">
+                    <SettingsRow label="已归档聊天" description="查看或恢复已归档的历史会话。">
+                      <button
+                        type="button"
+                        className="reference-setting-pill"
+                        aria-label="管理已归档聊天"
+                        onClick={onOpenArchived}
+                      >
+                        管理
+                      </button>
+                    </SettingsRow>
+                  </div>
+                </section>
+                <section className="reference-settings-section">
+                  <h2>编辑器</h2>
+                  <div className="reference-settings-card">
+                    <SettingsRow
+                      label="跟进处理方式"
+                      description="Agent 运行期间发送的新消息，将在当前任务结束后自动继续处理。"
+                    >
+                      <span className="reference-setting-badge">排队</span>
+                    </SettingsRow>
+                  </div>
+                </section>
+                <section className="reference-settings-section">
+                  <h2>环境面板</h2>
+                  <div className="reference-settings-card">
+                    <SettingsRow
+                      label="默认展开"
+                      description="打开会话时自动展开右侧工作区与环境面板。"
+                    >
+                      <button
+                        type="button"
+                        className={`reference-switch ${environmentDefaultOpen ? 'selected' : ''}`}
+                        role="switch"
+                        aria-label="默认展开"
+                        aria-checked={environmentDefaultOpen}
+                        onClick={() => onEnvironmentDefaultOpenChange(!environmentDefaultOpen)}
+                      />
+                    </SettingsRow>
+                    {[
+                      {
+                        label: '代码仓库',
+                        description: '显示关联的 GitHub 仓库入口，Git 状态区块始终可见。',
+                        checked: environmentShowRepository,
+                        onChange: onEnvironmentShowRepositoryChange,
+                        unavailable: undefined,
+                      },
+                      {
+                        label: '拉取请求',
+                        description: '显示与当前会话关联的 Pull Request 及检查状态。',
+                        checked: environmentShowPullRequest,
+                        onChange: onEnvironmentShowPullRequestChange,
+                        unavailable: undefined,
+                      },
+                      {
+                        label: '外部编辑器',
+                        description: '显示外部编辑器视图与打开方式选择器。',
+                        checked: false,
+                        onChange: undefined,
+                        unavailable: '外部编辑器选择器将在后续阶段接入；当前可在文件标签中查看文件',
+                      },
+                    ].map((item) => (
+                      <SettingsRow key={item.label} label={item.label} description={item.description}>
+                        <button
+                          type="button"
+                          className={`reference-switch ${item.checked ? 'selected' : ''}`}
+                          role="switch"
+                          aria-label={item.label}
+                          aria-checked={item.checked}
+                          disabled={!item.onChange}
+                          title={item.unavailable}
+                          onClick={() => item.onChange?.(!item.checked)}
+                        />
+                      </SettingsRow>
+                    ))}
+                  </div>
+                </section>
+              </>
+            ) : page === 'plugins' ? (
+              <CustomPage session={session} embedded />
+            ) : page === 'agent' ? (
+              <>
+                <section className="reference-settings-section">
+                  <h2>模型与认证</h2>
+                  <div className="reference-settings-card">
+                    <SettingsRow
+                      label="Pi 配置"
+                      description="创建会话时可指定 provider 与模型 ID，留空则沿用本机 Pi 默认配置。"
+                    >
+                      <span className="reference-setting-badge">本机</span>
+                    </SettingsRow>
+                    <SettingsRow label="订阅登录" description="在终端启动 Pi 后输入 /login 完成登录认证。">
+                      <code>npx --no-install pi</code>
+                    </SettingsRow>
+                  </div>
+                </section>
+                <section className="reference-settings-section">
+                  <h2>设备与数据</h2>
+                  <div className="reference-settings-card">
+                    <SettingsRow label="执行设备">
+                      <span className="reference-settings-plain-value">{bootstrap.device.name}</span>
+                    </SettingsRow>
+                    <SettingsRow label="数据目录">
+                      <code>{bootstrap.dataDir}</code>
+                    </SettingsRow>
+                    <SettingsRow label="桌面客户端 ID">
+                      <code>{bootstrap.clientId}</code>
+                    </SettingsRow>
+                    <SettingsRow label="版本">
+                      <span className="reference-setting-badge">Echora {bootstrap.version}</span>
+                    </SettingsRow>
+                  </div>
+                </section>
+              </>
+            ) : page === 'git' ? (
+              <>
+                <GitHubAccountPanel />
+                <div className="reference-state-card">
+                  Git 操作在当前项目目录执行，可在右侧 Diff 面板中查看工作区与暂存区改动。
+                </div>
+              </>
+            ) : (
+              <div className="reference-state-card">
+                {page === 'personalization'
+                  ? '个性化配置将在后续功能阶段接入。'
+                  : '当前项目的扩展与钩子沿用本机 Pi 配置。'}
+              </div>
+            )}
+          </div>
         </div>
-      </div>
+      </section>
     </main>
   );
 }

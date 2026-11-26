@@ -996,9 +996,7 @@ export function App() {
           </div>
         )}
         {starting ? (
-          <div className="welcome">
-            <Icon name="home-mark" size={56} />
-          </div>
+          <div className="welcome" />
         ) : page === 'files' ? (
           <FilePanel
             key={`files:${selected?.id ?? filesCwd}`}
@@ -1091,7 +1089,6 @@ export function App() {
         ) : !selected ? (
           <div className="home-page">
             <div className="home-hero">
-              <Icon name="home-mark" size={56} />
               <h1>
                 {draftProject || draftDirectory ? (
                   <>
