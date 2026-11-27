@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | 1 | 本地 Server 与单 agent 基础 | 已完成 | `local` 模式、CLI、SQLite 持久化、SSE 重放、图片输入与重启恢复 |
 | 2 | Electron 桌面布局 | 已完成 | 三栏工作台、导航栏、首页项目上下文栏、工作区多标签及验证体系 |
-| 3 | GitHub Issue / PR 面板 | 已完成 | 直连 GitHub API 与独立凭据、ETag 后台自动同步、`Issue → Session → PR` 生命周期绑定及会话环境栏（协议已支持跨端同步，远端设备与手机客户端界面见第 17/18 节） |
+| 3 | GitHub Issue / PR 面板 | 已完成 | 直连 GitHub API 与独立凭据、ETag 后台自动同步、`Issue → Session → PR` 生命周期绑定及会话环境栏（协议已支持跨端同步，远端设备与手机客户端界面见第 18/19 节） |
 | 4 | 图片应用内预览与标注 | 已完成 | 统一查看器、缩放平移、矢量标注、图钉评论与导出、`@` 图片引用与内置浏览器截图直开预览、直接加入输入区与清空全部标注、原图与可编辑矢量图层/评论非破坏持久化、按设备权限校验及设备/worktree/路径元数据保留 |
 | 5 | 内置 Browser | 已完成 | 独立 Browser 功能区与右侧面板多标签浏览、模型输出网址内联预览与全屏跳转、下载与清理、Chrome Cookie 文件/扩展导入及 Agent CDP 控制 |
 | 6 | Composer：Slash Command 与 @ 引用 | 已完成 | 内置 `/` 命令（含 `/model` 模型切换）、Skills（`/skill:` 与 `$`）、提示词模板与扩展命令动态发现，`@` 文件/目录/图片/行范围/代码片段引用与 worktree/设备范围支持，交互与视觉对齐 ChatGPT App |
@@ -18,14 +18,15 @@
 | 8 | Worktree 并行开发 | 已完成 | 多设备 Worktree 创建/复用与默认根目录配置、并行 Worker 隔离工作树协同、跨设备 Commit/Patch 同步与同版本跨平台验证及统一 Worktree 管理界面 |
 | 9 | 设置页：订阅 / API 管理与 Token 统计 | 已完成 | 多 Provider 订阅 OAuth 与 API Key 配置库管理、多设备同步切换、设置页 Token 明细统计及多设备/多 Agent/跨端接续归属视图 |
 | 10 | Custom 页面 | 已完成 | 按设备及全局 / 项目作用范围管理 Skills（导入/创建/编辑/更新/启停/移除）、MCP（本地 stdio 与远程 HTTP 连接配置/测试/可用工具查看）与 Pi Extensions（安装/更新/启停/卸载及工具与命令展示），并实时生效于 Pi 会话 |
-| 11 | Sandbox / Permission | 未实现 | 文件与网络隔离、按需审批与命令授权规则 |
-| 12 | Pi CLI 扩展 UI 的 GUI 适配 | 未实现 | 自定义 `ExtensionUIContext`、TUI 兼容渲染与对话框映射 |
-| 13 | Bash 后台执行 | 未实现 | 长命令后台转入、事件唤醒与实时日志查看 |
-| 14 | Monitor 工具 | 未实现 | 内置 `monitor` 工具、行输出事件与持久事件队列 |
-| 15 | Orchestrator 与 worker | 未实现 | 已区分会话角色并强制 `worker` 只读；多 agent 编排与消息路由待实现 |
-| 16 | Web Search 工具 | 未实现 | 内置 `websearch` 工具及 DeepSeek、Codex、Claude Code 搜索适配 |
-| 17 | 远端 Device 与多设备运行 | 未实现 | SSH / Tailscale 远程接入、自动安装与多设备协同 |
-| 18 | 手机客户端 | 未实现 | iOS / Android 配对连接、多端接续与进度查看 |
+| 11 | 原生多 Coding Agent 接入 | 未实现 | 原生接入 Codex、Claude Code 与 Antigravity CLI，统一 Agent Harness 运行时、宿主 MCP 工具桥接、权限审批、资源与用量管理 |
+| 12 | Sandbox / Permission | 未实现 | 文件与网络隔离、按需审批与命令授权规则 |
+| 13 | Pi CLI 扩展 UI 的 GUI 适配 | 未实现 | 自定义 `ExtensionUIContext`、TUI 兼容渲染与对话框映射 |
+| 14 | Bash 后台执行 | 未实现 | 长命令后台转入、事件唤醒与实时日志查看 |
+| 15 | Monitor 工具 | 未实现 | 内置 `monitor` 工具、行输出事件与持久事件队列 |
+| 16 | Orchestrator 与 worker | 未实现 | 已区分会话角色并强制 `worker` 只读；多 agent 编排与消息路由待实现 |
+| 17 | Web Search 工具 | 未实现 | 内置 `websearch` 工具及 DeepSeek、Codex、Claude Code 搜索适配 |
+| 18 | 远端 Device 与多设备运行 | 未实现 | SSH / Tailscale 远程接入、自动安装与多设备协同 |
+| 19 | 手机客户端 | 未实现 | iOS / Android 配对连接、多端接续与进度查看 |
 
 ## 1. 本地 Server 与单 agent 基础
 
@@ -82,7 +83,7 @@
 - 支持用户明确触发的 GitHub 写操作：Merge（支持 merge / squash / rebase 及 Stack merge）、Ready for review / Draft、Close / Reopen、PR/Issue 评论、Submit review（Approve / Request changes / Comment）、行内评审回复、Resolve / Unresolve review thread 及请求 reviewers。
 - 支持通过 `Send to agent`、`Fix findings` 与 `Resolve conflicts` 生成可编辑的主聊天草稿，并在创建会话后自动写入持久化生命周期绑定（SQLite `github_links` 表），结合分支匹配与 `Fixes/Closes/Resolves #N` 关键字持续将 Issue、关联会话、修复进度与关联 PR 合并跟踪；`worker` 会话保持只读（`403`），手动取消关联会记录 tombstone 避免后续轮询重复自动绑定；另可在详情内置 `Ask` 侧边聊天 dock（独立 `side_chat` 会话）中保留当前 PR/Issue 上下文进行问答。
 - 支持在聊天顶部「会话环境栏」（`ChatEnvironmentBar`）及右侧工作区「变更」标签顶部横幅展示执行设备、关联仓库、当前分支与未提交文件数、`Issue → Session → PR` 阶段标签及可展开的 CI 检查详情，支持弹窗内直接跳转对应 Issue/PR 或手动关联/解绑，并在“设置 → 常规 → 环境面板”（`Repository` / `Pull request` 开关）和“设置 → Git”及 Code Review 凭据弹窗中管理偏好与凭据。
-- 与远端 Device（第 17 节）及手机客户端（第 18 节）的 UI 配对连接属于对应阶段工作，本阶段已完成 `apiVersion: 3` 的完整服务端 HTTP + SSE 多端同步契约。
+- 与远端 Device（第 18 节）及手机客户端（第 19 节）的 UI 配对连接属于对应阶段工作，本阶段已完成 `apiVersion: 3` 的完整服务端 HTTP + SSE 多端同步契约。
 
 ## 4. 图片应用内预览与标注
 
@@ -176,7 +177,121 @@
 - **Extensions**：支持从 `npm:` 包、Git 仓库、本地 Pi 包目录或单个 `.ts/.js` 模块安装到全局或项目作用域，支持更新、启停（本地路径覆盖或 Pi 包 `extensions: []` 过滤）与卸载，通过 Pi `DefaultResourceLoader` 实时解析并展示各扩展注册的工具（`tools`）与 Slash 命令（`commands`）及加载错误。
 - **按设备与作用域管理及实时生效**：支持在 Custom 页面切换本机与已连接远端执行设备及项目目录，服务端校验设备归属与 `allowedRoots` 权限边界，展示实际执行设备上的配置目录、安装、连接与生效状态，并在资源变更后自动回收空闲 Pi Worker 进程使改动即时生效。
 
-## 11. Sandbox / Permission
+## 11. 原生多 Coding Agent 接入（Codex / Claude Code / Antigravity CLI）
+
+未实现（已完成技术调研与架构设计，紧接已完成的前 10 节在 `local` Server 与桌面端先行落地，再向下贯穿权限隔离、异构多 Agent 编排并延伸至第 18/19 节远端设备与手机端）。
+
+### 11.1 设计目标与核心边界
+
+- **坚持官方原生进程接入，严禁 API 反代方案**：不提取订阅 OAuth / Session 凭据搭建本地或第三方反向代理（即不伪装成 OpenAI `/v1/chat/completions` 或 Anthropic `/v1/messages` 接口交由 Pi `ModelRuntime` 调用）。反代方案仅借用底层模型推理配额，会彻底丢失各 Coding Agent 原生的 Agentic Loop、文件读写与补丁引擎、终端与 OS 沙箱、上下文压缩策略、原生权限评估链、子 Agent 编排以及项目级规则生态（`AGENTS.md` / `CLAUDE.md` / `.agent/rules`），同时存在凭据风控与协议脆弱性风险。
+- **统一控制面 + 多原生 Harness 运行时（Multi-Harness Runtime）**：Echora Server 作为跨设备 AI 桌面控制面，在完整保留现有内置 `pi`（`@earendil-works/pi-coding-agent`）的基础上，新增 `codex`、`claude-code`、`antigravity` 三类原生 Agent Harness。各 Coding Agent 均由其**官方 CLI / Server / SDK 子进程**在目标 `cwd`（或隔离 Git Worktree）中直接执行推理循环、内置工具调用、上下文压缩与自身会话落盘；Echora 通过官方结构化进程间协议（stdio JSON-RPC 2.0 / 双向 NDJSON 流）托管生命周期，统一归一化事件投影、权限审批、宿主工具、资源管理与用量统计。
+- **保留 Echora 核心不变量**：会话任务仍先写入 SQLite `tasks` 表顺序调度；SSE 事件流仍以 SQLite `events` 表递增游标为唯一重放事实源；关闭 Electron 窗口或断开客户端连接不影响后台 Agent 进程继续运行；Server 重启后将遗留 `running` 任务收敛为 `interrupted`，后续任务通过各 Agent 原生会话恢复机制（`thread/resume` / `--resume` / ACP Session Resume）无缝接续，不重复回放或丢失原生上下文。
+
+### 11.2 三大 Coding Agent 原生协议调研结论与选型
+
+基于本机 CLI 实测（`codex-cli 0.169+`、`claude 2.1.328+`）与官方最新协议文档（核实日期：2026-11-27），各引擎的官方原生接入协议与能力矩阵如下：
+
+| 维度 | Pi（现有基线） | OpenAI Codex | Anthropic Claude Code | Google Antigravity CLI |
+| --- | --- | --- | --- | --- |
+| **原生接入主通道** | Node IPC 子进程 + `@earendil-works/pi-coding-agent` | `codex app-server --listen stdio://`（JSON-RPC 2.0，支持 `generate-ts` 强类型契约） | `@anthropic-ai/claude-agent-sdk`（底层 `claude -p --input-format stream-json --output-format stream-json --permission-prompts host`） | `agy acp --process-per-session`（Agent Client Protocol v1 JSON-RPC over `stdio` + `@agentclientprotocol/sdk`） |
+| **辅助 / 探测通道** | `ModelRuntime` / `DefaultResourceLoader` | `codex --version`、`codex doctor`、`codex login` | `claude --version`、`claude auth status/login`、`claude doctor` | `agy --version`、`agy models`、`agy agents`、`agy acp --login`、`agy -p --output-format stream-json` |
+| **原生会话持久化** | `<dataDir>/sessions/<id>/*.jsonl` | `~/.codex/` 线程存储（`threadId`：`thread/start`、`thread/resume`、`thread/fork`） | `~/.claude/projects/.../*.jsonl`（`session_id`：`--session-id`、`--resume`、`--fork-session`） | Antigravity 目录作用域会话存储（`conversation_id`：ACP `session/load`、`/fork`、`--conversation`） |
+| **多模态与上下文** | `session.prompt(text, { images })` | `turn/start` `UserInput`（支持文本与本地图片路径/内联附件） | `stream-json` 用户消息 `text` + Base64 `image` 内容块 | `agy acp` 原生支持 Images 与 Embedded Resources（注：`agy` `stream-json` 仅支持 `text` 块） |
+| **交互式权限与提问** | 规划于第 12/13 节 | `ServerRequest`：`item/{commandExecution,fileChange,permissions}/requestApproval`、`item/tool/requestUserInput` | SDK `canUseTool` 回调（stdio `control_request` / `control_response`）及 `AskUserQuestion` | ACP Permission Request（Allow / Deny）与 ACP Elicitation 提问表单（注：`agy` `stream-json` 不支持 `control_request`） |
+| **运行中控制与压缩** | `abort()`、`compact()`、`steer`/`followUp` | `turn/interrupt`、`turn/steer`、`thread/compact/start` | `AbortController` 中断、`setModel()`、透传 `/compact` | ACP Cancel（终止工具与挂起审批）、运行中 Prompt Steer、`/compact` |
+| **宿主专属工具注入** | 进程内 `customTools` | 会话级 MCP 注入（`-c mcp_servers.echora_host=...`）或 `item/tool/call` 动态工具 | SDK `mcpServers` / `--mcp-config` 叠加挂载（不启用 `--strict-mcp-config`） | ACP 会话 `mcpServers` 原生挂载（配合 `--process-per-session` 支持 stdio 与 HTTP MCP） |
+| **原生认证复用** | `<agentDir>/auth.json` + 环境变量 | `~/.codex/auth.json`（ChatGPT 订阅 OAuth / Device Auth / API Key / `--oss`） | 系统 Keychain / `~/.claude` OAuth（Claude Pro/Max/Team/Enterprise）、`ANTHROPIC_API_KEY`、Bedrock/Vertex/Foundry | 系统安全钥匙串（Google OAuth / Gemini Enterprise）、`GEMINI_API_KEY`（需 `modelProvider: "gemini"`）、GCP ADC、`agy acp --login` |
+
+关键技术选型依据：
+
+1. **Codex 选用 `codex app-server` 而非 `codex exec --json`**：`codex exec --json` 为单轮非交互退出模式，不支持运行中交互式命令/补丁审批、不支持 `turn/steer` 与 `thread/compact/start`，且每轮冷启动开销高；`codex app-server` 是官方为 VS Code 扩展与 Codex Desktop 提供的一等公民长连接 JSON-RPC 2.0 服务，内置 `codex app-server generate-ts` / `generate-json-schema` 可直接生成精确 TypeScript 协议绑定，原生覆盖线程管理、实时流式增量、Diff/Plan 推送、审批回调、账号登录与配额查询。
+2. **Claude Code 选用 `@anthropic-ai/claude-agent-sdk` 驱动本机/受管原生 `claude` 进程**：SDK 底层并非直连 HTTP API，而是启动原生 Claude Code CLI 子进程建立双向 `stream-json` 管道，支持 `--include-partial-messages`（实时流式 `text_delta` / `thinking_delta`）、`--forward-subagent-text`（携带 `parent_tool_use_id` 的子 Agent 轨迹）与 `--include-hook-events`。默认**不传 `--bare`**，从而完整保留用户的 Keychain/OAuth 订阅态、`CLAUDE.md` 自动发现、Hooks、LSP、Skills 与已安装 Plugins。
+3. **Antigravity CLI 采用 `agy acp` 为主通道、`agy` CLI 子命令为辅助通道**：官方无头文档明确指出 `agy --input-format stream-json` 仅接受纯文本 `text` 内容块（发送图片块会以退出码 `1` 报错终止）、拒绝 `control_request` / `control_response`（退出码 `2`），且需要审批的工具会被静默 soft-deny。而官方 `agy acp`（`Antigravity ACP Server`，ACP v1 over `stdio`）原生完整支持图片与内嵌文件资源、流式工具与文件 Diff、交互式 Allow/Deny 权限审批、ACP Elicitation 提问表单、ACP Session Options 模型与思考强度切换（`Low` / `Medium` / `High` / `Extra` / `Max`）、会话恢复、Steer 插话与 Cancel 取消，并通过 `--process-per-session` 实现会话级进程与 HTTP MCP 隔离。
+
+### 11.3 Echora 统一架构重构设计
+
+#### 1. 领域模型与 SQLite 存储演进（`src/domain.ts`、`src/store.ts`）
+
+- 新增引擎标识 `AgentHarnessId = 'pi' | 'codex' | 'claude-code' | 'antigravity'`。
+- SQLite 升级 `user_version`（平滑向后兼容迁移）：
+  - `sessions` 表新增 `harness TEXT NOT NULL DEFAULT 'pi'`、`external_session_id TEXT`（记录 Codex `threadId`、Claude `session_id`、Antigravity `conversation_id`）与 `harness_config_json TEXT`（保存会话级权限模式、沙箱策略、指定子 Agent 名称等可选参数）。已有历史记录的会话锁定其 `harness` 以确保原生上下文完整；若需切换不同 Coding Agent 接力，支持从当前会话一键「跨 Agent 分支（Handoff / Fork）」，创建目标 `harness` 新会话并注入前序结论与文件引用。
+  - `usage` 表新增 `harness TEXT NOT NULL DEFAULT 'pi'`，使多维用量报表可同时按 `harness`、`provider + model`、`device`、`agentRole` 与 `clientId` 聚合。
+  - `scheduled_tasks` 表（`new_session` 模式）与并行 Worktree Worker 接口新增可选 `harness` 字段，默认继承项目或全局默认 Harness。
+
+#### 2. `AgentSessionDriver` 抽象与生命周期托管（`src/runtime.ts`、`src/drivers/`）
+
+将当前 `Runtime` 对 `WorkerClient`（`pi-worker.ts`）的直接依赖解耦为统一的会话驱动接口 `AgentSessionDriver`：
+
+- **统一驱动契约**：`initialize(config)`、`run(task, images)`（覆盖 `prompt` / `continue` / `compact`）、`steer(text)`、`abort()`、`setModel(model, effort)`、`snapshot()`、`respondInteraction(id, decision)`（处理权限审批与用户提问）、`close()`。
+- **四套原生驱动实现**：
+  - `PiSessionDriver`：封装现有 `WorkerClient` + `pi-worker.ts`，保持现有 Pi 行为、扩展加载与测试 100% 兼容；
+  - `CodexSessionDriver`：启动并监管 `codex app-server --listen stdio://` 子进程，通过生成的 v2 协议类型收发 JSON-RPC 请求/通知，支持按工作区或会话隔离进程组并在异常退出时安全终止子进程树；
+  - `ClaudeCodeSessionDriver`：在隔离 Worker 进程中驱动 `@anthropic-ai/claude-agent-sdk`（优先解析用户配置的本机 `claude` 可执行文件，回退至受管二进制），维持单会话 `stream-json` 热通道；
+  - `AntigravitySessionDriver`：启动 `agy acp --process-per-session` 子进程，基于 `@agentclientprotocol/sdk` 建立 stdio JSON-RPC 连接，映射 ACP Session 创建/加载、Session Options 与流式更新。
+- **空闲回收与配置热生效**：扩展 `Runtime.recycleIdleWorkers()` 为跨 Harness 空闲进程回收机制；当 Custom 资源、MCP 配置或账号凭据变更时，优雅关闭对应空闲驱动进程并在下次交互时按原生 `externalSessionId` 恢复。
+
+#### 3. 事件流归一化与对话投影升级（`src/conversation.ts`、`renderer/tool-groups.ts`）
+
+在完整保留既有 `pi.*` 事件重放兼容性的前提下，新增引擎无关的归一化事件命名空间 `agent.*`（事件载荷附带 `harness` 与可选原始字段摘要）：
+
+- **流式消息与思考链**：将 Codex `item/agentMessage/delta` 与 `item/reasoning/*`、Claude `stream_event`（`text_delta` / `thinking_delta`）、Antigravity ACP 流式文本与 Thought 更新统一归一化为 `agent.message_start` / `agent.message_update` / `agent.message_end`，直接复用现有 `ConversationProjector` 与 Markdown / KaTeX 渲染管线。
+- **工具调用、文件 Diff 与子 Agent 轨迹**：归一化为 `agent.tool_execution_start` / `agent.tool_execution_update` / `agent.tool_execution_end`，并在载荷中附带标准化 `category`（`read` / `edit` / `command` / `search` / `browser` / `mcp` / `subagent` / `other`）与可选 `patch` / `parentToolCallId`。升级 `renderer/tool-groups.ts` 的 `describeTool()`，适配 Codex（`commandExecution`、`fileChange`、`webSearch`）、Claude Code（`Read`、`Edit`、`MultiEdit`、`Write`、`Bash`、`Grep`、`Glob`、`WebSearch`、`Task`）与 Antigravity（`read_file`、`edit_file`、`write_file`、`run_command`、`invoke_subagent`）原生工具命名与参数结构，呈现一致的可折叠中文活动块、终端输出流与内联补丁视图。
+- **实时计划与步骤列表**：新增 `agent.plan_updated` 事件，统一映射 Codex `turn/plan/updated`、Claude `TodoWrite` 与 Antigravity `update_steps` / Implementation Plan，在会话中栏或侧栏实时展示步骤进度。
+- **交互式权限审批与提问事件**：新增 `agent.interaction_requested` / `agent.interaction_resolved` 事件及 `POST /sessions/:id/interactions/:interactionId/respond` 接口，统一承载三大原生 Agent 的命令/文件/MCP 权限确认与结构化提问（Elicitation / `AskUserQuestion` / `requestUserInput`），支持桌面与远端多客户端同步查看和响应，并与第 12 节 Sandbox / Permission 规则库共用持久化授权引擎。
+
+#### 4. Echora 宿主专属工具桥接（`Echora Host MCP Bridge`）
+
+为使外部原生 Coding Agent 同样无缝拥有 Echora 桌面工作台的三大内置宿主能力——**内置 CDP 浏览器控制（`browser`）**、**常驻定时任务调度（`schedule`）** 与 **并行隔离工作树派发（`worktree_worker`）**：
+
+- 在 Echora Server 内实现标准 **`Echora Host MCP Bridge`**（同时支持本机回环鉴权 Streamable HTTP 端点与轻量 stdio 桥接命令 `echora mcp-host`），每个会话分配绑定 `sessionId` 与 `sessionKind` 的受限短期凭据：
+  - `orchestrator` 会话暴露 `browser`、`schedule`（含 `trigger` 与 `new_session`）与 `worktree_worker`；
+  - `side_chat` 与 `worker` 会话仅暴露 `browser` 与受限 `schedule`（仅 `new_session`），严格延续服务端角色边界。
+- 会话启动时按各引擎原生会话级配置动态挂载 `echora_host` MCP 服务（Codex 通过 `thread/start` `config.mcp_servers` 注入；Claude Code 通过 SDK `mcpServers` 叠加注入且不覆盖用户 `.mcp.json`；Antigravity 通过 `agy acp` 会话 `mcpServers` 注入），**不篡改用户的全局 CLI 配置文件**。
+
+#### 5. 全功能模块协同适配
+
+- **二进制自动发现与健康诊断（`HarnessRegistry`）**：服务端启动及手动刷新时自动扫描系统 `PATH` 与标准安装位置（如 `~/.nvm`、`/opt/homebrew/bin`、`~/.local/bin`、`~/.claude/local`、`~/.gemini/antigravity/bin`）及用户自定义可执行路径，缓存各 CLI 的安装状态、版本号、协议能力与健康检查结果，通过 `GET /harnesses` 与 `POST /harnesses/:id/check` 暴露给前端。
+- **设置页账号、认证与模型目录（衔接第 9 节）**：
+  - 设置页「配置」新增「Coding Agents」管理分区：展示 Pi、Codex、Claude Code、Antigravity CLI 的连接状态、当前登录账号/订阅层级与速率限制（如 Codex `account/rateLimits/read`）；提供一键原生登录引导（本地浏览器 OAuth、Device Code、SSH 粘贴授权码 `agy acp --login` / `claude setup-token`、API Key 环境变量配置）与退出登录。
+  - `GET /models` 与 Composer `ModelPicker` 升级为二级或分组结构（先选 `Agent Harness` 或按 Harness 分组展示模型，联动对应的思考强度档位：如 Codex `ReasoningEffort`、Claude `--effort`、Antigravity `Thinking level`）。
+- **Composer：Slash 命令、`$` 技能、`@` 引用与图片（衔接第 4、6 节）**：
+  - 内置 `/new`、`/continue`、`/compact`、`/side`、`/model` 对所有 Harness 统一生效；同时按当前会话所属 Harness 动态合并其原生 Slash 命令与技能目录（Codex `skills/list`、Claude `supportedCommands()`、Antigravity ACP Slash Commands），右侧来源标签标注 `Codex` / `Claude` / `Antigravity`。
+  - `@` 文件/目录/行范围/代码片段引用统一编码并在驱动层转换为结构化 `<reference>` 上下文（Antigravity ACP 同步映射 Embedded Resources）；应用内标注后的合成图按各驱动原生多模态协议直传，不把 Base64 拼入纯文本历史。
+- **Custom 页面跨引擎资源管理（衔接第 10 节）**：
+  - Custom 页面支持按引擎作用域（`通用同步 / Pi / Codex / Claude Code / Antigravity`）浏览和管理自定义资源：
+  - **Skills 一处编辑、多端生效**：利用四大引擎共同遵循的 `SKILL.md` 规范，支持在 Echora 中新建或导入技能后按需同步/软链至全局或项目级多引擎目录（`.pi/skills`、`.agents/skills` / `~/.codex/skills`、`.claude/skills`、`.agent/skills` / `~/.gemini/antigravity/skills`）。
+  - **MCP 与插件生态**：支持读取并测试各引擎原生配置文件中的 MCP 服务器（`~/.codex/config.toml`、`~/.claude.json` & `.mcp.json`、`~/.gemini/config/mcp_config.json`），支持将 Echora 托管的 MCP 服务器一键同步或按会话注入目标引擎；分类展示 Pi Extensions、Codex Plugins、Claude Plugins/Hooks 与 Antigravity Plugins/Rules。
+- **异构多 Agent 并行 Worktree 编排与跨设备运行（衔接第 7、8、16、18、19 节）**：
+  - 支持在同一个项目中混合使用不同原生 Coding Agent：例如由 Claude Code 担任主会话 `orchestrator` 拆解架构，通过 `worktree_worker` 在三个隔离 Git Worktree 中同时派发 `codex`、`claude-code`、`antigravity` 并行实现或交叉执行 Code Review，并在 `WorktreesPage` 统一对比 Diff、运行验证与合并分支。
+  - 第 18 节远端设备接入时，远端设备上的 Echora Server 直接探测并驱动远端本机安装的 `codex` / `claude` / `agy`；第 19 节手机客户端复用同一 HTTP + SSE 接口即可远程选择 Agent、发起任务并审批权限请求。
+
+### 11.4 分阶段实施计划与验收标准
+
+按风险可控、增量可测、现有功能零回归的原则分为五个阶段推进：
+
+1. **阶段一：Multi-Harness 运行时底座与 `Echora Host MCP Bridge`**
+   - 完成 SQLite schema 迁移（`sessions.harness`、`sessions.external_session_id`、`usage.harness`、`scheduled_tasks.harness`）与 `GET /harnesses` 探测接口；
+   - 抽离 `AgentSessionDriver` 接口并将现有 Pi 迁移为 `PiSessionDriver`，升级 `ConversationProjector` 支持 `agent.*` 归一化事件与 `agent.interaction_*` 审批通道；
+   - 实现 `Echora Host MCP Bridge`，将 `browser`、`schedule`、`worktree_worker` 封装为带会话角色鉴权的标准 MCP 工具服务；
+   - **验收**：`npm run check`、`npm test` 与现有 `npm run test:desktop` 全量通过，Pi 会话零回归，MCP 宿主桥接通过独立协议单测。
+2. **阶段二：OpenAI Codex 原生接入（`codex app-server`）**
+   - 使用 `codex app-server generate-ts` 生成协议类型并实现 `CodexSessionDriver`；
+   - 打通 `initialize`、`thread/start`、`thread/resume`、`turn/start`（含图片附件与 `effort`）、`turn/interrupt`、`thread/compact/start`、流式通知归一化、命令/文件修改审批回调、宿主 MCP 注入与 Token 用量入库；
+   - **验收**：基于本地 Fake JSON-RPC `app-server` 覆盖建连、流式输出、工具与 Diff 投影、审批允许/拒绝、中断恢复、崩溃重连与用量去重集成测试；本机已安装 `codex` 时完成真实端到端冒烟验证。
+3. **阶段三：Anthropic Claude Code 原生接入（`@anthropic-ai/claude-agent-sdk`）**
+   - 引入 `@anthropic-ai/claude-agent-sdk` 并实现独立子进程托管的 `ClaudeCodeSessionDriver`；
+   - 打通双向 `stream-json` 会话创建与 `--resume` 恢复、图片内容块输入、实时 `text_delta` / `thinking_delta`、子 Agent `parent_tool_use_id` 嵌套活动展示、`canUseTool` 权限与提问回调、宿主 MCP 挂载以及 `result.modelUsage` 分模型精确计费入库；
+   - **验收**：基于模拟 `stream-json` CLI 桩程序覆盖多轮对话、权限拦截、`/compact`、异常退出恢复与分模型用量对账测试；本机 `claude` 环境完成真实会话与工具调用验证。
+4. **阶段四：Google Antigravity CLI 原生接入（`agy acp` + `agy` CLI）**
+   - 引入 `@agentclientprotocol/sdk` 实现 `AntigravitySessionDriver`，管理 `agy acp --process-per-session` 子进程；
+   - 打通 ACP 会话创建与按 `conversationId` 恢复、Images 与 Embedded Resources 多模态上下文投递、ACP Permission Request 与 Elicitation 提问表单、ACP Session Options 模型与思考强度切换、宿主 MCP 注入、五种认证方式状态识别与增量 Token 统计；
+   - **验收**：基于本地 Mock ACP Server 覆盖完整 ACP JSON-RPC 生命周期、权限审批、取消中断与会话恢复单测；在安装 `agy` 的环境中验证 CLI 探测、`agy acp` 交互与内置浏览器工具联动。
+5. **阶段五：桌面工作台 UI、Custom 跨引擎协同与异构编排验收**
+   - 升级首页 `HomeContextBar`、新建会话、`ModelPicker`、`ChatEnvironmentBar`、`TasksPage`、`ScheduledTasksPanel` 与 `WorktreesPage` 支持选择与展示原生 Coding Agent，在中栏对话流接入统一的权限审批与提问交互卡片；
+   - 升级设置页「Coding Agents」状态/登录管理面板、`TokenUsagePanel` 按 Harness 筛选维度以及 `CustomPage` 的跨引擎 `SKILL.md` / MCP 同步与插件浏览；
+   - **验收**：扩展 Playwright 桌面端 E2E 测试（`npm run test:desktop`），覆盖多 Coding Agent 切换、会话重启接续、交互式权限审批、宿主 `browser` / `schedule` 工具调用及异构 Worktree Workers 并行派发与结果汇总。
+
+## 12. Sandbox / Permission
 
 未实现。当前文件工具、bash 与扩展以本机用户权限运行。
 
@@ -188,7 +303,7 @@
 - server 管理策略、凭据与审批，Pi 会话及第三方扩展在受隔离策略约束的执行进程中运行；文件工具、命令和扩展子进程统一执行权限检查，模型请求通过 server 接入。
 - 后台 bash、monitor、worker 与定时任务继承所属会话的策略，进程树的隔离持续至任务结束，worker 扩大权限需经统一审批；远端任务在对应设备执行隔离，本地 MCP 进程沿用策略，远程 MCP 调用按工具授权，Web Search 与 browser 接入网络授权。
 
-## 12. Pi CLI 扩展 UI 的 GUI 适配
+## 13. Pi CLI 扩展 UI 的 GUI 适配
 
 未实现。
 
@@ -201,7 +316,7 @@
 - 扩展及组件工厂在所选设备 server 的会话执行进程中运行，通过会话协议传递 UI 请求、状态和渲染帧，回传键盘、鼠标、粘贴与尺寸变化，支持本地和远端连接。
 - 使用官方 questionnaire、modal-editor、overlay 和 tool / message renderer 示例验证兼容性，覆盖会话切换与扩展重载时的 UI 生命周期。
 
-## 13. Bash 后台执行
+## 14. Bash 后台执行
 
 未实现。
 
@@ -210,7 +325,7 @@
 - 命令完成或超时后，向所属会话投递一次事件，包含退出状态、退出码、耗时和日志位置，唤醒 agent 自行决定下一步。
 - 支持查看实时输出、读取完整日志和停止任务；terminal 面板同步展示运行状态。
 
-## 14. Monitor 工具
+## 15. Monitor 工具
 
 未实现。
 
@@ -219,7 +334,7 @@
 - 命令退出、超时或主动停止后结束监控，发送最终状态；可使用 `tail -F`、文件监听器和进度脚本产生事件。
 - 后台任务与 monitor 统一接入持久化事件队列：空闲时唤醒 agent，执行中在当前轮次结束后顺序处理事件。
 
-## 15. Orchestrator 与 worker
+## 16. Orchestrator 与 worker
 
 未实现。数据模型和接口已区分 `orchestrator`、`side_chat` 与 `worker`，并对 `worker` 会话强制只读。
 
@@ -228,7 +343,7 @@
 - 用户 prompt 统一进入 orchestrator；worker 会话只读。运行时限制消息来源，禁止用户直接向 worker 投递 prompt。
 - agent 间消息通过会话消息队列路由，携带发送方、接收方与任务标识，支持并行执行、状态查看和任务停止。
 
-## 16. Web Search 工具
+## 17. Web Search 工具
 
 未实现。
 
@@ -236,7 +351,7 @@
 - 接入 DeepSeek Responses API 的 Web Search、Codex 原生 Web Search、Claude Code 原生 WebSearch。DeepSeek 使用 API，Codex 与 Claude Code 通过各自 SDK / CLI 适配原生搜索能力。
 - 返回统一结构化结果：`provider`、`query`、`results[{title, url, snippet, publishedAt}]` 与 `citations`，保留来源链接，供 agent 引用及界面展示。
 
-## 17. 远端 Device 与多设备运行
+## 18. 远端 Device 与多设备运行
 
 未实现。
 
@@ -249,7 +364,7 @@
 - 每台设备的 server 管理 Pi agent、工作目录、文件、terminal、diff、后台 bash、monitor 与会话存储；后续连接复用 server，并支持版本更新。
 - 保存设备身份与连接方式；断线后重新连接原会话，恢复任务状态与未读事件，后台任务继续由设备 server 管理。
 
-## 18. 手机客户端
+## 19. 手机客户端
 
 未实现。
 
@@ -264,9 +379,10 @@
 - [Pi Prompt Templates](https://github.com/earendil-works/pi/blob/v1.5.2/packages/coding-agent/docs/prompt-templates.md) · [Skills](https://github.com/earendil-works/pi/blob/v1.5.2/packages/coding-agent/docs/skills.md) · [Extensions](https://github.com/earendil-works/pi/blob/v1.5.2/packages/coding-agent/docs/extensions.md)
 - [Extension UI 契约](https://github.com/earendil-works/pi/blob/v1.5.2/packages/coding-agent/src/core/extensions/types.ts) · [交互模式 UI 实现](https://github.com/earendil-works/pi/blob/v1.5.2/packages/coding-agent/src/modes/interactive/interactive-mode.ts) · [Pi TUI](https://github.com/earendil-works/pi/blob/v1.5.2/packages/tui/README.md) · [RPC UI 支持范围](https://github.com/earendil-works/pi/blob/v1.5.2/packages/coding-agent/docs/rpc-extension-ui.md)
 - [扩展 UI 验证示例](https://github.com/earendil-works/pi/tree/v1.5.2/packages/coding-agent/examples/extensions)：`questionnaire.ts`、`modal-editor.ts`、`overlay-test.ts`、`built-in-tool-renderer.ts`、`message-renderer.ts`
-- [Codex sandbox 调度](https://github.com/openai/codex/blob/main/codex-rs/core/src/sandboxing/mod.rs) · [Linux 隔离实现](https://github.com/openai/codex/blob/main/codex-rs/linux-sandbox/README.md) · [Windows 原生隔离](https://github.com/openai/codex/blob/main/codex-rs/mxc-sandbox/README.md) · [命令授权规则](https://github.com/openai/codex/blob/main/codex-rs/execpolicy/README.md)
+- [Codex CLI 与 App Server](https://github.com/openai/codex) · [Codex TypeScript SDK (`@openai/codex-sdk`)](https://www.npmjs.com/package/@openai/codex-sdk) · [Codex sandbox 调度](https://github.com/openai/codex/blob/main/codex-rs/core/src/sandboxing/mod.rs) · [Linux 隔离实现](https://github.com/openai/codex/blob/main/codex-rs/linux-sandbox/README.md) · [Windows 原生隔离](https://github.com/openai/codex/blob/main/codex-rs/mxc-sandbox/README.md) · [命令授权规则](https://github.com/openai/codex/blob/main/codex-rs/execpolicy/README.md)
+- [Claude Agent SDK TypeScript (`@anthropic-ai/claude-agent-sdk`)](https://github.com/anthropics/claude-agent-sdk-typescript) · [Claude Code CLI 更新记录](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md)
+- [Antigravity CLI 命令与配置参考](https://antigravity.google/docs/cli/reference) · [Antigravity CLI ACP 服务](https://antigravity.google/docs/cli/acp) · [ACP 编辑器集成指南](https://antigravity.google/docs/ide/extensions/acp) · [Antigravity CLI Headless / Stream-JSON](https://antigravity.google/docs/cli/headless) · [Agent Client Protocol SDK (`@agentclientprotocol/sdk`)](https://github.com/agentclientprotocol/typescript-sdk) · [Antigravity Python SDK](https://github.com/google-antigravity/antigravity-sdk-python)
 - [Pi 图片输入接口](https://github.com/earendil-works/pi/blob/v1.5.2/packages/coding-agent/src/core/agent-session.ts) · [Electron nativeImage](https://www.electronjs.org/docs/latest/api/native-image)
-- [Claude Code 更新记录：后台 Bash 与 Monitor](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md)
 - [DeepSeek Responses API](https://api-docs.deepseek.com/api/create-response) · [Codex Web Search](https://developers.openai.com/codex/web-search/)
 - [Electron WebContentsView](https://www.electronjs.org/docs/latest/api/web-contents-view) · [Electron CDP](https://www.electronjs.org/docs/latest/api/debugger) · [Chrome Cookies API](https://developer.chrome.com/docs/extensions/reference/api/cookies)
 - [VS Code Remote SSH](https://code.visualstudio.com/docs/remote/ssh) · [Tailscale SSH](https://tailscale.com/kb/1193/tailscale-ssh)
