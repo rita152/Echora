@@ -26,9 +26,10 @@
 .browser-tool-grid button > .reference-icon { color: var(--browser-secondary); flex: none; }
 .browser-tool-grid button > span:nth-child(2) { flex: 1; text-align: left; }
 .browser-tool-grid kbd { flex: none; margin-left: 8px; height: 16px; padding: 2px 6px; border-radius: 10px; background: var(--browser-kbd); font-family: inherit; font-size: 12px; line-height: 12px; color: var(--browser-secondary); }
-.browser-sites { display: flex; gap: 12px; overflow-x: auto; }
-.browser-site { position: relative; flex: 1 0 128px; min-width: 128px; border-radius: 15px; }
-.browser-site > button:first-child { display: flex; flex-direction: column; gap: 12px; align-items: center; padding: 12px; border-radius: 15px; width: 100%; font-size: 13px; font-weight: 500; }
+.browser-sites { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 12px; }
+.browser-site { position: relative; min-width: 0; border-radius: 15px; }
+.browser-site > button:first-child { display: flex; flex-direction: column; gap: 10px; align-items: center; padding: 12px 10px; border-radius: 15px; width: 100%; min-width: 0; overflow: hidden; font-size: 13px; font-weight: 500; }
+.browser-site > button:first-child > span { display: block; width: 100%; max-width: 100%; text-align: center; }
 .browser-site > button:first-child > .reference-icon { margin: 8px; color: var(--browser-secondary); }
 .browser-site > button:hover { background: var(--browser-hover); }
 .browser-site-dismiss { display: none; position: absolute; top: 0; right: 0; width: 28px; height: 28px; padding: 0; border-radius: 12.5px; }

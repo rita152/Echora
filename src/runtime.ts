@@ -12,10 +12,12 @@ import {
   type ModelSelection,
   type PiThinkingLevel,
   type SessionRecord,
+  type SlashCommandCatalog,
   type TaskImage,
   type TaskKind,
   type TaskRecord,
 } from './domain.js';
+import { buildSlashCommandCatalog, discoverSlashCommands, type RuntimeCommandSnapshotInput } from './commands.js';
 import { HttpError, errorMessage } from './errors.js';
 import { Store } from './store.js';
 import { resolveExistingDirectory } from './workspace.js';
@@ -256,6 +258,23 @@ export class Runtime {
     this.getSession(sessionId);
     const worker = await this.loadWorker(sessionId);
     return worker.snapshot();
+  }
+
+  async listCommands(cwd: string, sessionId: string | null = null): Promise<SlashCommandCatalog> {
+    if (sessionId) {
+      const worker = this.readyWorkers.get(sessionId);
+      if (worker?.available) {
+        try {
+          const data = await worker.snapshot();
+          if (data && typeof data === 'object') {
+            return buildSlashCommandCatalog(cwd, sessionId, data as RuntimeCommandSnapshotInput);
+          }
+        } catch {
+          // Fall back to direct resource discovery if worker snapshot is unavailable.
+        }
+      }
+    }
+    return discoverSlashCommands({ cwd, agentDir: this.agentDir, sessionId });
   }
 
   private schedule(sessionId: string): void {

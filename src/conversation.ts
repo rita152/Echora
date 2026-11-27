@@ -357,7 +357,13 @@ export function isPending(task: Pick<TaskRecord, 'status'>): boolean {
 export interface FileReference {
   path: string;
   content: string;
-  kind?: 'text' | 'image';
+  kind?: 'text' | 'image' | 'snippet';
+  lineStart?: number;
+  lineEnd?: number;
+  language?: string;
+  label?: string;
+  deviceId?: string;
+  worktree?: string;
   mimeType?: string;
   assetId?: string;
   metadata?: ImageSourceMetadata;
@@ -368,7 +374,13 @@ const referenceItemSchema = z
   .object({
     path: z.string(),
     content: z.string(),
-    kind: z.enum(['text', 'image']).optional(),
+    kind: z.enum(['text', 'image', 'snippet']).optional(),
+    lineStart: z.number().int().positive().optional(),
+    lineEnd: z.number().int().positive().optional(),
+    language: z.string().max(64).optional(),
+    label: z.string().max(500).optional(),
+    deviceId: z.string().max(200).optional(),
+    worktree: z.string().max(4096).optional(),
     mimeType: z.string().optional(),
     assetId: z.string().optional(),
     metadata: imageSourceMetadataSchema.optional(),
@@ -381,6 +393,33 @@ const referencePromptSchema = z
   })
   .strict();
 
+export function formatFileReferenceLabel(reference: Pick<FileReference, 'path' | 'lineStart' | 'lineEnd' | 'label'>): string {
+  if (reference.label) return reference.label;
+  if (reference.lineStart !== undefined) {
+    return reference.lineEnd !== undefined && reference.lineEnd !== reference.lineStart
+      ? `${reference.path}:${reference.lineStart}-${reference.lineEnd}`
+      : `${reference.path}:${reference.lineStart}`;
+  }
+  return reference.path;
+}
+
+export function formatReferencesContext(references: readonly FileReference[]): string {
+  if (!references.length) return '';
+  return references
+    .map((reference) => {
+      const header = formatFileReferenceLabel(reference);
+      const attrs = [
+        `path="${reference.path}"`,
+        ...(reference.kind ? [`kind="${reference.kind}"`] : []),
+        ...(reference.lineStart !== undefined ? [`lines="${reference.lineStart}-${reference.lineEnd ?? reference.lineStart}"`] : []),
+        ...(reference.deviceId ? [`device="${reference.deviceId}"`] : []),
+        ...(reference.worktree ? [`worktree="${reference.worktree}"`] : []),
+      ].join(' ');
+      return `<reference ${attrs} label="${header}">\n${reference.content}\n</reference>`;
+    })
+    .join('\n\n');
+}
+
 export function promptWithReferences(text: string, references: FileReference[]): string {
   const prompt = text.trim();
   if (!references.length) return prompt;
@@ -388,6 +427,12 @@ export function promptWithReferences(text: string, references: FileReference[]):
     path: reference.path,
     content: reference.content,
     ...(reference.kind !== undefined ? { kind: reference.kind } : {}),
+    ...(reference.lineStart !== undefined ? { lineStart: reference.lineStart } : {}),
+    ...(reference.lineEnd !== undefined ? { lineEnd: reference.lineEnd } : {}),
+    ...(reference.language !== undefined ? { language: reference.language } : {}),
+    ...(reference.label !== undefined ? { label: reference.label } : {}),
+    ...(reference.deviceId !== undefined ? { deviceId: reference.deviceId } : {}),
+    ...(reference.worktree !== undefined ? { worktree: reference.worktree } : {}),
     ...(reference.mimeType !== undefined ? { mimeType: reference.mimeType } : {}),
     ...(reference.assetId !== undefined ? { assetId: reference.assetId } : {}),
     ...(reference.metadata !== undefined ? { metadata: reference.metadata } : {}),

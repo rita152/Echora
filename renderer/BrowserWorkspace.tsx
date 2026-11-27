@@ -1106,7 +1106,7 @@ export function BrowserView({
                       .slice(0, 6)
                       .map(site => (
                         <div className="browser-site" key={site.url}>
-                          <button aria-label={site.title} onClick={() => void navigate(site.url)}>
+                          <button aria-label={site.title} title={`${site.title}\n${site.url}`} onClick={() => void navigate(site.url)}>
                             <Icon name="browser-site-globe" size={32} />
                             <span className="truncate">{site.title}</span>
                           </button>

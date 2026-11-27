@@ -1,8 +1,8 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { CircleAlert, FileText, Image as ImageIcon, LoaderCircle, Sparkles } from 'lucide-react';
+import { CircleAlert, Code2, FileText, Image as ImageIcon, LoaderCircle, Sparkles } from 'lucide-react';
 import type { ImageAssetSummary, SessionImagesSnapshot } from '../desktop/contracts.js';
 import type { WorkspaceFile } from '../src/workspace.js';
-import type { TranscriptEntry } from './model';
+import { fileReferenceKey, formatFileReferenceLabel, type TranscriptEntry } from './model';
 import { AssistantMarkdown } from './AssistantMarkdown';
 import { Icon } from './Icon';
 import {
@@ -417,13 +417,15 @@ export const Conversation = memo(function Conversation({
                   )}
                   {entry.references.length > 0 && (
                     <div className="message-references">
-                      {entry.references.map((reference) => (
-                        reference.kind === 'image' ? (
+                      {entry.references.map((reference) => {
+                        const refKey = fileReferenceKey(reference);
+                        const displayLabel = formatFileReferenceLabel(reference);
+                        return reference.kind === 'image' ? (
                           <button
                             type="button"
-                            key={reference.path}
+                            key={refKey}
                             className="message-reference message-reference-image"
-                            aria-label={`预览 ${reference.path}`}
+                            aria-label={`预览 ${displayLabel}`}
                             onClick={() => {
                               const matchedAsset = reference.assetId
                                 ? sessionImages?.assets.find(item => item.id === reference.assetId)
@@ -434,7 +436,7 @@ export const Conversation = memo(function Conversation({
                               });
                               const effectiveAssetId = reference.assetId ?? matchedAsset?.id;
                               const effectiveCwd = reference.metadata?.cwd ?? sessionCwd ?? '';
-                              const effectiveDeviceId = reference.metadata?.device.id;
+                              const effectiveDeviceId = reference.deviceId ?? reference.metadata?.device.id;
                               const viewerResource: ImageViewerResource = {
                                 id: effectiveAssetId ?? `msg-ref:${entry.id}:${reference.path}`,
                                 ...(effectiveAssetId ? { assetId: effectiveAssetId } : {}),
@@ -463,6 +465,7 @@ export const Conversation = memo(function Conversation({
                                         workspaceRequest(sessionId ?? null, effectiveCwd, 'file', {
                                           path: reference.path,
                                           includeMetadata: '1',
+                                          ...(reference.worktree ? { worktree: reference.worktree } : {}),
                                         }),
                                         undefined,
                                         effectiveDeviceId,
@@ -479,11 +482,11 @@ export const Conversation = memo(function Conversation({
                             }}
                           >
                             <ImageIcon size={12} />
-                            <span>{reference.path}</span>
+                            <span>{displayLabel}</span>
                           </button>
                         ) : (
                           <details
-                            key={reference.path}
+                            key={refKey}
                             className="message-reference"
                             onToggle={(event) => {
                               if (event.currentTarget.open) handleExpand();
@@ -491,13 +494,13 @@ export const Conversation = memo(function Conversation({
                             }}
                           >
                             <summary>
-                              <FileText size={12} />
-                              {reference.path}
+                              {reference.kind === 'snippet' ? <Code2 size={12} /> : <FileText size={12} />}
+                              <span>{displayLabel}</span>
                             </summary>
                             <pre>{reference.content}</pre>
                           </details>
-                        )
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </article>

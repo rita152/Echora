@@ -11,6 +11,7 @@ export interface ManagedBrowserEntry {
   attached: boolean;
   sessionId: string | null;
   lastBounds: { x: number; y: number; width: number; height: number } | null;
+  pendingUrl?: string | null;
   agentControlled?: boolean;
 }
 

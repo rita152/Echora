@@ -498,3 +498,44 @@ export interface SessionImagesSnapshot {
   assets: Array<ImageAssetSummary & { compositeDataUrl?: string }>;
   taskImages: Array<{ taskId: string; ordinal: number; assetId: string }>;
 }
+
+export type SlashCommandKind = 'builtin' | 'skill' | 'prompt' | 'extension';
+export type SlashCommandScope = 'builtin' | 'user' | 'project' | 'extension' | 'package' | 'unknown';
+
+export interface SlashCommandEntry {
+  name: string;
+  invocation: string;
+  title: string;
+  description: string;
+  kind: SlashCommandKind;
+  source: SlashCommandScope;
+  sourceLabel: string;
+  argumentHint?: string;
+  filePath?: string;
+  skillName?: string;
+}
+
+export interface SlashCommandSkill {
+  name: string;
+  description: string;
+  filePath: string;
+  source: SlashCommandScope;
+  sourceLabel: string;
+  disableModelInvocation?: boolean;
+}
+
+export interface SlashCommandCatalog {
+  cwd: string;
+  sessionId: string | null;
+  commands: SlashCommandEntry[];
+  skills: SlashCommandSkill[];
+  diagnostics: Array<{ message: string; path?: string }>;
+}
+
+export interface WorkspaceWorktreeEntry {
+  path: string;
+  branch: string | null;
+  head: string | null;
+  isMain: boolean;
+  isCurrent: boolean;
+}

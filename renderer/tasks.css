@@ -1548,25 +1548,26 @@
   bottom: 8px;
   left: 8px;
   display: flex;
-  max-height: 220px;
+  max-height: 240px;
   flex-direction: column;
-  gap: 1px;
-  padding: 5px;
+  gap: 0;
+  padding: 4px;
   overflow-y: auto;
   border: 1px solid var(--tasks-border);
-  border-radius: 13px;
+  border-radius: 16px;
   background: var(--tasks-card);
-  box-shadow: 0 12px 36px -10px rgb(0 0 0 / 0.24);
+  box-shadow: none;
 }
 
 .tasks-prompt-suggestions button {
   display: flex;
-  min-height: 30px;
+  min-height: 29px;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   padding: 5px 8px;
-  border-radius: 8px;
+  border-radius: 12px;
   text-align: left;
+  font-size: 13px;
 }
 
 .tasks-prompt-suggestions button[aria-selected='true'] {
@@ -1575,17 +1576,38 @@
 
 .tasks-prompt-suggestions button > span:nth-child(2) {
   flex: none;
+  max-width: 44%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .tasks-prompt-suggestions button small {
+  flex: 1;
   min-width: 0;
   overflow: hidden;
   color: var(--tasks-muted);
-  font-size: 11px;
+  font-size: 12.5px;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tasks-prompt-arg-hint {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--tasks-text) 7%, transparent);
+  color: var(--tasks-muted);
+  font-family: var(--ref-code-font-family);
+  font-size: 11px;
+}
+
+.tasks-prompt-source {
+  flex: none;
+  margin-left: auto;
+  padding-left: 6px;
+  color: var(--tasks-muted);
+  font-size: 11.5px;
   white-space: nowrap;
 }
 

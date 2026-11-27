@@ -96,6 +96,11 @@ const bridge: DesktopBridge = {
     ipcRenderer.on('desktop:browser:state', listener);
     return () => { ipcRenderer.removeListener('desktop:browser:state', listener); };
   },
+  onBrowserOpenTab(callback) {
+    const listener = (_event: Electron.IpcRendererEvent, update: Parameters<typeof callback>[0]) => callback(update);
+    ipcRenderer.on('desktop:browser:open-tab', listener);
+    return () => { ipcRenderer.removeListener('desktop:browser:open-tab', listener); };
+  },
   onBrowserAgentEvent(callback) {
     const listener = (_event: Electron.IpcRendererEvent, update: Parameters<typeof callback>[0]) => callback(update);
     ipcRenderer.on('desktop:browser:agent-event', listener);

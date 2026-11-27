@@ -1,5 +1,6 @@
 export {
   decodePromptWithReferences,
+  formatFileReferenceLabel,
   isPending,
   projectConversation,
   promptWithReferences,
@@ -150,9 +151,24 @@ export async function abortPendingTasks(tasks: ReadonlyArray<Pick<TaskRecord, 'i
   await Promise.all(tasks.filter(isPending).map(task => window.echora.request('POST', `/tasks/${task.id}/abort`)));
 }
 
+export function fileReferenceKey(
+  reference: Pick<FileReference, 'path' | 'kind' | 'lineStart' | 'lineEnd' | 'deviceId' | 'worktree' | 'label'>,
+): string {
+  return JSON.stringify([
+    reference.kind ?? 'text',
+    reference.deviceId ?? '',
+    reference.worktree ?? '',
+    reference.path,
+    reference.lineStart ?? null,
+    reference.lineEnd ?? null,
+    reference.label ?? '',
+  ]);
+}
+
 export const commands = [
   { name: '/new', description: '在当前项目新建会话' },
   { name: '/continue', description: '继续上一次未完成的工作' },
   { name: '/compact', description: '压缩当前会话上下文' },
   { name: '/side', description: '开启独立讨论' },
+  { name: '/model', description: '切换当前会话模型与思考强度' },
 ] as const;

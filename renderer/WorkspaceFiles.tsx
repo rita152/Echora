@@ -11,7 +11,9 @@ import {
   resolveWorkspaceMarkdownLink,
 } from './assistant-markdown-structure';
 import { fileLanguage } from './file-language';
-import { dataImageViewerResource, defaultLocalDeviceMetadata, ImagePreviewButton } from './image-viewer-context';
+import { composerDrafts } from './composer-drafts';
+import { checkedPromptWithReferences, fileReferenceKey, type DraftFileReference } from './model';
+import { dataImageViewerResource, defaultLocalDeviceMetadata, getActiveComposerDraftKey, ImagePreviewButton } from './image-viewer-context';
 import './workspace-files.css';
 
 type RequestedFile = {
@@ -142,6 +144,8 @@ export function FilePanel({
   const [lineScrollLeft, setLineScrollLeft] = useState(0);
   const [editorViewportHeight, setEditorViewportHeight] = useState(0);
   const [linkError, setLinkError] = useState<string | null>(null);
+  const [codeSelection, setCodeSelection] = useState<{ lineStart: number; lineEnd: number; content: string } | null>(null);
+  const [quoteStatus, setQuoteStatus] = useState<string | null>(null);
   const menuAnchor = useRef<HTMLDivElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
   const contentElement = useRef<HTMLDivElement>(null);
@@ -604,6 +608,52 @@ export function FilePanel({
     } catch (cause) { setError(String(cause)); }
   }
 
+  function updateEditorSelection(target: HTMLTextAreaElement) {
+    const start = target.selectionStart;
+    const end = target.selectionEnd;
+    if (start === end) {
+      setCodeSelection(null);
+      return;
+    }
+    const lineStart = target.value.slice(0, start).split('\n').length;
+    const lineEnd = target.value.slice(0, end).split('\n').length;
+    const lines = target.value.split('\n');
+    const selectedLines = lines.slice(lineStart - 1, lineEnd).join('\n');
+    if (!selectedLines.trim()) {
+      setCodeSelection(null);
+      return;
+    }
+    setCodeSelection({ lineStart, lineEnd, content: selectedLines });
+  }
+
+  function quoteSelectionToComposer() {
+    if (!file || !codeSelection) return;
+    const targetDraftKey = getActiveComposerDraftKey() ?? sessionId;
+    if (!targetDraftKey) return;
+    const currentDraft = composerDrafts.get(targetDraftKey);
+    if (currentDraft.pending) return;
+    const nextRef: DraftFileReference = {
+      path: file.path,
+      content: codeSelection.content,
+      kind: 'snippet',
+      lineStart: codeSelection.lineStart,
+      lineEnd: codeSelection.lineEnd,
+      ...(fileLanguage(file.path) ? { language: fileLanguage(file.path) ?? undefined } : {}),
+    };
+    const nextKey = fileReferenceKey(nextRef);
+    const nextReferences = currentDraft.references.some((item) => fileReferenceKey(item) === nextKey)
+      ? currentDraft.references.map((item) => (fileReferenceKey(item) === nextKey ? nextRef : item))
+      : [...currentDraft.references, nextRef];
+    try {
+      checkedPromptWithReferences(currentDraft.text, nextReferences, currentDraft.images);
+      composerDrafts.update(targetDraftKey, (draft) => ({ ...draft, references: nextReferences }));
+      setQuoteStatus(`已引用 L${codeSelection.lineStart}${codeSelection.lineEnd !== codeSelection.lineStart ? `–${codeSelection.lineEnd}` : ''}`);
+      window.setTimeout(() => setQuoteStatus(null), 2000);
+    } catch (cause) {
+      setError(String(cause));
+    }
+  }
+
   const rows = useMemo(() => query.trim()
     ? matches.map((entry) => ({ entry, depth: 0, ancestorPaths: [] }))
     : treeRows(directories, expanded), [query, matches, directories, expanded]);
@@ -655,6 +705,17 @@ export function FilePanel({
         </span>
       )}
       <div className="file-header-spacer" />
+      {file && !preview && codeSelection && (getActiveComposerDraftKey() || sessionId) && (
+        <button
+          type="button"
+          className="file-preview-toggle"
+          aria-label={`引用 ${file.path} 第 ${codeSelection.lineStart} 到 ${codeSelection.lineEnd} 行到输入区`}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={quoteSelectionToComposer}
+        >
+          {quoteStatus ?? `引用 L${codeSelection.lineStart}${codeSelection.lineEnd !== codeSelection.lineStart ? `–${codeSelection.lineEnd}` : ''}`}
+        </button>
+      )}
       {file && markdownPath(file.path) && (
         <button
           className="file-preview-toggle"
@@ -828,6 +889,9 @@ export function FilePanel({
                   setLineScrollTop(event.currentTarget.scrollTop);
                   setLineScrollLeft(event.currentTarget.scrollLeft);
                 }}
+                onSelect={event => updateEditorSelection(event.currentTarget)}
+                onMouseUp={event => updateEditorSelection(event.currentTarget)}
+                onKeyUp={event => updateEditorSelection(event.currentTarget)}
               />
             </div>
           </div>

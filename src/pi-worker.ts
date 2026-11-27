@@ -13,6 +13,7 @@ import {
   type FileEntry,
   type SessionEntry,
 } from '@earendil-works/pi-coding-agent';
+import { formatReferencesContext, readStoredPrompt } from './conversation.js';
 import { defaultContinuePrompt, type ModelSelection, type PiThinkingLevel } from './domain.js';
 import { errorMessage } from './errors.js';
 import { createBrowserToolDefinition } from './browser-tool.js';
@@ -253,9 +254,17 @@ async function run(command: Extract<ParentCommand, { type: 'run' }>): Promise<vo
     if (command.kind === 'compact') {
       await session.compact(command.text || undefined);
     } else {
-      const text = command.kind === 'continue'
+      let text = command.kind === 'continue'
         ? command.text || defaultContinuePrompt
         : command.text;
+      if (command.kind === 'prompt') {
+        const decoded = readStoredPrompt(text);
+        if (decoded.references.length > 0 && decoded.text.trimStart().startsWith('/')) {
+          const trimmedSlash = decoded.text.trimStart();
+          const referencesContext = formatReferencesContext(decoded.references);
+          text = `${trimmedSlash}\n\n${referencesContext}`;
+        }
+      }
       await session.prompt(text, {
         source: 'rpc',
         ...(command.images?.length ? { images: command.images } : {}),
@@ -281,6 +290,16 @@ async function run(command: Extract<ParentCommand, { type: 'run' }>): Promise<vo
 
 function snapshot(requestId: string): void {
   if (!session) throw new Error('Pi worker is not initialized');
+  const extensions = session.resourceLoader.getExtensions().extensions;
+  const extensionCommands = extensions.flatMap((extension) =>
+    Array.from(extension.commands.values()).map((command) => ({
+      name: command.name,
+      invocationName: command.name,
+      description: command.description,
+      sourceInfo: command.sourceInfo,
+      extensionPath: extension.path,
+    })),
+  );
   send({ type: 'snapshot', requestId, data: {
     sessionId: session.sessionId,
     sessionFile: session.sessionFile,
@@ -292,7 +311,8 @@ function snapshot(requestId: string): void {
     tools: session.getActiveToolNames(),
     skills: session.resourceLoader.getSkills(),
     promptTemplates: session.promptTemplates,
-    extensions: session.resourceLoader.getExtensions().extensions.map((extension) => ({ path: extension.path })),
+    extensions: extensions.map((extension) => ({ path: extension.path })),
+    extensionCommands,
     stats: session.getSessionStats(),
   } });
 }

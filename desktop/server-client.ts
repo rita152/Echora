@@ -21,7 +21,7 @@ export const desktopRequestSchema = z.object({
   path: z.string().max(40_000).refine(path => {
     if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\') || path.includes('#')) return false;
     const url = new URL(path, 'http://localhost');
-    return /^\/(sessions(?:\/[^/]+(?:\/(?:tasks|prompts|continue|compact|handoff|delete|model|environment|images|github\/links(?:\/[^/]+\/unlink)?|terminal(?:\/[^/]+\/stop)?|events|workspace\/(?:tree|summary|file|search|diff)))?)?|workspace\/(?:tree|summary|file|search)|images(?:\/[^/]+)?|tasks(?:\/[^/]+(?:\/abort)?)?|account(?:\/(?:login(?:\/(?:cancel|respond))?|logout))?|github\/(?:accounts(?:\/(?:token|import-gh|logout))?|preferences|inbox|pull-request(?:\/(?:diff|action))?|issue|comment|review\/(?:submit|reply|thread|request)|links)|models|usage|health)$/.test(url.pathname);
+    return /^\/(sessions(?:\/[^/]+(?:\/(?:tasks|prompts|continue|compact|handoff|delete|model|commands|environment|images|github\/links(?:\/[^/]+\/unlink)?|terminal(?:\/[^/]+\/stop)?|events|workspace\/(?:tree|summary|file|search|diff|worktrees)))?)?|workspace\/(?:tree|summary|file|search|worktrees|commands)|images(?:\/[^/]+)?|tasks(?:\/[^/]+(?:\/abort)?)?|account(?:\/(?:login(?:\/(?:cancel|respond))?|logout))?|github\/(?:accounts(?:\/(?:token|import-gh|logout))?|preferences|inbox|pull-request(?:\/(?:diff|action))?|issue|comment|review\/(?:submit|reply|thread|request)|links)|models|usage|health)$/.test(url.pathname);
   }, 'Unsupported desktop API path'),
   body: z.unknown().optional(),
   deviceId: z.string().min(1).max(200).optional(),
@@ -49,7 +49,7 @@ export class DeviceEndpointRegistry {
   }
 }
 
-const deviceScopedPathPattern = /^\/(?:workspace\/(?:tree|summary|file|search)|sessions\/[^/]+\/workspace\/(?:tree|summary|file|search)|images(?:\/[^/]+)?|sessions\/[^/]+\/images)$/;
+const deviceScopedPathPattern = /^\/(?:workspace\/(?:tree|summary|file|search|worktrees|commands)|sessions\/[^/]+\/(?:commands|workspace\/(?:tree|summary|file|search|worktrees))|images(?:\/[^/]+)?|sessions\/[^/]+\/images)$/;
 
 export async function requestForDevice<T>(
   localEndpoint: ServerEndpoint,

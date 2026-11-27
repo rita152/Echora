@@ -31,7 +31,7 @@
   background: #282828;
 }
 
-.home-page .composer-wrap:has(.workspace-picker, .suggestions) .home-utilities {
+.home-page .composer-wrap:has(.workspace-picker, .suggestions, .composer-add-menu, .composer-inline-popover) .home-utilities {
   visibility: hidden;
   pointer-events: none;
 }

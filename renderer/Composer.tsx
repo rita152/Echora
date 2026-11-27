@@ -1,9 +1,35 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, FileText, Image as ImageIcon, LoaderCircle, Paperclip, Square, X } from 'lucide-react';
+import {
+  ArrowLeft,
+  Check,
+  ChevronRight,
+  Code2,
+  Cpu,
+  FileCode2,
+  FileText,
+  GitBranch,
+  Image as ImageIcon,
+  LoaderCircle,
+  Paperclip,
+  Puzzle,
+  Sparkles,
+  Square,
+  X,
+} from 'lucide-react';
 import {
   checkedPromptWithReferences,
-  commands,
+  fileReferenceKey,
+  formatFileReferenceLabel,
   isSupportedImageMimeType,
   maxAttachmentImages,
   supportedImageMimeTypes,
@@ -13,11 +39,26 @@ import {
 } from './model';
 import { Icon } from './Icon';
 import { composerDrafts, useComposerDraft } from './composer-drafts';
-import { ModelPicker } from './ModelPicker';
+import { ModelPicker, type PickerModel } from './ModelPicker';
 import { useComposerModel, type ComposerModelPreference } from './composer-model';
+import {
+  filterSkills,
+  filterSlashCommands,
+  parseMentionTrigger,
+  parseSkillDollarTrigger,
+  parseSlashTrigger,
+  resolveModelByQuery,
+  useSlashCommandCatalog,
+} from './composer-commands';
 import { resolveMentionFileIcon } from './file-icons';
 import { mentionIconSvg } from './mention-icons';
-import type { ImageSourceMetadata } from '../desktop/contracts.js';
+import { fileLanguage } from './file-language';
+import type {
+  ImageSourceMetadata,
+  SlashCommandEntry,
+  SlashCommandSkill,
+  WorkspaceWorktreeEntry,
+} from '../desktop/contracts.js';
 import type { SessionRecord } from '../src/domain.js';
 import type { WorkspaceEntry, WorkspaceFile } from '../src/workspace.js';
 import { workspaceRequest } from './workspace-request';
@@ -38,6 +79,7 @@ import { downloadedImageName, fitImageForComposer, fitImageForExport, flattenIma
 interface Props {
   sessionId: string;
   workspaceCwd?: string;
+  deviceId?: string;
   draftKey?: string;
   busy: boolean;
   readOnly?: boolean;
@@ -63,6 +105,25 @@ type ImageContextMenuState = {
   top: number;
   target: ComposerImageMenuTarget;
 };
+type RangeEditorState = {
+  mode: 'new' | 'edit';
+  referenceKey?: string;
+  path: string;
+  worktree?: string;
+  deviceId?: string;
+  startLine: string;
+  endLine: string;
+  totalLines: number | null;
+  preview: string;
+  loading: boolean;
+  error: string | null;
+};
+type SnippetEditorState = {
+  referenceKey?: string;
+  label: string;
+  language: string;
+  content: string;
+};
 const mentionResultLimit = 8;
 const maxTextAttachmentBytes = 1_000_000;
 const imageExtensionTypes: Record<string, SupportedImageMimeType> = {
@@ -84,6 +145,10 @@ function resolveImageMimeType(file: File): SupportedImageMimeType | null {
 function hasFileTransfer(dataTransfer: DataTransfer | null): boolean {
   if (!dataTransfer) return false;
   return Array.from(dataTransfer.types).includes('Files');
+}
+
+function isImagePath(path: string): boolean {
+  return /\.(png|jpe?g|webp|gif|avif)$/i.test(path);
 }
 
 function readImageAttachment(file: File, mimeType: SupportedImageMimeType): Promise<ComposerImage> {
@@ -136,6 +201,12 @@ function splitWorkspacePath(path: string) {
   return { name: path.slice(lastSlash + 1), parent: path.slice(0, Math.max(lastSlash, 0)) };
 }
 
+function worktreeLabel(entry: WorkspaceWorktreeEntry): string {
+  const folder = entry.path.split(/[\\/]/).filter(Boolean).at(-1) || entry.path;
+  if (entry.branch) return `${entry.branch} (${folder})`;
+  return folder;
+}
+
 function MentionGlyph({ entry }: { entry: MentionEntry }) {
   const icon = entry.kind === 'directory' ? 'mention-folder' : resolveMentionFileIcon(entry.path);
   const svg = mentionIconSvg(icon);
@@ -143,6 +214,47 @@ function MentionGlyph({ entry }: { entry: MentionEntry }) {
   return svg
     ? <span className={className} aria-hidden="true" dangerouslySetInnerHTML={{ __html: svg }} />
     : <Icon className={className} name={icon} />;
+}
+
+function CommandGlyph({ command }: { command: SlashCommandEntry }) {
+  if (command.kind === 'skill') {
+    return <Icon className="suggestion-leading-icon" name="skill-cube" size={16} />;
+  }
+  if (command.kind === 'prompt') {
+    return <Icon className="suggestion-leading-icon" name="markdown-file-document" size={16} />;
+  }
+  if (command.kind === 'extension') {
+    return <Puzzle className="suggestion-leading-icon" size={15} aria-hidden="true" />;
+  }
+  if (command.name === 'new') {
+    return <Icon className="suggestion-leading-icon" name="new-chat" size={16} />;
+  }
+  if (command.name === 'continue') {
+    return <Icon className="suggestion-leading-icon" name="forward" size={16} />;
+  }
+  if (command.name === 'compact') {
+    return <Sparkles className="suggestion-leading-icon" size={15} aria-hidden="true" />;
+  }
+  if (command.name === 'side') {
+    return <Icon className="suggestion-leading-icon" name="browser-tool-side-chat" size={16} />;
+  }
+  if (command.name === 'model') {
+    return <Cpu className="suggestion-leading-icon" size={15} aria-hidden="true" />;
+  }
+  return <Icon className="suggestion-leading-icon" name="command-chat" size={16} />;
+}
+
+function commandSectionTitle(kind: SlashCommandEntry['kind']): string {
+  switch (kind) {
+    case 'builtin':
+      return '命令';
+    case 'skill':
+      return '技能';
+    case 'prompt':
+      return '提示词模板';
+    case 'extension':
+      return '扩展命令';
+  }
 }
 
 export function Composer(props: Props) {
@@ -153,6 +265,7 @@ export function Composer(props: Props) {
 function ComposerEditor({
   sessionId,
   workspaceCwd = '',
+  deviceId,
   draftKey,
   busy,
   readOnly = false,
@@ -165,9 +278,16 @@ function ComposerEditor({
   const [selected, setSelected] = useState(0);
   const [dismissed, setDismissed] = useState(false);
   const [directory, setDirectory] = useState('');
+  const [selectedWorktree, setSelectedWorktree] = useState<string>('');
+  const [worktrees, setWorktrees] = useState<WorkspaceWorktreeEntry[]>([]);
   const [mentionResults, setMentionResults] = useState<MentionResults | null>(null);
+  const [modelSubmenuOpen, setModelSubmenuOpen] = useState(false);
+  const [modelSubmenuQuery, setModelSubmenuQuery] = useState('');
   const [addMenu, setAddMenu] = useState(false);
   const [imageContextMenu, setImageContextMenu] = useState<ImageContextMenuState | null>(null);
+  const [rangeEditor, setRangeEditor] = useState<RangeEditorState | null>(null);
+  const [snippetEditor, setSnippetEditor] = useState<SnippetEditorState | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const model = useComposerModel(session, setError);
@@ -175,17 +295,47 @@ function ComposerEditor({
   const input = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const imageMenuRef = useRef<HTMLDivElement>(null);
-  const activeMentionOption = useRef<HTMLButtonElement>(null);
+  const activeOptionRef = useRef<HTMLButtonElement>(null);
   const mentionSelection = useRef(0);
   const attachFilesRef = useRef<(files: readonly File[]) => Promise<void>>(async () => {});
   const pickerId = useId();
-  const mentionQuery = /(?:^|\s)@([^\s]*)$/.exec(text)?.[1];
+
   const workspaceSession = sessionId || null;
+  const effectiveCwd = session?.cwd || workspaceCwd;
   const viewer = useImageViewer();
-  const showMention = !dismissed && !readOnly && !pending && mentionQuery !== undefined && !!(workspaceSession || workspaceCwd);
+
+  const parsedMention = useMemo(() => parseMentionTrigger(text), [text]);
+  const slashQuery = useMemo(() => parseSlashTrigger(text), [text]);
+  const dollarSkillQuery = useMemo(() => parseSkillDollarTrigger(text), [text]);
+  const activeSkillPrefix = useMemo(() => /^\/skill:([^\s]+)(?:\s|$)/.exec(text)?.[1] ?? null, [text]);
+
+  const showMention = !dismissed && !readOnly && !pending && !modelSubmenuOpen
+    && parsedMention !== null && !!(workspaceSession || effectiveCwd);
+  const showSkillMenu = !dismissed && !readOnly && !pending && !modelSubmenuOpen && !showMention
+    && dollarSkillQuery !== null;
+  const showCommandMenu = !dismissed && !readOnly && !pending && !showMention && !showSkillMenu
+    && (modelSubmenuOpen || slashQuery !== null);
+
+  const commandCatalog = useSlashCommandCatalog({
+    sessionId: workspaceSession,
+    cwd: effectiveCwd,
+    worktree: selectedWorktree || undefined,
+    deviceId,
+    enabled: !readOnly && (showCommandMenu || showSkillMenu || Boolean(workspaceSession || effectiveCwd)),
+  });
+
+  const mentionQuery = parsedMention?.query;
   const mentionRequest = !showMention ? null : directory
-    ? workspaceRequest(workspaceSession, workspaceCwd, 'tree', { path: directory })
-    : workspaceRequest(workspaceSession, workspaceCwd, 'search', { q: mentionQuery });
+    ? workspaceRequest(workspaceSession, effectiveCwd, 'tree', {
+        path: directory,
+        worktree: selectedWorktree || undefined,
+        deviceId,
+      })
+    : workspaceRequest(workspaceSession, effectiveCwd, 'search', {
+        q: mentionQuery ?? '',
+        worktree: selectedWorktree || undefined,
+        deviceId,
+      });
   const currentResults = mentionResults?.request === mentionRequest ? mentionResults : null;
   const entries = currentResults && 'entries' in currentResults ? currentResults.entries : [];
   const folderFilter = directory ? mentionQuery?.toLocaleLowerCase() : undefined;
@@ -193,11 +343,65 @@ function ComposerEditor({
     ? entries.filter(entry => splitWorkspacePath(entry.path).name.toLocaleLowerCase().includes(folderFilter))
     : entries;
   const limitedEntries = visibleEntries.slice(0, mentionResultLimit);
-  const showMentionHeading = !directory && mentionQuery === '';
-  const commandSuggestions = !dismissed && /^\/[^\s]*$/.test(text)
-    ? commands.filter(command => command.name.includes(text)) : [];
-  const optionCount = showMention ? limitedEntries.length : commandSuggestions.length;
-  const activeIndex = Math.min(selected, optionCount - 1);
+  const showMentionHeading = !directory && parsedMention?.rawToken === '';
+
+  const commandSuggestions = useMemo(() => {
+    if (!showCommandMenu || modelSubmenuOpen || slashQuery === null) return [];
+    return filterSlashCommands(commandCatalog.commands, slashQuery);
+  }, [showCommandMenu, modelSubmenuOpen, slashQuery, commandCatalog.commands]);
+
+  const skillSuggestions = useMemo(() => {
+    if (!showSkillMenu || dollarSkillQuery === null) return [];
+    return filterSkills(commandCatalog.skills, dollarSkillQuery);
+  }, [showSkillMenu, dollarSkillQuery, commandCatalog.skills]);
+
+  const modelSubmenuOptions = useMemo(() => {
+    if (!modelSubmenuOpen) return [];
+    const needle = modelSubmenuQuery.trim().toLocaleLowerCase();
+    return model.picker.models.filter((item) =>
+      !needle
+      || item.name.toLocaleLowerCase().includes(needle)
+      || `${item.provider}/${item.modelId}`.toLocaleLowerCase().includes(needle),
+    );
+  }, [modelSubmenuOpen, modelSubmenuQuery, model.picker.models]);
+
+  const showCommandSections = !slashQuery && commandSuggestions.some((item) => item.kind !== 'builtin');
+
+  const optionCount = showMention
+    ? limitedEntries.length
+    : modelSubmenuOpen
+      ? modelSubmenuOptions.length
+      : showSkillMenu
+        ? skillSuggestions.length
+        : commandSuggestions.length;
+  const activeIndex = optionCount > 0 ? Math.min(selected, optionCount - 1) : -1;
+
+  // Reset selected worktree when session/cwd changes
+  useEffect(() => {
+    setSelectedWorktree('');
+  }, [workspaceSession, effectiveCwd]);
+
+  // Load git worktrees when `@` mention menu opens
+  useEffect(() => {
+    if (!showMention || (!workspaceSession && !effectiveCwd)) return;
+    let disposed = false;
+    void window.echora
+      .request<WorkspaceWorktreeEntry[]>(
+        'GET',
+        workspaceRequest(workspaceSession, effectiveCwd, 'worktrees', { deviceId }),
+        undefined,
+        deviceId,
+      )
+      .then((list) => {
+        if (!disposed) setWorktrees(Array.isArray(list) ? list : []);
+      })
+      .catch(() => {
+        if (!disposed) setWorktrees([]);
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [showMention, workspaceSession, effectiveCwd, deviceId]);
 
   useEffect(() => {
     if (!mentionRequest) return;
@@ -206,22 +410,28 @@ function ComposerEditor({
     const timer = setTimeout(async () => {
       try {
         const results = directory
-          ? (await window.echora.request<{ entries: WorkspaceEntry[] }>('GET', mentionRequest)).entries
-          : await window.echora.request<MentionEntry[]>('GET', mentionRequest);
+          ? (await window.echora.request<{ entries: WorkspaceEntry[] }>('GET', mentionRequest, undefined, deviceId)).entries
+          : await window.echora.request<MentionEntry[]>('GET', mentionRequest, undefined, deviceId);
         if (!disposed) setMentionResults({ request: mentionRequest, entries: results });
       } catch (cause) {
         if (!disposed) setMentionResults({ request: mentionRequest, error: String(cause) });
       }
-    }, directory ? 0 : 150);
+    }, directory ? 0 : 120);
     return () => {
       disposed = true;
       clearTimeout(timer);
     };
-  }, [directory, mentionRequest]);
+  }, [directory, mentionRequest, deviceId]);
 
   useEffect(() => {
-    activeMentionOption.current?.scrollIntoView({ block: 'nearest' });
-  }, [activeIndex, currentResults]);
+    activeOptionRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [activeIndex, currentResults, commandSuggestions.length, skillSuggestions.length, modelSubmenuOpen]);
+
+  useEffect(() => {
+    if (!statusNotice) return;
+    const timer = setTimeout(() => setStatusNotice(null), 2600);
+    return () => clearTimeout(timer);
+  }, [statusNotice]);
 
   useEffect(() => {
     if (readOnly) return;
@@ -300,6 +510,8 @@ function ComposerEditor({
     mentionSelection.current++;
     setDismissed(true);
     setDirectory('');
+    setModelSubmenuOpen(false);
+    setModelSubmenuQuery('');
   }
 
   function editText(value: string) {
@@ -307,7 +519,9 @@ function ComposerEditor({
     setText(value);
     setDismissed(false);
     setSelected(0);
-    if (!/(?:^|\s)@[^\s]*$/.test(value)) setDirectory('');
+    setModelSubmenuOpen(false);
+    setModelSubmenuQuery('');
+    if (!parseMentionTrigger(value)) setDirectory('');
   }
 
   function browseDirectory(path: string) {
@@ -316,27 +530,90 @@ function ComposerEditor({
     input.current?.focus();
   }
 
-  async function selectMention(entry: MentionEntry) {
+  function upsertReference(nextRef: DraftFileReference, replaceKey?: string): DraftFileReference[] {
+    const draft = composerDrafts.get(draftKey);
+    const nextKey = fileReferenceKey(nextRef);
+    const targetKey = replaceKey ?? nextKey;
+    const exists = draft.references.some((item) => fileReferenceKey(item) === targetKey);
+    return exists
+      ? draft.references.map((item) => (fileReferenceKey(item) === targetKey ? nextRef : item))
+      : [...draft.references, nextRef];
+  }
+
+  function chooseModelFromSubmenu(targetModel: PickerModel) {
+    const nextEffort = targetModel.efforts.includes(model.picker.selection.effort)
+      ? model.picker.selection.effort
+      : targetModel.defaultEffort;
+    model.picker.onChange({
+      model: targetModel,
+      effort: nextEffort,
+      explicit: true,
+    });
+    setText('');
+    setModelSubmenuOpen(false);
+    setModelSubmenuQuery('');
+    setDismissed(true);
+    setStatusNotice(`已切换模型为 ${targetModel.name}`);
+    input.current?.focus();
+  }
+
+  function selectSlashCommand(command: SlashCommandEntry) {
+    setError(null);
+    if (command.kind === 'builtin' && command.name === 'model') {
+      model.picker.onOpen();
+      setModelSubmenuOpen(true);
+      setModelSubmenuQuery('');
+      setSelected(0);
+      setDismissed(false);
+      input.current?.focus();
+      return;
+    }
+    editText(`${command.invocation} `);
+    setDismissed(true);
+    input.current?.focus();
+  }
+
+  function selectDollarSkill(skill: SlashCommandSkill) {
+    setError(null);
+    const stripped = text.replace(/(?:^|\s)\$[^\s]*$/, (match) => (match.startsWith(' ') ? ' ' : '')).trim();
+    const next = stripped ? `/skill:${skill.name} ${stripped}` : `/skill:${skill.name} `;
+    editText(next);
+    setDismissed(true);
+    input.current?.focus();
+  }
+
+  async function selectMention(entry: MentionEntry, explicitRange?: { startLine?: number; endLine?: number }) {
     setError(null);
     if (entry.kind === 'directory') {
       browseDirectory(entry.path);
       return;
     }
     const selection = ++mentionSelection.current;
+    const requestedStart = explicitRange?.startLine ?? parsedMention?.lineStart;
+    const requestedEnd = explicitRange?.endLine ?? parsedMention?.lineEnd ?? requestedStart;
     try {
       const file = await window.echora.request<WorkspaceFile>(
         'GET',
-        workspaceRequest(workspaceSession, workspaceCwd, 'file', { path: entry.path, includeMetadata: '1' }),
+        workspaceRequest(workspaceSession, effectiveCwd, 'file', {
+          path: entry.path,
+          includeMetadata: '1',
+          ...(requestedStart !== undefined ? { startLine: String(requestedStart) } : {}),
+          ...(requestedEnd !== undefined ? { endLine: String(requestedEnd) } : {}),
+          ...(selectedWorktree ? { worktree: selectedWorktree } : {}),
+          ...(deviceId ? { deviceId } : {}),
+        }),
+        undefined,
+        deviceId,
       );
       if (selection !== mentionSelection.current) return;
       const draft = composerDrafts.get(draftKey);
-      if (draft.pending || draft.text !== text) return;
+      if (draft.pending) return;
       if (file.kind === 'image') {
         const rawDataUrl = `data:${file.mimeType};base64,${file.data}`;
         const fitted = await fitImageForComposer(rawDataUrl);
         if (selection !== mentionSelection.current) return;
         const device = file.metadata?.device ?? defaultLocalDeviceMetadata();
-        const cwd = file.metadata?.cwd ?? (session?.cwd || workspaceCwd || null);
+        const cwd = file.metadata?.cwd ?? (selectedWorktree || effectiveCwd || null);
         const metadata: ImageSourceMetadata = {
           origin: 'mention',
           device,
@@ -376,36 +653,212 @@ function ComposerEditor({
           metadata: effectiveMetadata,
         };
         const latestDraft = composerDrafts.get(draftKey);
-        if (latestDraft.pending || latestDraft.text !== text) return;
-        const nextText = text.replace(/@[^\s]*$/, '');
+        if (latestDraft.pending) return;
+        const nextText = latestDraft.text.replace(/@[^\s]*$/, '');
         const mentionRef: DraftFileReference = {
           path: entry.path,
           content: `[图片引用: ${entry.path}]`,
           kind: 'image',
           mimeType: image.mimeType,
           ...(effectiveAssetId ? { assetId: effectiveAssetId } : {}),
+          ...(selectedWorktree ? { worktree: selectedWorktree } : {}),
+          ...(deviceId ? { deviceId } : {}),
           metadata: effectiveMetadata,
           image,
         };
-        const nextReferences = latestDraft.references.some(item => item.path === entry.path)
-          ? latestDraft.references.map(item => (item.path === entry.path ? mentionRef : item))
+        const nextReferences = latestDraft.references.some(item => item.path === entry.path && item.kind === 'image')
+          ? latestDraft.references.map(item => (item.path === entry.path && item.kind === 'image' ? mentionRef : item))
           : [...latestDraft.references, mentionRef];
         checkedPromptWithReferences(nextText, nextReferences, latestDraft.images);
         composerDrafts.update(draftKey, () => ({ text: nextText, references: nextReferences }));
         closeSuggestions();
+        input.current?.focus();
         return;
       }
-      const nextText = text.replace(/@[^\s]*$/, '');
-      const nextReferences = draft.references.some(item => item.path === entry.path)
-        ? draft.references
-        : [...draft.references, { path: entry.path, content: file.content }];
+      const nextText = draft.text.replace(/@[^\s]*$/, '');
+      const hasRange = file.lineStart !== undefined;
+      const mentionRef: DraftFileReference = {
+        path: entry.path,
+        content: file.content,
+        kind: hasRange ? 'snippet' : 'text',
+        ...(file.lineStart !== undefined ? { lineStart: file.lineStart } : {}),
+        ...(file.lineEnd !== undefined ? { lineEnd: file.lineEnd } : {}),
+        ...(fileLanguage(entry.path) ? { language: fileLanguage(entry.path) ?? undefined } : {}),
+        ...(selectedWorktree ? { worktree: selectedWorktree } : {}),
+        ...(deviceId ? { deviceId } : {}),
+      };
+      const nextReferences = upsertReference(mentionRef);
       checkedPromptWithReferences(nextText, nextReferences, draft.images);
       composerDrafts.update(draftKey, () => ({ text: nextText, references: nextReferences }));
       closeSuggestions();
+      input.current?.focus();
     } catch (cause) {
       if (selection === mentionSelection.current) setError(String(cause));
     }
   }
+
+  async function openRangeEditorForPath(
+    path: string,
+    options: {
+      mode: 'new' | 'edit';
+      referenceKey?: string;
+      initialStart?: number;
+      initialEnd?: number;
+      worktree?: string;
+      deviceId?: string;
+      existingContent?: string;
+    },
+  ) {
+    setAddMenu(false);
+    setSnippetEditor(null);
+    const targetWorktree = options.worktree ?? (selectedWorktree || undefined);
+    const targetDeviceId = options.deviceId ?? deviceId;
+    const start = options.initialStart ?? 1;
+    const end = options.initialEnd ?? (options.initialStart ? options.initialStart : 30);
+    setRangeEditor({
+      mode: options.mode,
+      referenceKey: options.referenceKey,
+      path,
+      worktree: targetWorktree,
+      deviceId: targetDeviceId,
+      startLine: String(start),
+      endLine: String(end),
+      totalLines: null,
+      preview: options.existingContent ?? '',
+      loading: true,
+      error: null,
+    });
+    try {
+      const file = await window.echora.request<WorkspaceFile>(
+        'GET',
+        workspaceRequest(workspaceSession, effectiveCwd, 'file', {
+          path,
+          includeMetadata: '1',
+          ...(options.initialStart !== undefined ? { startLine: String(start), endLine: String(end) } : {}),
+          ...(targetWorktree ? { worktree: targetWorktree } : {}),
+          ...(targetDeviceId ? { deviceId: targetDeviceId } : {}),
+        }),
+        undefined,
+        targetDeviceId,
+      );
+      if (file.kind !== 'text') {
+        setRangeEditor((current) =>
+          current && current.path === path
+            ? { ...current, loading: false, error: '该文件不是文本文件，无法指定行范围。' }
+            : current,
+        );
+        return;
+      }
+      const totalLines = file.totalLines ?? file.content.replace(/\r\n/g, '\n').split('\n').length;
+      const resolvedEnd = options.initialEnd ?? Math.min(totalLines, start + 29);
+      const previewSlice = options.initialStart !== undefined
+        ? file.content
+        : file.content.replace(/\r\n/g, '\n').split('\n').slice(start - 1, resolvedEnd).join('\n');
+      setRangeEditor((current) =>
+        current && current.path === path
+          ? {
+              ...current,
+              startLine: String(file.lineStart ?? start),
+              endLine: String(file.lineEnd ?? resolvedEnd),
+              totalLines,
+              preview: previewSlice,
+              loading: false,
+              error: null,
+            }
+          : current,
+      );
+    } catch (cause) {
+      setRangeEditor((current) =>
+        current && current.path === path
+          ? { ...current, loading: false, error: String(cause) }
+          : current,
+      );
+    }
+  }
+
+  async function applyRangeEditor() {
+    if (!rangeEditor) return;
+    const start = Number.parseInt(rangeEditor.startLine.trim(), 10);
+    const end = Number.parseInt(rangeEditor.endLine.trim(), 10);
+    if (!Number.isFinite(start) || start < 1) {
+      setRangeEditor((current) => (current ? { ...current, error: '起始行必须是大于 0 的整数。' } : null));
+      return;
+    }
+    const resolvedEnd = Number.isFinite(end) ? end : start;
+    if (resolvedEnd < start) {
+      setRangeEditor((current) => (current ? { ...current, error: '结束行不能小于起始行。' } : null));
+      return;
+    }
+    setRangeEditor((current) => (current ? { ...current, loading: true, error: null } : null));
+    try {
+      const file = await window.echora.request<WorkspaceFile>(
+        'GET',
+        workspaceRequest(workspaceSession, effectiveCwd, 'file', {
+          path: rangeEditor.path,
+          includeMetadata: '1',
+          startLine: String(start),
+          endLine: String(resolvedEnd),
+          ...(rangeEditor.worktree ? { worktree: rangeEditor.worktree } : {}),
+          ...(rangeEditor.deviceId ? { deviceId: rangeEditor.deviceId } : {}),
+        }),
+        undefined,
+        rangeEditor.deviceId,
+      );
+      if (file.kind !== 'text') throw new Error('该文件不是文本文件。');
+      const draft = composerDrafts.get(draftKey);
+      const nextText = rangeEditor.mode === 'new' ? draft.text.replace(/@[^\s]*$/, '') : draft.text;
+      const nextRef: DraftFileReference = {
+        path: rangeEditor.path,
+        content: file.content,
+        kind: 'snippet',
+        lineStart: file.lineStart ?? start,
+        lineEnd: file.lineEnd ?? resolvedEnd,
+        ...(fileLanguage(rangeEditor.path) ? { language: fileLanguage(rangeEditor.path) ?? undefined } : {}),
+        ...(rangeEditor.worktree ? { worktree: rangeEditor.worktree } : {}),
+        ...(rangeEditor.deviceId ? { deviceId: rangeEditor.deviceId } : {}),
+      };
+      const nextReferences = upsertReference(nextRef, rangeEditor.referenceKey);
+      checkedPromptWithReferences(nextText, nextReferences, draft.images);
+      composerDrafts.update(draftKey, () => ({ text: nextText, references: nextReferences }));
+      setRangeEditor(null);
+      closeSuggestions();
+      input.current?.focus();
+    } catch (cause) {
+      setRangeEditor((current) => (current ? { ...current, loading: false, error: String(cause) } : null));
+    }
+  }
+
+  function applySnippetEditor() {
+    if (!snippetEditor) return;
+    const content = snippetEditor.content;
+    if (!content.trim()) {
+      setError('代码片段内容不能为空。');
+      return;
+    }
+    const label = snippetEditor.label.trim() || `代码片段${snippetEditor.language ? ` (${snippetEditor.language})` : ''}`;
+    const draft = composerDrafts.get(draftKey);
+    const nextText = draft.text.replace(/@[^\s]*$/, '');
+    const nextRef: DraftFileReference = {
+      path: label,
+      label,
+      content,
+      kind: 'snippet',
+      ...(snippetEditor.language.trim() ? { language: snippetEditor.language.trim() } : {}),
+      ...(selectedWorktree ? { worktree: selectedWorktree } : {}),
+      ...(deviceId ? { deviceId } : {}),
+    };
+    try {
+      const nextReferences = upsertReference(nextRef, snippetEditor.referenceKey);
+      checkedPromptWithReferences(nextText, nextReferences, draft.images);
+      composerDrafts.update(draftKey, () => ({ text: nextText, references: nextReferences }));
+      setSnippetEditor(null);
+      closeSuggestions();
+      input.current?.focus();
+    } catch (cause) {
+      setError(String(cause));
+    }
+  }
+
   async function attachFiles(files: readonly File[]) {
     if (!files.length || readOnly || pending) return;
     setError(null);
@@ -427,7 +880,7 @@ function ComposerEditor({
           image.metadata = {
             origin: 'attachment',
             device: defaultLocalDeviceMetadata(),
-            cwd: session?.cwd || workspaceCwd || null,
+            cwd: effectiveCwd || null,
             worktree: null,
             path: image.name,
             sourceUrl: null,
@@ -448,7 +901,7 @@ function ComposerEditor({
           continue;
         }
         const referencePath = file.name || 'attachment.txt';
-        const existingIndex = nextReferences.findIndex(item => item.path === referencePath);
+        const existingIndex = nextReferences.findIndex(item => item.path === referencePath && item.lineStart === undefined);
         const candidateReferences = existingIndex >= 0
           ? nextReferences.map((item, index) => (index === existingIndex ? { path: referencePath, content: textContent } : item))
           : [...nextReferences, { path: referencePath, content: textContent }];
@@ -560,6 +1013,23 @@ function ComposerEditor({
     };
   }, [imageContextMenu]);
 
+  useEffect(() => {
+    if (!addMenu) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (!(event.target instanceof Node)) return;
+      if (!wrapRef.current?.contains(event.target)) setAddMenu(false);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setAddMenu(false);
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [addMenu]);
+
   useLayoutEffect(() => {
     if (!imageContextMenu || !imageMenuRef.current) return;
     const rect = imageMenuRef.current.getBoundingClientRect();
@@ -612,9 +1082,13 @@ function ComposerEditor({
         } else {
           const loaded = await window.echora.request<WorkspaceFile>(
             'GET',
-            workspaceRequest(workspaceSession, workspaceCwd, 'file', { path: target.reference.path, includeMetadata: '1' }),
+            workspaceRequest(workspaceSession, effectiveCwd, 'file', {
+              path: target.reference.path,
+              includeMetadata: '1',
+              ...(target.reference.worktree ? { worktree: target.reference.worktree } : {}),
+            }),
             undefined,
-            target.reference.metadata?.device.id,
+            target.reference.deviceId ?? target.reference.metadata?.device.id,
           );
           if (loaded.kind !== 'image') throw new Error('引用目标不是图片文件');
           src = `data:${loaded.mimeType};base64,${loaded.data}`;
@@ -635,6 +1109,31 @@ function ComposerEditor({
 
   async function submit() {
     setImageContextMenu(null);
+    const trimmed = text.trim();
+    // Handle `/model` inline command cleanly before submitting a task
+    const modelCmd = /^\/model(?:\s+([\s\S]*))?$/.exec(trimmed);
+    if (modelCmd) {
+      const arg = (modelCmd[1] ?? '').trim();
+      model.picker.onOpen();
+      if (!arg) {
+        setModelSubmenuOpen(true);
+        setModelSubmenuQuery('');
+        setSelected(0);
+        setDismissed(false);
+        return;
+      }
+      const matched = resolveModelByQuery(model.picker.models, arg);
+      if (!matched) {
+        setError(`未找到匹配模型「${arg}」，请从 /model 候选列表中选择。`);
+        setModelSubmenuOpen(true);
+        setModelSubmenuQuery(arg);
+        setDismissed(false);
+        return;
+      }
+      chooseModelFromSubmenu(matched);
+      return;
+    }
+
     const submitted = composerDrafts.beginSubmission(draftKey);
     if (!submitted) return;
     setError(null);
@@ -647,10 +1146,17 @@ function ComposerEditor({
       setError(String(cause));
     }
   }
+
   if (readOnly)
     return (
       <div className="readonly-note">Worker 详情只读。请在主会话中向 orchestrator 发送指令。</div>
     );
+
+  const hasMultipleWorktrees = worktrees.length > 1;
+  const activeWorktreeEntry = selectedWorktree
+    ? worktrees.find((item) => item.path === selectedWorktree)
+    : worktrees.find((item) => item.isCurrent);
+
   return (
     <div ref={wrapRef} className="composer-wrap">
       {error && (
@@ -659,6 +1165,12 @@ function ComposerEditor({
           <button aria-label="关闭输入错误" onClick={() => setError(null)}>
             <X size={13} />
           </button>
+        </div>
+      )}
+      {statusNotice && !error && (
+        <div className="composer-status-notice" role="status" aria-live="polite">
+          <Check size={13} aria-hidden="true" />
+          <span>{statusNotice}</span>
         </div>
       )}
       {topBar}
@@ -673,6 +1185,47 @@ function ComposerEditor({
           <div className="workspace-picker">
             <div className="workspace-picker-scroll">
               {showMentionHeading && <div className="workspace-picker-heading">文件和文件夹</div>}
+              {(hasMultipleWorktrees || deviceId) && (
+                <div className="workspace-picker-scope-bar" role="group" aria-label="工作区与工作树范围">
+                  {deviceId && deviceId !== 'local' && (
+                    <span className="workspace-picker-scope-pill" title={`远端设备：${deviceId}`}>
+                      设备 · {deviceId}
+                    </span>
+                  )}
+                  {hasMultipleWorktrees && (
+                    <label className="workspace-picker-worktree-select">
+                      <GitBranch size={12} aria-hidden="true" />
+                      <select
+                        aria-label="选择工作树"
+                        value={selectedWorktree || activeWorktreeEntry?.path || ''}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onChange={(event) => {
+                          setSelectedWorktree(event.target.value);
+                          setDirectory('');
+                          setSelected(0);
+                        }}
+                      >
+                        {worktrees.map((item) => (
+                          <option key={item.path} value={item.path}>
+                            {worktreeLabel(item)}{item.isCurrent ? ' · 当前' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </div>
+              )}
+              {parsedMention?.lineStart !== undefined && (
+                <div className="workspace-picker-range-banner">
+                  <Code2 size={13} aria-hidden="true" />
+                  <span>
+                    已指定行范围：第 {parsedMention.lineStart}
+                    {parsedMention.lineEnd && parsedMention.lineEnd !== parsedMention.lineStart
+                      ? `–${parsedMention.lineEnd}`
+                      : ''} 行
+                  </span>
+                </div>
+              )}
               {directory && (
                 <button className="workspace-picker-parent" title={directory} type="button"
                   tabIndex={-1} aria-label={`返回上一级目录（当前为 ${directory}）`}
@@ -688,18 +1241,49 @@ function ComposerEditor({
                   const { name, parent } = splitWorkspacePath(entry.path);
                   const active = index === activeIndex;
                   const isDirectory = entry.kind === 'directory';
+                  const canPickLines = !isDirectory && !isImagePath(entry.path);
                   return (
-                    <button type="button" role="option" tabIndex={-1} id={`${pickerId}-${index}`} key={entry.path}
-                      ref={active ? activeMentionOption : null} aria-selected={active} title={entry.path}
-                      aria-label={`${entry.path} ${isDirectory ? '文件夹' : '项目文件'}`}
-                      onMouseDown={event => event.preventDefault()}
-                      onMouseMove={() => setSelected(index)} onClick={() => void selectMention(entry)}>
-                      <MentionGlyph entry={entry} />
-                      <span className="workspace-picker-entry">
-                        <span className="workspace-picker-name truncate">{name}</span>
-                        {parent && parent !== directory && <small className="truncate">{parent}</small>}
-                      </span>
-                    </button>
+                    <div className="workspace-picker-row" key={entry.path}>
+                      <button type="button" role="option" tabIndex={-1} id={`${pickerId}-${index}`}
+                        ref={active ? activeOptionRef : null} aria-selected={active} title={entry.path}
+                        aria-label={`${entry.path} ${isDirectory ? '文件夹' : '项目文件'}`}
+                        onMouseDown={event => event.preventDefault()}
+                        onMouseMove={() => setSelected(index)} onClick={() => void selectMention(entry)}>
+                        <MentionGlyph entry={entry} />
+                        <span className="workspace-picker-entry">
+                          <span className="workspace-picker-name truncate">{name}</span>
+                          {parent && parent !== directory && <small className="truncate">{parent}</small>}
+                        </span>
+                        {parsedMention?.lineStart !== undefined && canPickLines && (
+                          <span className="workspace-picker-trailing-meta">
+                            L{parsedMention.lineStart}{parsedMention.lineEnd && parsedMention.lineEnd !== parsedMention.lineStart ? `–${parsedMention.lineEnd}` : ''}
+                          </span>
+                        )}
+                        {isDirectory && (
+                          <ChevronRight className="suggestion-trailing-chevron" size={14} aria-hidden="true" />
+                        )}
+                      </button>
+                      {canPickLines && (
+                        <button
+                          type="button"
+                          className="workspace-picker-range-action"
+                          tabIndex={-1}
+                          aria-label={`选择 ${entry.path} 的行范围`}
+                          title="指定行范围引用"
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void openRangeEditorForPath(entry.path, {
+                              mode: 'new',
+                              initialStart: parsedMention?.lineStart,
+                              initialEnd: parsedMention?.lineEnd,
+                            });
+                          }}
+                        >
+                          行范围
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
               </div>
@@ -708,27 +1292,330 @@ function ComposerEditor({
                   {!currentResults ? '正在查找…' : 'error' in currentResults ? currentResults.error : '没有匹配的文件或目录'}
                 </div>
               )}
+              {showMentionHeading && (
+                <div className="workspace-picker-footer-actions">
+                  <button
+                    type="button"
+                    className="workspace-picker-quick-action"
+                    tabIndex={-1}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      closeSuggestions();
+                      setSnippetEditor({ label: '', language: '', content: '' });
+                    }}
+                  >
+                    <Code2 size={14} aria-hidden="true" />
+                    <span>引用代码片段</span>
+                    <small>粘贴代码或指定任意片段</small>
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}
-        {commandSuggestions.length > 0 && (
-          <div className="suggestions" role="listbox" aria-label="输入候选">
-            {commandSuggestions.map((suggestion, index) => (
-              <button
-                key={suggestion.name}
-                role="option"
-                aria-selected={index === activeIndex}
-                className={index === activeIndex ? 'selected' : ''}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => editText(`${suggestion.name} `)}
-              >
-                <span>
-                  <span className="slash-icon">/</span>
-                  {suggestion.name}
-                </span>
-                <small>{suggestion.description}</small>
+        {showCommandMenu && (
+          <div className="suggestions" role="listbox" aria-label="输入候选" aria-busy={commandCatalog.loading}>
+            <div className="workspace-picker-scroll">
+              {modelSubmenuOpen ? (
+                <>
+                  <button
+                    type="button"
+                    className="workspace-picker-parent"
+                    tabIndex={-1}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      setModelSubmenuOpen(false);
+                      setModelSubmenuQuery('');
+                      setSelected(0);
+                      input.current?.focus();
+                    }}
+                  >
+                    <ArrowLeft size={14} aria-hidden="true" />
+                    <span className="truncate">切换模型</span>
+                    <small className="suggestion-source-label">
+                      {model.picker.selection.model?.name ?? '未选择'}
+                    </small>
+                  </button>
+                  <div className="suggestion-submenu-filter">
+                    <input
+                      aria-label="筛选模型"
+                      placeholder="搜索模型名称或 Provider…"
+                      value={modelSubmenuQuery}
+                      autoFocus
+                      onChange={(event) => {
+                        setModelSubmenuQuery(event.target.value);
+                        setSelected(0);
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Escape') {
+                          event.preventDefault();
+                          setModelSubmenuOpen(false);
+                          input.current?.focus();
+                          return;
+                        }
+                        if (modelSubmenuOptions.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+                          event.preventDefault();
+                          setSelected((activeIndex + (event.key === 'ArrowDown' ? 1 : -1) + modelSubmenuOptions.length) % modelSubmenuOptions.length);
+                          return;
+                        }
+                        if (event.key === 'Enter') {
+                          event.preventDefault();
+                          const chosen = modelSubmenuOptions[activeIndex];
+                          if (chosen) chooseModelFromSubmenu(chosen);
+                        }
+                      }}
+                    />
+                  </div>
+                  <div className="workspace-picker-list">
+                    {modelSubmenuOptions.map((item, index) => {
+                      const active = index === activeIndex;
+                      const current = model.picker.selection.model?.provider === item.provider
+                        && model.picker.selection.model?.modelId === item.modelId;
+                      return (
+                        <button
+                          key={`${item.provider}/${item.modelId}`}
+                          type="button"
+                          role="option"
+                          tabIndex={-1}
+                          ref={active ? activeOptionRef : null}
+                          aria-selected={active}
+                          className={`suggestion-row${active ? ' selected' : ''}`}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onMouseMove={() => setSelected(index)}
+                          onClick={() => chooseModelFromSubmenu(item)}
+                        >
+                          <Cpu className="suggestion-leading-icon" size={15} aria-hidden="true" />
+                          <span className="suggestion-name truncate">{item.name}</span>
+                          <small className="suggestion-description truncate">{item.description}</small>
+                          <span className="suggestion-source-label">
+                            {current ? <Check size={14} aria-label="当前模型" /> : item.provider}
+                          </span>
+                        </button>
+                      );
+                    })}
+                    {modelSubmenuOptions.length === 0 && (
+                      <div className="workspace-picker-status" role="status">
+                        {model.picker.error ? model.picker.error : '没有可用的模型'}
+                      </div>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <div className="workspace-picker-list">
+                  {commandSuggestions.map((suggestion, index) => {
+                    const active = index === activeIndex;
+                    const previous = index > 0 ? commandSuggestions[index - 1] : null;
+                    const showHeading = showCommandSections && (!previous || previous.kind !== suggestion.kind);
+                    const isModelCmd = suggestion.kind === 'builtin' && suggestion.name === 'model';
+                    return (
+                      <div key={suggestion.invocation} className="suggestion-item-group">
+                        {showHeading && (
+                          <div className="workspace-picker-heading">
+                            {commandSectionTitle(suggestion.kind)}
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          role="option"
+                          tabIndex={-1}
+                          ref={active ? activeOptionRef : null}
+                          aria-selected={active}
+                          className={`suggestion-row${active ? ' selected' : ''}`}
+                          title={`${suggestion.invocation}${suggestion.argumentHint ? ` ${suggestion.argumentHint}` : ''} — ${suggestion.description}`}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onMouseMove={() => setSelected(index)}
+                          onClick={() => selectSlashCommand(suggestion)}
+                        >
+                          <CommandGlyph command={suggestion} />
+                          <span className="suggestion-name truncate">{suggestion.invocation}</span>
+                          {suggestion.argumentHint && (
+                            <span className="suggestion-arg-hint">{suggestion.argumentHint}</span>
+                          )}
+                          <small className="suggestion-description truncate">{suggestion.description}</small>
+                          <span className="suggestion-source-label">{suggestion.sourceLabel}</span>
+                          {isModelCmd && (
+                            <ChevronRight className="suggestion-trailing-chevron" size={14} aria-hidden="true" />
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })}
+                  {commandSuggestions.length === 0 && (
+                    <div className="workspace-picker-status" role="status">
+                      {commandCatalog.loading ? '正在加载命令与技能…' : '没有匹配的命令、技能或模板'}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+        {showSkillMenu && (
+          <div className="suggestions skill-suggestions" role="listbox" aria-label="技能候选" aria-busy={commandCatalog.loading}>
+            <div className="workspace-picker-scroll">
+              {!dollarSkillQuery && <div className="workspace-picker-heading">技能</div>}
+              <div className="workspace-picker-list">
+                {skillSuggestions.map((skill, index) => {
+                  const active = index === activeIndex;
+                  return (
+                    <button
+                      key={skill.filePath || skill.name}
+                      type="button"
+                      role="option"
+                      tabIndex={-1}
+                      ref={active ? activeOptionRef : null}
+                      aria-selected={active}
+                      className={`suggestion-row${active ? ' selected' : ''}`}
+                      title={`${skill.name} — ${skill.description}`}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onMouseMove={() => setSelected(index)}
+                      onClick={() => selectDollarSkill(skill)}
+                    >
+                      <Icon className="suggestion-leading-icon" name="skill-cube" size={16} />
+                      <span className="suggestion-name truncate">{skill.name}</span>
+                      <small className="suggestion-description truncate">{skill.description}</small>
+                      <span className="suggestion-source-label">{skill.sourceLabel}</span>
+                    </button>
+                  );
+                })}
+                {skillSuggestions.length === 0 && (
+                  <div className="workspace-picker-status" role="status">
+                    {commandCatalog.loading ? '正在读取可用技能…' : '当前工作区没有匹配的技能'}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+        {rangeEditor && (
+          <div className="composer-inline-popover" role="dialog" aria-label={`行范围引用：${rangeEditor.path}`}>
+            <div className="composer-inline-popover-header">
+              <div className="composer-inline-popover-title">
+                <FileCode2 size={14} aria-hidden="true" />
+                <span className="truncate">{rangeEditor.path}</span>
+                {rangeEditor.totalLines !== null && (
+                  <small>共 {rangeEditor.totalLines} 行</small>
+                )}
+              </div>
+              <button type="button" aria-label="关闭行范围选择" onClick={() => setRangeEditor(null)}>
+                <X size={14} />
               </button>
-            ))}
+            </div>
+            <div className="composer-range-controls">
+              <label>
+                <span>起始行</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={rangeEditor.totalLines ?? undefined}
+                  aria-label="起始行"
+                  value={rangeEditor.startLine}
+                  onChange={(event) =>
+                    setRangeEditor((current) => (current ? { ...current, startLine: event.target.value, error: null } : null))
+                  }
+                />
+              </label>
+              <label>
+                <span>结束行</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={rangeEditor.totalLines ?? undefined}
+                  aria-label="结束行"
+                  value={rangeEditor.endLine}
+                  onChange={(event) =>
+                    setRangeEditor((current) => (current ? { ...current, endLine: event.target.value, error: null } : null))
+                  }
+                />
+              </label>
+              <button
+                type="button"
+                className="secondary-button composer-range-preview-btn"
+                disabled={rangeEditor.loading}
+                onClick={() => {
+                  const start = Number.parseInt(rangeEditor.startLine, 10) || 1;
+                  const end = Number.parseInt(rangeEditor.endLine, 10) || start;
+                  void openRangeEditorForPath(rangeEditor.path, {
+                    mode: rangeEditor.mode,
+                    referenceKey: rangeEditor.referenceKey,
+                    initialStart: start,
+                    initialEnd: Math.max(start, end),
+                    worktree: rangeEditor.worktree,
+                    deviceId: rangeEditor.deviceId,
+                  });
+                }}
+              >
+                预览
+              </button>
+              <button
+                type="button"
+                className="primary-button composer-range-apply-btn"
+                disabled={rangeEditor.loading}
+                onClick={() => void applyRangeEditor()}
+              >
+                {rangeEditor.mode === 'edit' ? '更新范围' : '添加引用'}
+              </button>
+            </div>
+            {rangeEditor.error && (
+              <div className="composer-popover-error" role="alert">{rangeEditor.error}</div>
+            )}
+            <pre className="composer-range-preview">
+              {rangeEditor.loading ? '正在读取文件内容…' : rangeEditor.preview || '（所选范围为空）'}
+            </pre>
+          </div>
+        )}
+        {snippetEditor && (
+          <div className="composer-inline-popover" role="dialog" aria-label="引用代码片段">
+            <div className="composer-inline-popover-header">
+              <div className="composer-inline-popover-title">
+                <Code2 size={14} aria-hidden="true" />
+                <span>{snippetEditor.referenceKey ? '编辑代码片段' : '添加代码片段引用'}</span>
+              </div>
+              <button type="button" aria-label="关闭代码片段弹窗" onClick={() => setSnippetEditor(null)}>
+                <X size={14} />
+              </button>
+            </div>
+            <div className="composer-snippet-meta">
+              <input
+                aria-label="片段名称"
+                placeholder="片段名称（如 auth-check.ts 或 错误日志）"
+                value={snippetEditor.label}
+                onChange={(event) =>
+                  setSnippetEditor((current) => (current ? { ...current, label: event.target.value } : null))
+                }
+              />
+              <input
+                aria-label="语言"
+                placeholder="语言（可选，如 ts）"
+                value={snippetEditor.language}
+                onChange={(event) =>
+                  setSnippetEditor((current) => (current ? { ...current, language: event.target.value } : null))
+                }
+              />
+            </div>
+            <textarea
+              className="composer-snippet-textarea"
+              aria-label="代码片段内容"
+              placeholder="在此粘贴或输入需要引用的代码片段…"
+              rows={5}
+              value={snippetEditor.content}
+              onChange={(event) =>
+                setSnippetEditor((current) => (current ? { ...current, content: event.target.value } : null))
+              }
+            />
+            <div className="composer-inline-popover-actions">
+              <button type="button" className="secondary-button" onClick={() => setSnippetEditor(null)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="primary-button"
+                disabled={!snippetEditor.content.trim()}
+                onClick={applySnippetEditor}
+              >
+                {snippetEditor.referenceKey ? '保存片段' : '添加片段'}
+              </button>
+            </div>
           </div>
         )}
         {images.length > 0 && (
@@ -756,15 +1643,36 @@ function ComposerEditor({
             ))}
           </div>
         )}
-        {references.length > 0 && (
+        {(references.length > 0 || activeSkillPrefix) && (
           <div className="reference-list">
-            {references.map((reference) => (
-              reference.kind === 'image' ? (
-                <span className="reference reference-image" key={reference.path} title={reference.path}>
+            {activeSkillPrefix && (
+              <span className="reference reference-skill" title={`调用技能 /skill:${activeSkillPrefix}`}>
+                <Icon name="skill-cube" size={13} />
+                <span>{activeSkillPrefix}</span>
+                <button
+                  type="button"
+                  aria-label={`移除技能 ${activeSkillPrefix}`}
+                  disabled={pending}
+                  onClick={() => {
+                    editText(text.replace(/^\/skill:[^\s]+\s*/, ''));
+                    input.current?.focus();
+                  }}
+                >
+                  <X size={12} />
+                </button>
+              </span>
+            )}
+            {references.map((reference) => {
+              const refKey = fileReferenceKey(reference);
+              const displayLabel = formatFileReferenceLabel(reference);
+              const isSnippet = reference.kind === 'snippet';
+              const isFileBacked = reference.kind !== 'image' && (!isSnippet || reference.lineStart !== undefined);
+              return reference.kind === 'image' ? (
+                <span className="reference reference-image" key={refKey} title={displayLabel}>
                   <button
                     type="button"
                     className="reference-preview-trigger"
-                    aria-label={`预览 ${reference.path}`}
+                    aria-label={`预览 ${displayLabel}`}
                     onContextMenu={(event) => openImageContextMenu(event, { kind: 'reference', reference })}
                     onClick={() => {
                       const lookupKey = reference.metadata
@@ -790,9 +1698,13 @@ function ComposerEditor({
                             load: async () => {
                               const loaded = await window.echora.request<WorkspaceFile>(
                                 'GET',
-                                workspaceRequest(workspaceSession, workspaceCwd, 'file', { path: reference.path, includeMetadata: '1' }),
+                                workspaceRequest(workspaceSession, effectiveCwd, 'file', {
+                                  path: reference.path,
+                                  includeMetadata: '1',
+                                  ...(reference.worktree ? { worktree: reference.worktree } : {}),
+                                }),
                                 undefined,
-                                reference.metadata?.device.id,
+                                reference.deviceId ?? reference.metadata?.device.id,
                               );
                               if (loaded.kind !== 'image') throw new Error('引用目标不是图片文件');
                               return {
@@ -806,15 +1718,15 @@ function ComposerEditor({
                     }}
                   >
                     <ImageIcon size={12} />
-                    <span>{reference.path}</span>
+                    <span>{displayLabel}</span>
                   </button>
                   <button
                     type="button"
-                    aria-label={`移除引用 ${reference.path}`}
+                    aria-label={`移除引用 ${displayLabel}`}
                     disabled={pending}
                     onClick={() =>
                       setReferences((current) =>
-                        current.filter((file) => file.path !== reference.path),
+                        current.filter((file) => fileReferenceKey(file) !== refKey),
                       )
                     }
                   >
@@ -822,23 +1734,55 @@ function ComposerEditor({
                   </button>
                 </span>
               ) : (
-                <span className="reference" key={reference.path} title={reference.content}>
-                  <FileText size={12} />
-                  {reference.path}
+                <span
+                  className={`reference${isSnippet ? ' reference-snippet' : ''}`}
+                  key={refKey}
+                  title={reference.content}
+                >
                   <button
-                    aria-label={`移除引用 ${reference.path}`}
+                    type="button"
+                    className="reference-preview-trigger"
+                    aria-label={`查看或编辑引用 ${displayLabel}`}
+                    onClick={() => {
+                      if (isFileBacked && (workspaceSession || effectiveCwd)) {
+                        void openRangeEditorForPath(reference.path, {
+                          mode: 'edit',
+                          referenceKey: refKey,
+                          initialStart: reference.lineStart,
+                          initialEnd: reference.lineEnd,
+                          worktree: reference.worktree,
+                          deviceId: reference.deviceId,
+                          existingContent: reference.content,
+                        });
+                      } else {
+                        setRangeEditor(null);
+                        setSnippetEditor({
+                          referenceKey: refKey,
+                          label: reference.label || reference.path,
+                          language: reference.language || '',
+                          content: reference.content,
+                        });
+                      }
+                    }}
+                  >
+                    {isSnippet ? <Code2 size={12} /> : <FileText size={12} />}
+                    <span className="truncate">{displayLabel}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`移除引用 ${displayLabel}`}
                     disabled={pending}
                     onClick={() =>
                       setReferences((current) =>
-                        current.filter((file) => file.path !== reference.path),
+                        current.filter((file) => fileReferenceKey(file) !== refKey),
                       )
                     }
                   >
                     <X size={12} />
                   </button>
                 </span>
-              )
-            ))}
+              );
+            })}
           </div>
         )}
         <textarea
@@ -860,10 +1804,12 @@ function ComposerEditor({
             if (!event.clipboardData?.getData('text/plain')) event.preventDefault();
             void attachFiles(pastedFiles);
           }}
-          onBlur={() => { if (showMention) closeSuggestions(); }}
+          onBlur={() => {
+            if (showMention && !hasMultipleWorktrees) closeSuggestions();
+          }}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing) return;
-            if (event.key === 'Escape' && (showMention || commandSuggestions.length)) {
+            if (event.key === 'Escape' && (showMention || showCommandMenu || showSkillMenu)) {
               event.preventDefault();
               closeSuggestions();
               return;
@@ -874,19 +1820,44 @@ function ComposerEditor({
               browseDirectory(splitWorkspacePath(directory).parent);
               return;
             }
-            if (optionCount && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
+            if (optionCount > 0 && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
               event.preventDefault();
               setSelected((activeIndex + (event.key === 'ArrowDown' ? 1 : -1) + optionCount) % optionCount);
               return;
             }
+            if (event.key === 'Tab' && (showMention || showCommandMenu || showSkillMenu) && activeIndex >= 0) {
+              event.preventDefault();
+              if (showMention) {
+                const entry = limitedEntries[activeIndex];
+                if (entry) void selectMention(entry);
+              } else if (modelSubmenuOpen) {
+                const chosen = modelSubmenuOptions[activeIndex];
+                if (chosen) chooseModelFromSubmenu(chosen);
+              } else if (showSkillMenu) {
+                const skill = skillSuggestions[activeIndex];
+                if (skill) selectDollarSkill(skill);
+              } else {
+                const command = commandSuggestions[activeIndex];
+                if (command) selectSlashCommand(command);
+              }
+              return;
+            }
             if (event.key === 'Enter' && !event.shiftKey) {
               event.preventDefault();
-              const entry = limitedEntries[activeIndex];
-              const command = commandSuggestions[activeIndex];
               if (showMention) {
+                const entry = limitedEntries[activeIndex];
                 if (entry) void selectMention(entry);
-              } else if (command) editText(`${command.name} `);
-              else void submit();
+              } else if (modelSubmenuOpen) {
+                const chosen = modelSubmenuOptions[activeIndex];
+                if (chosen) chooseModelFromSubmenu(chosen);
+              } else if (showSkillMenu) {
+                const skill = skillSuggestions[activeIndex];
+                if (skill) selectDollarSkill(skill);
+              } else if (showCommandMenu && activeIndex >= 0 && commandSuggestions[activeIndex]) {
+                selectSlashCommand(commandSuggestions[activeIndex]!);
+              } else {
+                void submit();
+              }
             }
           }}
         />
@@ -952,39 +1923,84 @@ function ComposerEditor({
           }}
         />
         {addMenu && (
-          <div className="context-menu">
-            <button
-              aria-label="添加图片或文件"
-              onClick={() => {
-                setAddMenu(false);
-                fileInput.current?.click();
-              }}
-            >
-              <Paperclip size={15} aria-hidden="true" />
-              添加图片或文件
-            </button>
-            <button
-              aria-label="引用文件"
-              onClick={() => {
-                editText(`${text}${text && !/\s$/.test(text) ? ' ' : ''}@`);
-                setAddMenu(false);
-                input.current?.focus();
-              }}
-            >
-              <Icon name="panel-files" />
-              引用文件
-            </button>
-            <button
-              aria-label="会话命令"
-              onClick={() => {
-                editText('/');
-                setAddMenu(false);
-                input.current?.focus();
-              }}
-            >
-              <Icon name="command-chat" />
-              会话命令
-            </button>
+          <div className="context-menu composer-add-menu" role="menu" aria-label="添加内容">
+            <div className="workspace-picker-scroll">
+              <div className="workspace-picker-heading">添加</div>
+              <div className="workspace-picker-list">
+                <button
+                  type="button"
+                  role="menuitem"
+                  aria-label="添加图片或文件"
+                  onClick={() => {
+                    setAddMenu(false);
+                    fileInput.current?.click();
+                  }}
+                >
+                  <Paperclip className="suggestion-leading-icon" size={15} aria-hidden="true" />
+                  <span className="suggestion-name truncate">文件和文件夹</span>
+                  <small className="suggestion-description truncate">附加本地图片或文本文件</small>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  aria-label="引用文件"
+                  onClick={() => {
+                    editText(`${text}${text && !/\s$/.test(text) ? ' ' : ''}@`);
+                    setAddMenu(false);
+                    input.current?.focus();
+                  }}
+                >
+                  <Icon className="suggestion-leading-icon" name="panel-files" size={16} />
+                  <span className="suggestion-name truncate">引用工作区文件</span>
+                  <small className="suggestion-description truncate">支持文件、目录、图片与 :行范围</small>
+                  <span className="suggestion-source-label">@</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  aria-label="引用代码片段"
+                  onClick={() => {
+                    setAddMenu(false);
+                    setRangeEditor(null);
+                    setSnippetEditor({ label: '', language: '', content: '' });
+                  }}
+                >
+                  <Code2 className="suggestion-leading-icon" size={15} aria-hidden="true" />
+                  <span className="suggestion-name truncate">引用代码片段</span>
+                  <small className="suggestion-description truncate">附加自定义代码或日志片段</small>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  aria-label="会话命令"
+                  onClick={() => {
+                    editText('/');
+                    setAddMenu(false);
+                    input.current?.focus();
+                  }}
+                >
+                  <Icon className="suggestion-leading-icon" name="command-chat" size={16} />
+                  <span className="suggestion-name truncate">斜杠命令与模板</span>
+                  <small className="suggestion-description truncate">内置命令、提示词模板与扩展命令</small>
+                  <span className="suggestion-source-label">/</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  aria-label="调用技能"
+                  onClick={() => {
+                    editText(`${text}${text && !/\s$/.test(text) ? ' ' : ''}$`);
+                    setAddMenu(false);
+                    input.current?.focus();
+                  }}
+                >
+                  <Icon className="suggestion-leading-icon" name="skill-cube" size={16} />
+                  <span className="suggestion-name truncate">调用技能</span>
+                  <small className="suggestion-description truncate">按名称检索并启用当前会话技能</small>
+                  <span className="suggestion-source-label">$</span>
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </div>

@@ -2172,6 +2172,7 @@ test('built-in browser standalone workspace, inline model URLs, fullscreen jump,
           <label for="query">Search query</label>
           <input id="query" aria-label="Search query" type="text" value="" />
           <button id="apply-btn" type="button" onclick="document.getElementById('status').textContent = 'Applied: ' + document.getElementById('query').value">Apply</button>
+          <a id="blank-link" href="/secondary" target="_blank">Open secondary in new tab</a>
           <div id="status">Idle</div>
         </body>
       </html>`);
@@ -2235,6 +2236,23 @@ test('built-in browser standalone workspace, inline model URLs, fullscreen jump,
     await expect(page.locator('.browser-page-main .browser-page-tab-pane:not([hidden])').getByLabel('浏览器地址', { exact: true })).toHaveValue(primaryUrl);
     await expect(page.locator('.browser-page-sidebar')).toContainText('Interactive CDP Fixture');
     await expect(page.locator('.browser-page-sidebar')).toContainText('模型输出的网址');
+
+    // 2b. Clicking a target="_blank" link inside WebContentsView opens a new tab and navigates cleanly (e.g. Bilibili cards).
+    const tabsBeforeBlankClick = await page.locator('.browser-page-top-tab').count();
+    await app.evaluate(async ({ webContents }, url) => {
+      const target = webContents.getAllWebContents().find(contents => contents.getURL() === url);
+      if (!target) throw new Error(`Expected WebContents for ${url}`);
+      await target.executeJavaScript('document.getElementById("blank-link").click()');
+    }, primaryUrl);
+    await expect(page.locator('.browser-page-main .browser-page-tab-pane:not([hidden])').getByLabel('浏览器地址', { exact: true }))
+      .toHaveValue(secondaryUrl, { timeout: 10_000 });
+    await expect(page.locator('.browser-page-top-tab')).toHaveCount(tabsBeforeBlankClick + 1);
+    // Close the newly opened secondary tab and verify we return to primaryUrl tab
+    const openedTopTab = page.locator('.browser-page-top-tab.active');
+    await openedTopTab.hover();
+    await openedTopTab.locator('.browser-page-top-tab-close').click();
+    await expect(page.locator('.browser-page-main .browser-page-tab-pane:not([hidden])').getByLabel('浏览器地址', { exact: true }))
+      .toHaveValue(primaryUrl, { timeout: 10_000 });
 
     // 3. Chrome Cookie import via pasted Netscape/JSON and Chrome Extension loopback bridge.
     const activePageBrowser = page.locator('.browser-page-main .browser-page-tab-pane:not([hidden])');

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Check, LoaderCircle, Send } from 'lucide-react';
 import type { SessionRecord } from '../src/domain.js';
-import type { BrowserAgentEvent } from '../desktop/contracts.js';
+import type { BrowserAgentEvent, BrowserOpenTabEvent } from '../desktop/contracts.js';
 import { Conversation } from './Conversation';
 import { Composer } from './Composer';
 import { abortPendingTasks, isPending, submitSessionCommand, type ComposerImage } from './model';
@@ -53,6 +53,8 @@ export function SidePanel({
   onBrowserUrlRequestHandled,
   browserAgentEvent = null,
   onBrowserAgentEventHandled,
+  browserOpenTabEvent = null,
+  onBrowserOpenTabEventHandled,
   onOpenBrowserFullscreen,
   onBrowserTabClosed,
   onOpenUrl,
@@ -75,6 +77,8 @@ export function SidePanel({
   onBrowserUrlRequestHandled?(requestId: number): void;
   browserAgentEvent?: (BrowserAgentEvent & { eventId: number }) | null;
   onBrowserAgentEventHandled?(eventId: number): void;
+  browserOpenTabEvent?: (BrowserOpenTabEvent & { eventId: number }) | null;
+  onBrowserOpenTabEventHandled?(eventId: number): void;
   onOpenBrowserFullscreen?(tab: { tabId: string; url: string | null; title: string }): void;
   onBrowserTabClosed?(tabId: string): void;
   onOpenUrl?(url: string): void;
@@ -98,6 +102,7 @@ export function SidePanel({
   const previousImageRequest = useRef(0);
   const previousUrlRequest = useRef(0);
   const previousAgentEvent = useRef(0);
+  const previousOpenTabEvent = useRef(0);
   const [tabUrlRequests, setTabUrlRequests] = useState<Record<string, { url: string; requestId: number }>>({});
   const active = state.tabs.find(item => item.id === state.activeId)!;
   const current = useRef(state); current.current = state;
@@ -290,6 +295,38 @@ export function SidePanel({
     setFrozenTabWidth(null);
     onBrowserAgentEventHandled?.(browserAgentEvent.eventId);
   }, [browserAgentEvent]);
+  useEffect(() => {
+    if (!browserOpenTabEvent || browserOpenTabEvent.eventId === previousOpenTabEvent.current) return;
+    previousOpenTabEvent.current = browserOpenTabEvent.eventId;
+    const currentState = current.current;
+    const sourceIndex = currentState.tabs.findIndex(entry => entry.id === browserOpenTabEvent.sourceTabId);
+    if (sourceIndex >= 0) {
+      if (!currentState.tabs.some(entry => entry.id === browserOpenTabEvent.tabId)) {
+        const created = {
+          id: browserOpenTabEvent.tabId,
+          kind: 'browser' as const,
+          title: browserOpenTabEvent.url,
+          url: browserOpenTabEvent.url,
+        };
+        const tabs = [
+          ...currentState.tabs.slice(0, sourceIndex + 1),
+          created,
+          ...currentState.tabs.slice(sourceIndex + 1),
+        ];
+        update({
+          tabs,
+          activeId: browserOpenTabEvent.activate ? created.id : currentState.activeId,
+        });
+      } else if (browserOpenTabEvent.activate) {
+        update({ ...currentState, activeId: browserOpenTabEvent.tabId });
+      }
+      if (browserOpenTabEvent.activate) {
+        setTab('browser');
+        setFrozenTabWidth(null);
+      }
+    }
+    onBrowserOpenTabEventHandled?.(browserOpenTabEvent.eventId);
+  }, [browserOpenTabEvent]);
   useEffect(() => { strip.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }, [state.activeId, state.tabs.length]);
   useEffect(() => {
     if (!tabMenu) return;

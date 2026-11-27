@@ -22,6 +22,7 @@ import { HttpError, errorMessage } from './errors.js';
 import { acquireServerLock } from './server-lock.js';
 import {
   assertDeviceDirectoryAccess,
+  resolveWorkspaceTargetDirectory,
   workspaceDiff,
   workspaceFile,
   workspaceFileWithMetadata,
@@ -29,6 +30,7 @@ import {
   workspaceSummary,
   workspaceTree,
   workspaceSave,
+  workspaceWorktrees,
   type ServerDevicePolicy,
 } from './workspace.js';
 import { ImageAssetService } from './image-assets.js';
@@ -54,13 +56,28 @@ const workspaceCwdSchema = z.string().min(1).max(32_768)
 const deviceIdSchema = z.string().min(1).max(200);
 const assetIdSchema = z.string().regex(/^(?!\.\.?$)[A-Za-z0-9._-]{1,200}$/, 'Invalid image asset id');
 const workspaceInput = z.object({ cwd: workspaceCwdSchema, deviceId: deviceIdSchema.optional() });
-const workspaceTreeQuery = z.object({ path: z.string().max(32_768).default(''), deviceId: deviceIdSchema.optional() });
+const workspaceTreeQuery = z.object({
+  path: z.string().max(32_768).default(''),
+  worktree: workspaceCwdSchema.optional(),
+  deviceId: deviceIdSchema.optional(),
+});
 const workspaceFileQuery = z.object({
   path: z.string().min(1).max(32_768),
   includeMetadata: z.enum(['0', '1', 'true', 'false']).optional(),
+  startLine: z.coerce.number().int().positive().max(1_000_000).optional(),
+  endLine: z.coerce.number().int().positive().max(1_000_000).optional(),
+  worktree: workspaceCwdSchema.optional(),
   deviceId: deviceIdSchema.optional(),
 });
-const workspaceSearchQuery = z.object({ q: z.string().max(200).default(''), deviceId: deviceIdSchema.optional() });
+const workspaceSearchQuery = z.object({
+  q: z.string().max(200).default(''),
+  worktree: workspaceCwdSchema.optional(),
+  deviceId: deviceIdSchema.optional(),
+});
+const workspaceCommandsQuery = z.object({
+  worktree: workspaceCwdSchema.optional(),
+  deviceId: deviceIdSchema.optional(),
+});
 const workspaceSaveBody = z.object({
   path: z.string().min(1).max(32_768),
   content: z.string().max(2 * 1024 * 1024),
@@ -135,8 +152,10 @@ export async function createServer(options: ServerOptions) {
     mode: options.device?.mode ?? 'local',
     ...(options.device?.allowedRoots ? { allowedRoots: options.device.allowedRoots } : {}),
   };
-  const parseWorkspaceDirectory = (cwd: string, requestedDeviceId?: string) =>
-    assertDeviceDirectoryAccess(cwd, serverDevice, requestedDeviceId, mapWorkspaceDirectoryError);
+  const parseWorkspaceDirectory = (cwd: string, requestedDeviceId?: string, worktree?: string) =>
+    worktree
+      ? resolveWorkspaceTargetDirectory(cwd, worktree, serverDevice, requestedDeviceId, mapWorkspaceDirectoryError)
+      : assertDeviceDirectoryAccess(cwd, serverDevice, requestedDeviceId, mapWorkspaceDirectoryError);
   const sdkVersion = await installedSdkVersion();
   const release = acquireServerLock(dataDir);
   let store: Store;
@@ -365,22 +384,36 @@ export async function createServer(options: ServerOptions) {
   });
   app.get('/workspace/search', async request => {
     const input = workspaceInput.extend(workspaceSearchQuery.shape).strict().parse(request.query);
-    return workspaceSearch(await parseWorkspaceDirectory(input.cwd, input.deviceId), input.q);
+    return workspaceSearch(await parseWorkspaceDirectory(input.cwd, input.deviceId, input.worktree), input.q);
   });
   app.get('/workspace/tree', async request => {
     const input = workspaceInput.extend(workspaceTreeQuery.shape).strict().parse(request.query);
-    return workspaceTree(await parseWorkspaceDirectory(input.cwd, input.deviceId), input.path);
+    return workspaceTree(await parseWorkspaceDirectory(input.cwd, input.deviceId, input.worktree), input.path);
   });
   app.get('/workspace/summary', async request => {
     const input = workspaceInput.strict().parse(request.query);
     return workspaceSummary(await parseWorkspaceDirectory(input.cwd, input.deviceId));
   });
+  app.get('/workspace/worktrees', async request => {
+    const input = workspaceInput.strict().parse(request.query);
+    return workspaceWorktrees(await parseWorkspaceDirectory(input.cwd, input.deviceId));
+  });
+  app.get('/workspace/commands', async request => {
+    const input = workspaceInput.extend(workspaceCommandsQuery.shape).strict().parse(request.query);
+    const directory = await parseWorkspaceDirectory(input.cwd, input.deviceId, input.worktree);
+    return runtime.listCommands(directory, null);
+  });
   app.get('/workspace/file', async request => {
     const input = workspaceInput.extend(workspaceFileQuery.shape).strict().parse(request.query);
-    const directory = await parseWorkspaceDirectory(input.cwd, input.deviceId);
+    const directory = await parseWorkspaceDirectory(input.cwd, input.deviceId, input.worktree);
     const includeMetadata = input.includeMetadata === '1' || input.includeMetadata === 'true';
-    return includeMetadata
-      ? workspaceFileWithMetadata(directory, input.path, serverDevice, 'workspace')
+    const hasLineRange = input.startLine !== undefined || input.endLine !== undefined;
+    return includeMetadata || hasLineRange
+      ? workspaceFileWithMetadata(directory, input.path, serverDevice, 'workspace', {
+          startLine: input.startLine,
+          endLine: input.endLine,
+          includeMetadata,
+        })
       : workspaceFile(directory, input.path);
   });
   app.patch('/workspace/file', { bodyLimit: 12 * 1024 * 1024 }, async request => {
@@ -488,11 +521,23 @@ export async function createServer(options: ServerOptions) {
     const input = client.extend({ text: z.string().trim().min(1).max(1_000_000) }).strict().parse(request.body);
     return reply.code(202).send(runtime.handoff(request.params.id, input.clientId, input.text));
   });
+  app.get<{ Params: { id: string } }>('/sessions/:id/commands', async request => {
+    const session = runtime.getSession(request.params.id);
+    const input = workspaceCommandsQuery.strict().parse(request.query);
+    const directory = await parseWorkspaceDirectory(session.cwd, input.deviceId, input.worktree);
+    return runtime.listCommands(directory, input.worktree ? null : session.id);
+  });
+  app.get<{ Params: { id: string } }>('/sessions/:id/workspace/worktrees', async request => {
+    const session = runtime.getSession(request.params.id);
+    const input = z.object({ deviceId: deviceIdSchema.optional() }).strict().parse(request.query);
+    const directory = await parseWorkspaceDirectory(session.cwd, input.deviceId);
+    return workspaceWorktrees(directory);
+  });
   app.get<{ Params: { id: string } }>('/sessions/:id/workspace/tree', async request => {
     const session = runtime.getSession(request.params.id);
     const input = workspaceTreeQuery.strict().parse(request.query);
-    await parseWorkspaceDirectory(session.cwd, input.deviceId);
-    return workspaceTree(session.cwd, input.path);
+    const directory = await parseWorkspaceDirectory(session.cwd, input.deviceId, input.worktree);
+    return workspaceTree(directory, input.path);
   });
   app.get<{ Params: { id: string } }>('/sessions/:id/workspace/summary', async request => {
     const session = runtime.getSession(request.params.id);
@@ -503,17 +548,22 @@ export async function createServer(options: ServerOptions) {
   app.get<{ Params: { id: string } }>('/sessions/:id/workspace/file', async request => {
     const session = runtime.getSession(request.params.id);
     const input = workspaceFileQuery.strict().parse(request.query);
-    const directory = await parseWorkspaceDirectory(session.cwd, input.deviceId);
+    const directory = await parseWorkspaceDirectory(session.cwd, input.deviceId, input.worktree);
     const includeMetadata = input.includeMetadata === '1' || input.includeMetadata === 'true';
-    return includeMetadata
-      ? workspaceFileWithMetadata(directory, input.path, serverDevice, 'workspace')
+    const hasLineRange = input.startLine !== undefined || input.endLine !== undefined;
+    return includeMetadata || hasLineRange
+      ? workspaceFileWithMetadata(directory, input.path, serverDevice, 'workspace', {
+          startLine: input.startLine,
+          endLine: input.endLine,
+          includeMetadata,
+        })
       : workspaceFile(directory, input.path);
   });
   app.get<{ Params: { id: string } }>('/sessions/:id/workspace/search', async request => {
     const session = runtime.getSession(request.params.id);
     const input = workspaceSearchQuery.strict().parse(request.query);
-    await parseWorkspaceDirectory(session.cwd, input.deviceId);
-    return workspaceSearch(session.cwd, input.q);
+    const directory = await parseWorkspaceDirectory(session.cwd, input.deviceId, input.worktree);
+    return workspaceSearch(directory, input.q);
   });
   app.get<{ Params: { id: string } }>('/sessions/:id/workspace/diff', async request => {
     const session = runtime.getSession(request.params.id);

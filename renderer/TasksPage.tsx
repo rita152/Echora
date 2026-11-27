@@ -20,13 +20,23 @@ import { Icon } from './Icon';
 import { useComposerModel } from './composer-model';
 import {
   checkedPromptWithReferences,
-  commands,
+  fileReferenceKey,
+  formatFileReferenceLabel,
   isSupportedImageMimeType,
   supportedImageMimeTypes,
   type ComposerImage,
   type DraftFileReference,
   type FileReference,
 } from './model';
+import {
+  filterSkills,
+  filterSlashCommands,
+  parseMentionTrigger,
+  parseSkillDollarTrigger,
+  parseSlashTrigger,
+  useSlashCommandCatalog,
+} from './composer-commands';
+import { fileLanguage } from './file-language';
 import { useDictation } from './use-dictation';
 import { workspaceRequest } from './workspace-request';
 import {
@@ -2209,14 +2219,32 @@ function NewTaskDialog({
     : model.picker.selection.model;
   const selectedEffort = effort || model.picker.selection.effort || 'low';
   const currentProject = projects.find(candidate => candidate.id === projectId) ?? null;
-  const mentionQuery = /(?:^|\s)@([^\s]*)$/.exec(prompt)?.[1];
-  const commandQuery = /^\/([^\s]*)$/.exec(prompt)?.[1];
-  const commandEntries = commandQuery === undefined
-    ? []
-    : commands.filter(command => command.name.includes(commandQuery)).slice(0, 8);
+  const parsedMention = useMemo(() => parseMentionTrigger(prompt), [prompt]);
+  const mentionQuery = parsedMention?.query;
+  const commandQuery = useMemo(() => parseSlashTrigger(prompt), [prompt]);
+  const skillQuery = useMemo(() => parseSkillDollarTrigger(prompt), [prompt]);
+  const commandCatalog = useSlashCommandCatalog({
+    sessionId: null,
+    cwd: currentProject?.hasSources ? currentProject.path : '',
+    enabled: Boolean(currentProject?.hasSources),
+  });
+  const commandEntries = useMemo(
+    () => (commandQuery === null ? [] : filterSlashCommands(commandCatalog.commands, commandQuery).slice(0, 12)),
+    [commandCatalog.commands, commandQuery],
+  );
+  const skillEntries = useMemo(
+    () => (skillQuery === null ? [] : filterSkills(commandCatalog.skills, skillQuery).slice(0, 12)),
+    [commandCatalog.skills, skillQuery],
+  );
   const visibleMentions = mentionQuery === undefined ? [] : mentionEntries.slice(0, 8);
-  const suggestionCount = mentionQuery !== undefined ? visibleMentions.length : commandEntries.length;
-  const showSuggestions = !suggestionsDismissed && Boolean(mentionQuery !== undefined || commandQuery !== undefined);
+  const suggestionCount = mentionQuery !== undefined
+    ? visibleMentions.length
+    : skillQuery !== null
+      ? skillEntries.length
+      : commandEntries.length;
+  const showSuggestions = !suggestionsDismissed && Boolean(
+    mentionQuery !== undefined || commandQuery !== null || skillQuery !== null,
+  );
   useAutosizeText(textareaRef, prompt, 220);
 
   useEffect(() => {
@@ -2408,9 +2436,16 @@ function NewTaskDialog({
       return;
     }
     try {
+      const requestedStart = parsedMention?.lineStart;
+      const requestedEnd = parsedMention?.lineEnd ?? requestedStart;
       const file = await window.echora.request<WorkspaceFile>(
         'GET',
-        workspaceRequest(null, currentProject!.path, 'file', { path: entry.path, includeMetadata: '1' }),
+        workspaceRequest(null, currentProject!.path, 'file', {
+          path: entry.path,
+          includeMetadata: '1',
+          ...(requestedStart !== undefined ? { startLine: String(requestedStart) } : {}),
+          ...(requestedEnd !== undefined ? { endLine: String(requestedEnd) } : {}),
+        }),
       );
       if (file.kind === 'image') {
         const rawDataUrl = `data:${file.mimeType};base64,${file.data}`;
@@ -2468,10 +2503,18 @@ function NewTaskDialog({
         textareaRef.current?.focus();
         return;
       }
-      setReferences(current => current.some(reference => reference.path === entry.path)
-        ? current
-        : [...current, { path: entry.path, content: file.content }]);
-      setPrompt(current => current.replace(/@[^\s]*$/, `@${entry.path} `));
+      const nextRef: DraftFileReference = {
+        path: entry.path,
+        content: file.content,
+        ...(file.lineStart !== undefined ? { kind: 'snippet' as const, lineStart: file.lineStart, lineEnd: file.lineEnd } : {}),
+        ...(fileLanguage(entry.path) ? { language: fileLanguage(entry.path) ?? undefined } : {}),
+      };
+      const nextKey = fileReferenceKey(nextRef);
+      setReferences(current => current.some(reference => fileReferenceKey(reference) === nextKey)
+        ? current.map(reference => (fileReferenceKey(reference) === nextKey ? nextRef : reference))
+        : [...current, nextRef]);
+      const displayTarget = formatFileReferenceLabel(nextRef);
+      setPrompt(current => current.replace(/@[^\s]*$/, `@${displayTarget} `));
       setSuggestionsDismissed(false);
       textareaRef.current?.focus();
     } catch (cause) {
@@ -2479,9 +2522,16 @@ function NewTaskDialog({
     }
   }
 
-  function selectCommand(name: string): void {
-    setPrompt(`${name} `);
-    setSuggestionsDismissed(false);
+  function selectCommand(invocation: string): void {
+    setPrompt(`${invocation} `);
+    setSuggestionsDismissed(true);
+    textareaRef.current?.focus();
+  }
+
+  function selectSkill(skillName: string): void {
+    const stripped = prompt.replace(/(?:^|\s)\$[^\s]*$/, (match) => (match.startsWith(' ') ? ' ' : '')).trim();
+    setPrompt(stripped ? `/skill:${skillName} ${stripped}` : `/skill:${skillName} `);
+    setSuggestionsDismissed(true);
     textareaRef.current?.focus();
   }
 
@@ -2632,9 +2682,12 @@ function NewTaskDialog({
                 if (mentionQuery !== undefined) {
                   const entry = visibleMentions[suggestionIndex];
                   if (entry) void selectMention(entry);
+                } else if (skillQuery !== null) {
+                  const skill = skillEntries[suggestionIndex];
+                  if (skill) selectSkill(skill.name);
                 } else {
                   const command = commandEntries[suggestionIndex];
-                  if (command) selectCommand(command.name);
+                  if (command) selectCommand(command.invocation);
                 }
                 return;
               }
@@ -2651,7 +2704,11 @@ function NewTaskDialog({
             }}
           />
           {showSuggestions ? (
-            <div className="tasks-prompt-suggestions" role="listbox" aria-label={mentionQuery !== undefined ? 'Workspace files and folders' : 'Commands'}>
+            <div
+              className="tasks-prompt-suggestions"
+              role="listbox"
+              aria-label={mentionQuery !== undefined ? 'Workspace files and folders' : skillQuery !== null ? 'Skills' : 'Commands'}
+            >
               {mentionQuery !== undefined ? (
                 visibleMentions.length ? visibleMentions.map((entry, index) => (
                   <button
@@ -2666,103 +2723,138 @@ function NewTaskDialog({
                     <Icon name={entry.kind === 'directory' ? 'folder' : 'markdown-file-document'} size={14} />
                     <span>{entry.name}</span>
                     <small>{entry.path}</small>
+                    {parsedMention?.lineStart !== undefined && entry.kind === 'file' && (
+                      <span className="tasks-prompt-source">
+                        L{parsedMention.lineStart}{parsedMention.lineEnd && parsedMention.lineEnd !== parsedMention.lineStart ? `–${parsedMention.lineEnd}` : ''}
+                      </span>
+                    )}
                   </button>
                 )) : (
                   <div className="tasks-prompt-suggestion-empty">No matching files or folders</div>
                 )
-              ) : commandEntries.map((command, index) => (
+              ) : skillQuery !== null ? (
+                skillEntries.length ? skillEntries.map((skill, index) => (
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={index === suggestionIndex}
+                    key={skill.filePath || skill.name}
+                    onMouseDown={event => event.preventDefault()}
+                    onMouseMove={() => setSuggestionIndex(index)}
+                    onClick={() => selectSkill(skill.name)}
+                  >
+                    <Icon name="skill-cube" size={14} />
+                    <span>{skill.name}</span>
+                    <small>{skill.description}</small>
+                    <span className="tasks-prompt-source">{skill.sourceLabel}</span>
+                  </button>
+                )) : (
+                  <div className="tasks-prompt-suggestion-empty">No matching skills</div>
+                )
+              ) : commandEntries.length ? commandEntries.map((command, index) => (
                 <button
                   type="button"
                   role="option"
                   aria-selected={index === suggestionIndex}
-                  key={command.name}
+                  key={command.invocation}
                   onMouseDown={event => event.preventDefault()}
                   onMouseMove={() => setSuggestionIndex(index)}
-                  onClick={() => selectCommand(command.name)}
+                  onClick={() => selectCommand(command.invocation)}
                 >
-                  <span className="tasks-prompt-slash">/</span>
-                  <span>{command.name.slice(1)}</span>
+                  <Icon
+                    name={command.kind === 'skill' ? 'skill-cube' : command.kind === 'prompt' ? 'markdown-file-document' : 'command-chat'}
+                    size={14}
+                  />
+                  <span>{command.invocation}</span>
+                  {command.argumentHint && <span className="tasks-prompt-arg-hint">{command.argumentHint}</span>}
                   <small>{command.description}</small>
+                  <span className="tasks-prompt-source">{command.sourceLabel}</span>
                 </button>
-              ))}
+              )) : (
+                <div className="tasks-prompt-suggestion-empty">No matching commands</div>
+              )}
             </div>
           ) : null}
           {references.length ? (
             <div className="tasks-new-references">
-              {references.map(reference => (
-                <span key={reference.path} title={reference.path}>
-                  {reference.kind === 'image' ? (
+              {references.map(reference => {
+                const refKey = fileReferenceKey(reference);
+                const displayLabel = formatFileReferenceLabel(reference);
+                return (
+                  <span key={refKey} title={displayLabel}>
+                    {reference.kind === 'image' ? (
+                      <button
+                        type="button"
+                        className="tasks-new-reference-preview"
+                        aria-label={`预览 ${displayLabel}`}
+                        onClick={() => {
+                          const lookupKey = currentProject?.hasSources
+                            ? `task-draft:mention:${reference.metadata?.device.id ?? 'local'}:${reference.metadata?.cwd ?? currentProject.path}:${reference.path}`
+                            : undefined;
+                          const resource: ImageViewerResource = reference.image
+                            ? {
+                                id: reference.image.id,
+                                assetId: reference.assetId ?? reference.image.assetId,
+                                lookupKey,
+                                name: reference.image.name,
+                                mimeType: reference.image.mimeType,
+                                src: reference.image.dataUrl,
+                                baseSrc: reference.image.baseDataUrl ?? reference.image.dataUrl,
+                                annotations: reference.image.annotations,
+                                comments: reference.image.comments,
+                                metadata: reference.image.metadata ?? reference.metadata,
+                              }
+                            : {
+                                id: `task-mention:${reference.path}`,
+                                assetId: reference.assetId,
+                                lookupKey,
+                                name: reference.path.split('/').at(-1) || reference.path,
+                                mimeType: reference.mimeType ?? 'image/png',
+                                src: '',
+                                metadata: reference.metadata,
+                                load: currentProject?.hasSources
+                                  ? async () => {
+                                      const loaded = await window.echora.request<WorkspaceFile>(
+                                        'GET',
+                                        workspaceRequest(null, currentProject.path, 'file', {
+                                          path: reference.path,
+                                          includeMetadata: '1',
+                                        }),
+                                      );
+                                      if (loaded.kind !== 'image') throw new Error('引用目标不是图片文件');
+                                      return {
+                                        src: `data:${loaded.mimeType};base64,${loaded.data}`,
+                                        mimeType: loaded.mimeType,
+                                        metadata: loaded.metadata,
+                                      };
+                                    }
+                                  : undefined,
+                              };
+                          viewer.open(resource);
+                        }}
+                      >
+                        <Icon name="image-viewer-headerFileIcon" size={12} />
+                        <span>{displayLabel}</span>
+                      </button>
+                    ) : (
+                      <>
+                        <Icon name="markdown-file-document" size={12} />
+                        {displayLabel}
+                      </>
+                    )}
                     <button
                       type="button"
-                      className="tasks-new-reference-preview"
-                      aria-label={`预览 ${reference.path}`}
+                      aria-label={`Remove ${displayLabel}`}
                       onClick={() => {
-                        const lookupKey = currentProject?.hasSources
-                          ? `task-draft:mention:${reference.metadata?.device.id ?? 'local'}:${reference.metadata?.cwd ?? currentProject.path}:${reference.path}`
-                          : undefined;
-                        const resource: ImageViewerResource = reference.image
-                          ? {
-                              id: reference.image.id,
-                              assetId: reference.assetId ?? reference.image.assetId,
-                              lookupKey,
-                              name: reference.image.name,
-                              mimeType: reference.image.mimeType,
-                              src: reference.image.dataUrl,
-                              baseSrc: reference.image.baseDataUrl ?? reference.image.dataUrl,
-                              annotations: reference.image.annotations,
-                              comments: reference.image.comments,
-                              metadata: reference.image.metadata ?? reference.metadata,
-                            }
-                          : {
-                              id: `task-mention:${reference.path}`,
-                              assetId: reference.assetId,
-                              lookupKey,
-                              name: reference.path.split('/').at(-1) || reference.path,
-                              mimeType: reference.mimeType ?? 'image/png',
-                              src: '',
-                              metadata: reference.metadata,
-                              load: currentProject?.hasSources
-                                ? async () => {
-                                    const loaded = await window.echora.request<WorkspaceFile>(
-                                      'GET',
-                                      workspaceRequest(null, currentProject.path, 'file', {
-                                        path: reference.path,
-                                        includeMetadata: '1',
-                                      }),
-                                    );
-                                    if (loaded.kind !== 'image') throw new Error('引用目标不是图片文件');
-                                    return {
-                                      src: `data:${loaded.mimeType};base64,${loaded.data}`,
-                                      mimeType: loaded.mimeType,
-                                      metadata: loaded.metadata,
-                                    };
-                                  }
-                                : undefined,
-                            };
-                        viewer.open(resource);
+                        setReferences(current => current.filter(item => fileReferenceKey(item) !== refKey));
+                        setPrompt(current => current.replace(`@${displayLabel}`, ''));
                       }}
                     >
-                      <Icon name="image-viewer-headerFileIcon" size={12} />
-                      <span>{reference.path}</span>
+                      <Icon name="close-dialog" size={10} />
                     </button>
-                  ) : (
-                    <>
-                      <Icon name="markdown-file-document" size={12} />
-                      {reference.path}
-                    </>
-                  )}
-                  <button
-                    type="button"
-                    aria-label={`Remove ${reference.path}`}
-                    onClick={() => {
-                      setReferences(current => current.filter(item => item.path !== reference.path));
-                      setPrompt(current => current.replace(`@${reference.path}`, ''));
-                    }}
-                  >
-                    <Icon name="close-dialog" size={10} />
-                  </button>
-                </span>
-              ))}
+                  </span>
+                );
+              })}
             </div>
           ) : null}
         </div>

@@ -13,7 +13,7 @@ import { readInstalledBrandFont } from './brand-font.js';
 import { BrowserAgentBridge, BrowserCdpController, type ManagedBrowserEntry } from './browser-cdp.js';
 import { BrowserCookieBridge, importCookiesText } from './browser-cookies.js';
 import { importFromLocalChrome, listLocalChromeProfiles } from './chrome-local-cookies.js';
-import type { BrowserAgentEvent, BrowserBounds, BrowserCaptureResult, BrowserState, BrowserDownload, DesktopBootstrap, StreamStatus } from './contracts.js';
+import type { BrowserAgentEvent, BrowserBounds, BrowserCaptureResult, BrowserDownload, BrowserOpenTabEvent, BrowserState, DesktopBootstrap, StreamStatus } from './contracts.js';
 import {
   desktopRequestSchema,
   DeviceEndpointRegistry,
@@ -149,9 +149,10 @@ function assertSender(event: IpcMainInvokeEvent): BrowserWindow {
 
 function browserState(tabId: string, view: WebContentsView): BrowserState {
   const contents = view.webContents;
+  const pendingUrl = browsers.get(tabId)?.pendingUrl ?? '';
   return {
     tabId,
-    url: contents.getURL(), title: contents.getTitle(),
+    url: contents.getURL() || pendingUrl, title: contents.getTitle(),
     canGoBack: contents.navigationHistory.canGoBack(), canGoForward: contents.navigationHistory.canGoForward(),
   };
 }
@@ -200,16 +201,56 @@ function ensureBrowser(tabId: string, sessionId: string | null = null): WebConte
     },
   });
   const contents = view.webContents;
-  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  contents.setWindowOpenHandler((details) => {
+    if (webUrlSchema.safeParse(details.url).success) {
+      const currentEntry = browsers.get(tabId);
+      const nextTabId = randomUUID();
+      const targetSessionId = currentEntry?.sessionId ?? null;
+      const nextView = ensureBrowser(nextTabId, targetSessionId);
+      const nextEntry = browsers.get(nextTabId);
+      if (nextEntry) nextEntry.pendingUrl = details.url;
+      const loadOptions = details.referrer?.url && webUrlSchema.safeParse(details.referrer.url).success
+        ? { httpReferrer: details.referrer.url }
+        : undefined;
+      void nextView.webContents.loadURL(details.url, loadOptions).catch((cause: unknown) => {
+        const code = (cause as { errno?: number; code?: string })?.errno;
+        if (code !== -3 && (cause as { code?: string })?.code !== 'ERR_ABORTED') {
+          publishBrowserState(nextTabId, `Browser load failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+        }
+      });
+      if (window && !window.isDestroyed()) {
+        const event: BrowserOpenTabEvent = {
+          sourceTabId: tabId,
+          tabId: nextTabId,
+          sessionId: targetSessionId,
+          url: details.url,
+          activate: details.disposition !== 'background-tab',
+        };
+        window.webContents.send('desktop:browser:open-tab', event);
+      }
+    }
+    return { action: 'deny' };
+  });
   contents.on('will-navigate', (event, url) => { if (!webUrlSchema.safeParse(url).success) event.preventDefault(); });
   contents.on('will-redirect', (event, url) => { if (!webUrlSchema.safeParse(url).success) event.preventDefault(); });
-  contents.on('did-navigate', () => publishBrowserState(tabId));
+  contents.on('did-navigate', () => {
+    const entry = browsers.get(tabId);
+    if (entry) entry.pendingUrl = null;
+    publishBrowserState(tabId);
+  });
   contents.on('did-navigate-in-page', () => publishBrowserState(tabId));
+  contents.on('did-finish-load', () => {
+    const entry = browsers.get(tabId);
+    if (entry) entry.pendingUrl = null;
+    publishBrowserState(tabId);
+  });
   contents.on('page-title-updated', () => publishBrowserState(tabId));
   contents.on('did-fail-load', (_event, code, description, _url, mainFrame) => {
+    const entry = browsers.get(tabId);
+    if (entry) entry.pendingUrl = null;
     if (mainFrame && code !== -3) publishBrowserState(tabId, `Browser load failed: ${description} (${code})`);
   });
-  browsers.set(tabId, { view, attached: false, sessionId, lastBounds: null });
+  browsers.set(tabId, { view, attached: false, sessionId, lastBounds: null, pendingUrl: null });
   return view;
 }
 

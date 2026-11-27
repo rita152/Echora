@@ -39,6 +39,12 @@ import type {
   PullRequestSummary,
   SessionEnvironmentSnapshot,
   SessionImagesSnapshot,
+  SlashCommandCatalog,
+  SlashCommandEntry,
+  SlashCommandKind,
+  SlashCommandScope,
+  SlashCommandSkill,
+  WorkspaceWorktreeEntry,
 } from '../src/domain.js';
 import type { ConversationHistory } from '../src/conversation.js';
 
@@ -82,6 +88,12 @@ export type {
   PullRequestSummary,
   SessionEnvironmentSnapshot,
   SessionImagesSnapshot,
+  SlashCommandCatalog,
+  SlashCommandEntry,
+  SlashCommandKind,
+  SlashCommandScope,
+  SlashCommandSkill,
+  WorkspaceWorktreeEntry,
 };
 
 export interface DesktopBootstrap {
@@ -130,6 +142,14 @@ export interface BrowserAgentEvent {
   tabId: string;
   url?: string;
   title?: string;
+}
+
+export interface BrowserOpenTabEvent {
+  sourceTabId: string;
+  tabId: string;
+  sessionId: string | null;
+  url: string;
+  activate: boolean;
 }
 
 export interface CookieImportResult {
@@ -295,6 +315,7 @@ export interface DesktopBridge {
   browserFind(tabId: string, text: string, forward: boolean, findNext: boolean): Promise<{ matches: number; activeMatch: number }>;
   browserStopFind(tabId: string): Promise<void>;
   onBrowserState(callback: (state: BrowserState) => void): () => void;
+  onBrowserOpenTab(callback: (event: BrowserOpenTabEvent) => void): () => void;
   onBrowserAgentEvent(callback: (event: BrowserAgentEvent) => void): () => void;
   onBrowserCookieImport(callback: (record: CookieImportRecord) => void): () => void;
   terminalOpen(input: { id: string; sessionId: string; cwd: string; cols: number; rows: number }): Promise<TerminalSnapshot>;

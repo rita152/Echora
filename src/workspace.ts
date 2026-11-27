@@ -4,7 +4,7 @@ import { constants } from 'node:fs';
 import { open, readdir, realpath, rename, unlink, stat } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
-import type { ImageSourceMetadata, ImageWorktreeMetadata } from './domain.js';
+import type { ImageSourceMetadata, ImageWorktreeMetadata, WorkspaceWorktreeEntry } from './domain.js';
 import { HttpError } from './errors.js';
 
 const run = promisify(execFile);
@@ -30,7 +30,15 @@ export interface WorkspaceSummary {
 }
 
 export type WorkspaceFile =
-  | { path: string; kind: 'text'; content: string }
+  | {
+      path: string;
+      kind: 'text';
+      content: string;
+      totalLines?: number;
+      lineStart?: number;
+      lineEnd?: number;
+      metadata?: ImageSourceMetadata;
+    }
   | { path: string; kind: 'image'; mimeType: string; data: string; metadata?: ImageSourceMetadata };
 
 export interface ServerDevicePolicy {
@@ -91,7 +99,15 @@ async function walkWorkspace(cwd: string, visit: (entry: WorkspaceEntry) => 'sto
   const pending = [''];
   let inspected = 0;
   for (let index = 0; index < pending.length; index++) {
-    const tree = await workspaceTree(cwd, pending[index]!);
+    let tree: { path: string; entries: WorkspaceEntry[] };
+    try {
+      tree = await workspaceTree(cwd, pending[index]!);
+    } catch (error) {
+      if (index > 0 && error instanceof HttpError && (error.statusCode === 403 || error.statusCode === 404)) {
+        continue;
+      }
+      throw error;
+    }
     for (const entry of tree.entries) {
       if (entry.kind === 'directory' && ignoredDirectories.has(entry.name)) continue;
       if (++inspected > maximumSearchEntries) return 'truncated';
@@ -211,21 +227,124 @@ export async function resolveWorkspaceWorktreeMetadata(cwd: string): Promise<Ima
   }
 }
 
+export async function workspaceWorktrees(cwd: string): Promise<WorkspaceWorktreeEntry[]> {
+  const currentRoot = await realpath(cwd).catch(() => resolve(cwd));
+  try {
+    const { stdout } = await run('git', ['-C', cwd, 'worktree', 'list', '--porcelain'], {
+      timeout: 5_000,
+      maxBuffer: 256 * 1024,
+      encoding: 'utf8',
+    });
+    const entries: WorkspaceWorktreeEntry[] = [];
+    let current: { path?: string; head?: string | null; branch?: string | null; bare?: boolean } = {};
+    const flush = async () => {
+      if (!current.path || current.bare) {
+        current = {};
+        return;
+      }
+      const resolvedPath = await realpath(current.path).catch(() => resolve(current.path!));
+      entries.push({
+        path: resolvedPath,
+        branch: current.branch ?? null,
+        head: current.head ?? null,
+        isMain: entries.length === 0,
+        isCurrent: resolvedPath === currentRoot || inside(resolvedPath, currentRoot),
+      });
+      current = {};
+    };
+    for (const rawLine of stdout.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) {
+        await flush();
+        continue;
+      }
+      if (line.startsWith('worktree ')) {
+        await flush();
+        current.path = line.slice('worktree '.length).trim();
+      } else if (line.startsWith('HEAD ')) {
+        current.head = line.slice('HEAD '.length).trim();
+      } else if (line.startsWith('branch ')) {
+        const ref = line.slice('branch '.length).trim();
+        current.branch = ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ref;
+      } else if (line === 'bare') {
+        current.bare = true;
+      }
+    }
+    await flush();
+    if (entries.length > 0) return entries;
+  } catch {
+    // Non-git directories fall back to a single workspace entry.
+  }
+  return [{
+    path: currentRoot,
+    branch: null,
+    head: null,
+    isMain: true,
+    isCurrent: true,
+  }];
+}
+
+export async function resolveWorkspaceTargetDirectory(
+  baseCwd: string,
+  worktreePath: string | undefined,
+  device: ServerDevicePolicy,
+  requestedDeviceId?: string,
+  mapError?: (cause: unknown) => unknown,
+): Promise<string> {
+  const baseDirectory = await assertDeviceDirectoryAccess(baseCwd, device, requestedDeviceId, mapError);
+  if (!worktreePath) return baseDirectory;
+  const trimmed = worktreePath.trim();
+  if (!trimmed) return baseDirectory;
+  const candidate = await assertDeviceDirectoryAccess(trimmed, device, requestedDeviceId, mapError);
+  if (candidate === baseDirectory) return candidate;
+  const worktrees = await workspaceWorktrees(baseDirectory);
+  if (!worktrees.some((entry) => entry.path === candidate)) {
+    throw new HttpError(403, 'Specified worktree does not belong to the active workspace repository');
+  }
+  return candidate;
+}
+
+export function sliceTextLines(
+  content: string,
+  startLine?: number,
+  endLine?: number,
+): { content: string; totalLines: number; lineStart: number; lineEnd: number } {
+  const normalized = content.replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+  const totalLines = lines.length;
+  const resolvedStart = startLine ?? 1;
+  const resolvedEnd = endLine ?? resolvedStart;
+  if (resolvedStart < 1 || resolvedEnd < resolvedStart) {
+    throw new HttpError(400, 'Invalid line range: startLine must be >= 1 and endLine must be >= startLine');
+  }
+  if (resolvedStart > totalLines) {
+    throw new HttpError(400, `Line ${resolvedStart} exceeds file line count (${totalLines})`);
+  }
+  const clampedEnd = Math.min(resolvedEnd, totalLines);
+  return {
+    content: lines.slice(resolvedStart - 1, clampedEnd).join('\n'),
+    totalLines,
+    lineStart: resolvedStart,
+    lineEnd: clampedEnd,
+  };
+}
+
 export async function workspaceFileWithMetadata(
   cwd: string,
   path: string,
   device: ServerDevicePolicy,
   origin: ImageSourceMetadata['origin'] = 'workspace',
+  options: { startLine?: number; endLine?: number; includeMetadata?: boolean } = {},
 ): Promise<WorkspaceFile> {
   const file = await workspaceFile(cwd, path);
-  if (file.kind !== 'image') return file;
-  const [resolvedCwd, worktree] = await Promise.all([
-    realpath(cwd).catch(() => cwd),
-    resolveWorkspaceWorktreeMetadata(cwd),
-  ]);
-  return {
-    ...file,
-    metadata: {
+  const wantMetadata = options.includeMetadata ?? true;
+  let metadata: ImageSourceMetadata | undefined;
+  if (wantMetadata) {
+    const [resolvedCwd, worktree] = await Promise.all([
+      realpath(cwd).catch(() => cwd),
+      resolveWorkspaceWorktreeMetadata(cwd),
+    ]);
+    metadata = {
       origin,
       device: {
         id: device.id,
@@ -237,7 +356,26 @@ export async function workspaceFileWithMetadata(
       worktree,
       path: file.path,
       sourceUrl: null,
-    },
+    };
+  }
+  if (file.kind === 'image') {
+    return metadata ? { ...file, metadata } : file;
+  }
+  if (options.startLine !== undefined || options.endLine !== undefined) {
+    const sliced = sliceTextLines(file.content, options.startLine, options.endLine);
+    return {
+      ...file,
+      content: sliced.content,
+      totalLines: sliced.totalLines,
+      lineStart: sliced.lineStart,
+      lineEnd: sliced.lineEnd,
+      ...(metadata ? { metadata } : {}),
+    };
+  }
+  const totalLines = file.content.replace(/\r\n/g, '\n').split('\n').length;
+  return {
+    ...file,
+    ...(wantMetadata ? { totalLines, metadata } : {}),
   };
 }
 

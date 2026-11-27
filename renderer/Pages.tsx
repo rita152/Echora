@@ -10,6 +10,7 @@ import type { DesktopBootstrap } from '../desktop/contracts.js';
 import { fontSizeRanges, readFontSize, type ThemeMode } from './theme';
 import { GitHubAccountPanel } from './GitHubAccountPanel';
 import { Icon } from './Icon';
+import { notifyCommandCatalogInvalidated } from './composer-commands';
 import './pages.css';
 
 const resourcesSchema = z.object({
@@ -122,7 +123,10 @@ export function CustomPage({
               aria-label="读取项目资源"
               title="刷新"
               disabled={!session || loading}
-              onClick={() => setGeneration((value) => value + 1)}
+              onClick={() => {
+                notifyCommandCatalogInvalidated();
+                setGeneration((value) => value + 1);
+              }}
             >
               <Icon name="settings-refresh" />
             </button>
@@ -303,7 +307,10 @@ export function CustomPage({
               title="刷新"
               aria-label="刷新项目资源"
               disabled={!session || loading}
-              onClick={() => setGeneration((value) => value + 1)}
+              onClick={() => {
+                notifyCommandCatalogInvalidated();
+                setGeneration((value) => value + 1);
+              }}
             >
               <Icon name="settings-refresh" />
             </button>

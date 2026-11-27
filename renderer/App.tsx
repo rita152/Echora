@@ -8,7 +8,7 @@ import {
   Plus,
   X,
 } from 'lucide-react';
-import type { BrowserAgentEvent, DesktopBootstrap, ProjectBranchContext } from '../desktop/contracts.js';
+import type { BrowserAgentEvent, BrowserOpenTabEvent, DesktopBootstrap, ProjectBranchContext } from '../desktop/contracts.js';
 import type { SessionRecord, TaskRecord, TaskSummary } from '../src/domain.js';
 import { Composer } from './Composer';
 import { ComposerModels, type ComposerModelPreference } from './composer-model';
@@ -134,6 +134,7 @@ export function App() {
   const [panelTabRequest, setPanelTabRequest] = useState<{ tab: PanelTab; id: number } | null>(null);
   const [panelBrowserUrlRequest, setPanelBrowserUrlRequest] = useState<{ url: string; requestId: number } | null>(null);
   const [panelBrowserAgentEvent, setPanelBrowserAgentEvent] = useState<(BrowserAgentEvent & { eventId: number }) | null>(null);
+  const [panelBrowserOpenTabEvent, setPanelBrowserOpenTabEvent] = useState<(BrowserOpenTabEvent & { eventId: number }) | null>(null);
   const [standaloneBrowser, setStandaloneBrowser] = useState<{ tabs: StandaloneBrowserTab[]; activeId: string }>(loadStandaloneBrowserState);
   const [browserReturnToChat, setBrowserReturnToChat] = useState(false);
   const [imageViewerResource, setImageViewerResource] = useState<ImageViewerResource | null>(null);
@@ -145,6 +146,7 @@ export function App() {
   const panelRequestSequence = useRef(0);
   const browserUrlRequestSequence = useRef(0);
   const browserAgentEventSequence = useRef(0);
+  const browserOpenTabSequence = useRef(0);
   const seenModelUrlsBySession = useRef(new Map<string, Set<string>>());
   const reviewRequestSequence = useRef(0);
   const pendingHomeHandoffs = useRef<Map<string, CodeReviewChatHandoff>>(new Map());
@@ -747,6 +749,38 @@ export function App() {
       }
     });
   }, [selectedId, updateStandaloneBrowser]);
+  useEffect(() => {
+    if (!window.echora?.onBrowserOpenTab) return;
+    return window.echora.onBrowserOpenTab(event => {
+      updateStandaloneBrowser(current => {
+        const sourceIndex = current.tabs.findIndex(entry => entry.id === event.sourceTabId);
+        if (sourceIndex < 0 && page !== 'browser') return current;
+        if (current.tabs.some(entry => entry.id === event.tabId)) {
+          return {
+            tabs: current.tabs,
+            activeId: event.activate ? event.tabId : current.activeId,
+          };
+        }
+        const created: StandaloneBrowserTab = {
+          id: event.tabId,
+          title: event.url,
+          url: event.url,
+          ...(event.sessionId ? { sessionId: event.sessionId } : {}),
+        };
+        const insertAt = sourceIndex >= 0 ? sourceIndex + 1 : current.tabs.length;
+        const tabs = [
+          ...current.tabs.slice(0, insertAt),
+          created,
+          ...current.tabs.slice(insertAt),
+        ];
+        return {
+          tabs,
+          activeId: event.activate ? event.tabId : current.activeId,
+        };
+      });
+      setPanelBrowserOpenTabEvent({ ...event, eventId: ++browserOpenTabSequence.current });
+    });
+  }, [page, updateStandaloneBrowser]);
   function openImageInPanel(resource: ImageViewerResource) {
     registerImageViewerResource(resource);
     setImageViewerResource(null);
@@ -1430,6 +1464,10 @@ export function App() {
           browserAgentEvent={panelBrowserAgentEvent}
           onBrowserAgentEventHandled={eventId =>
             setPanelBrowserAgentEvent(current => current?.eventId === eventId ? null : current)
+          }
+          browserOpenTabEvent={panelBrowserOpenTabEvent}
+          onBrowserOpenTabEventHandled={eventId =>
+            setPanelBrowserOpenTabEvent(current => current?.eventId === eventId ? null : current)
           }
           onOpenBrowserFullscreen={openBrowserFullscreen}
           onBrowserTabClosed={handleBrowserTabClosedFromSide}
