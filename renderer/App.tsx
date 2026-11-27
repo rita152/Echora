@@ -8,7 +8,15 @@ import {
   Plus,
   X,
 } from 'lucide-react';
-import type { BrowserAgentEvent, BrowserOpenTabEvent, DesktopBootstrap, ProjectBranchContext } from '../desktop/contracts.js';
+import type {
+  BrowserAgentEvent,
+  BrowserOpenTabEvent,
+  DesktopBootstrap,
+  ProjectBranchContext,
+  RemoteDeviceSummary,
+  WorktreeRefsSnapshot,
+  WorktreeSummary,
+} from '../desktop/contracts.js';
 import type {
   ScheduledNotificationRecord,
   ScheduledTaskRecord,
@@ -50,7 +58,8 @@ import { ChatSearch, type ChatSearchMode } from './ChatSearch';
 import { NavigationRail } from './NavigationRail';
 import { SidebarTooltipLayer } from './SidebarTooltip';
 import { PullRequestsPage, type CodeReviewChatHandoff, type RequestedReviewSelection } from './PullRequestsPage';
-import { HomeContextBar } from './HomeContextBar';
+import { HomeContextBar, defaultHomeWorktreeDraft, type HomeWorktreeDraft } from './HomeContextBar';
+import { WorktreesPage } from './WorktreesPage';
 import { ChatEnvironmentBar, type OpenReviewTarget } from './ChatEnvironmentBar';
 import { ImageViewer } from './ImageViewer';
 import {
@@ -63,10 +72,10 @@ import {
 } from './image-viewer-context';
 import { assignSidebarSession, deriveSidebar, defaultSidebarPreferences, loadSidebarPreferences, moveSidebarItem, orderSidebarProjects, reconcileSidebarProjects, saveSidebarPreferences, sidebarProjectForPath, sidebarProjectName, SIDEBAR_STORAGE_KEY, type SidebarPreferences, type SidebarProject } from './sidebar-state';
 
-type Page = 'chat' | 'tasks' | 'custom' | 'files' | 'browser' | 'pullRequests' | 'settings';
+type Page = 'chat' | 'tasks' | 'worktrees' | 'custom' | 'files' | 'browser' | 'pullRequests' | 'settings';
 type NavigationLocation = { page: 'chat'; sessionId: string }
   | { page: 'chat'; sessionId: null; projectId: string | null; sectionId: string | null; cwd: string }
-  | { page: 'tasks' | 'custom' | 'files' | 'browser' | 'pullRequests' };
+  | { page: 'tasks' | 'worktrees' | 'custom' | 'files' | 'browser' | 'pullRequests' };
 
 function sameNavigationLocation(left: NavigationLocation | undefined, right: NavigationLocation): boolean {
   if (!left || left.page !== right.page) return false;
@@ -115,6 +124,11 @@ export function App() {
   const [draftProjectId, setDraftProjectId] = useState<string | null>(null);
   const [draftSectionId, setDraftSectionId] = useState<string | null>(null);
   const [draftWorktree, setDraftWorktree] = useState(false);
+  const [draftWorktreeConfig, setDraftWorktreeConfig] = useState<HomeWorktreeDraft>(defaultHomeWorktreeDraft);
+  const [draftDeviceId, setDraftDeviceId] = useState<string>('local');
+  const [devices, setDevices] = useState<RemoteDeviceSummary[]>([]);
+  const [draftProjectWorktrees, setDraftProjectWorktrees] = useState<WorktreeSummary[]>([]);
+  const [draftGitRefs, setDraftGitRefs] = useState<WorktreeRefsSnapshot | null>(null);
   const [branchContext, setBranchContext] = useState<ProjectBranchContext | null>(null);
   const draftBranch = branchContext?.currentBranch ?? null;
   const [activityOpen, setActivityOpen] = useState(false);
@@ -221,7 +235,10 @@ export function App() {
   );
   useEffect(() => {
     setDraftWorktree(false);
+    setDraftWorktreeConfig(defaultHomeWorktreeDraft);
     setBranchContext(null);
+    setDraftProjectWorktrees([]);
+    setDraftGitRefs(null);
     if (!draftProject?.hasSources || !window.echora) {
       return;
     }
@@ -233,10 +250,23 @@ export function App() {
       .catch(cause => {
         if (!cancelled) setError(String(cause));
       });
+    const targetDevice = draftDeviceId === 'local' ? undefined : draftDeviceId;
+    void Promise.all([
+      window.echora.request<WorktreeSummary[]>('POST', '/worktrees/list', { repoPaths: [draftProject.path] }, targetDevice).catch(() => []),
+      window.echora.request<WorktreeRefsSnapshot>('GET', `/worktrees/refs?${new URLSearchParams({ cwd: draftProject.path })}`, undefined, targetDevice).catch(() => null),
+    ]).then(([wts, refs]) => {
+      if (cancelled) return;
+      setDraftProjectWorktrees(wts);
+      setDraftGitRefs(refs);
+    });
     return () => {
       cancelled = true;
     };
-  }, [draftProject?.path, draftProject?.hasSources]);
+  }, [draftProject?.path, draftProject?.hasSources, draftDeviceId]);
+  useEffect(() => {
+    if (!bootstrap || !window.echora?.listDevices) return;
+    void window.echora.listDevices().then(setDevices).catch(() => {});
+  }, [bootstrap, page]);
   useEffect(() => {
     setFilesPath(filesCwd ? localStorage.getItem(`echora.files.path.${filesCwd}`) : null);
   }, [filesCwd]);
@@ -668,7 +698,21 @@ export function App() {
           modelId: input.model.slice(separator + 1),
         }
       : null;
-    const workspace = await window.echora.prepareTaskWorkspace(projectCwd, input.environment);
+    const workspace = await window.echora.prepareTaskWorkspace(
+      projectCwd,
+      input.environment,
+      input.environment === 'worktree'
+        ? {
+            deviceId: input.deviceId,
+            mode: input.worktreeMode,
+            baseRef: input.worktreeBaseRef,
+            branchName: input.worktreeBranchName,
+            worktreePath: input.worktreePath,
+            reusePath: input.worktreeReusePath,
+            projectId: input.projectId,
+          }
+        : undefined,
+    );
     const session = await window.echora.request<SessionRecord>('POST', '/sessions', {
       cwd: workspace.cwd,
       title: prompt.slice(0, 60),
@@ -1094,8 +1138,10 @@ export function App() {
   ) {
     const request = promptRequest(text, references, images);
     // Worktree paths contain a random id, so key retries on the request
-    // (project + base branch), not on the checkout it produced.
-    const signature = JSON.stringify([workspaceCwd, draftProjectId, draftSectionId, draftWorktree, draftBranch]);
+    // (project + base branch + custom worktree options), not on the checkout it produced.
+    const signature = JSON.stringify([
+      workspaceCwd, draftProjectId, draftSectionId, draftWorktree, draftBranch, draftDeviceId, draftWorktreeConfig,
+    ]);
     const pending = pendingHomeSession.current?.signature === signature
       ? pendingHomeSession.current
       : null;
@@ -1105,7 +1151,15 @@ export function App() {
         ? (await window.echora.prepareTaskWorkspace(
           draftProject.path,
           'worktree',
-          draftBranch ?? undefined,
+          {
+            deviceId: draftDeviceId,
+            mode: draftWorktreeConfig.mode,
+            baseRef: draftWorktreeConfig.baseRef.trim() || draftBranch || undefined,
+            branchName: draftWorktreeConfig.branchName.trim() || undefined,
+            worktreePath: draftWorktreeConfig.worktreePath.trim() || undefined,
+            reusePath: draftWorktreeConfig.mode === 'reuse' ? (draftWorktreeConfig.reusePath.trim() || undefined) : undefined,
+            projectId: draftProject.id,
+          },
         )).cwd
         : workspaceCwd;
       pendingHomeSession.current = { signature, cwd: sessionCwd, session: null, preference: preference ?? null };
@@ -1232,6 +1286,7 @@ export function App() {
         page={page}
         onHome={() => startDraft(draftProject ?? null)}
         onTasks={() => setPage('tasks')}
+        onWorktrees={() => setPage('worktrees')}
         onPlugins={() => setPage('custom')}
         onPullRequests={() => setPage('pullRequests')}
         onFiles={() => setPage('files')}
@@ -1416,6 +1471,26 @@ export function App() {
               });
             }}
           />
+        ) : page === 'worktrees' ? (
+          <WorktreesPage
+            projects={orderedProjects}
+            sessions={sessions}
+            clientId={bootstrap?.clientId ?? 'desktop'}
+            sidebarOpen={sidebarOpen}
+            onResizeSidebar={(event) => resize(event, 'left')}
+            onOpenSession={openSession}
+            onReuseWorktreeInNewSession={async (wt) => {
+              const session = await window.echora.request<SessionRecord>('POST', '/sessions', {
+                cwd: wt.path,
+                title: wt.branch ? `Worktree: ${wt.branch}` : 'Worktree 会话',
+              });
+              const matchedProject = sidebarProjectForPath(orderedProjects, wt.repoRoot);
+              const placed = placeNewSession(session, matchedProject?.id ?? null);
+              await refreshSessions();
+              openSession(session.id, placed);
+            }}
+            onRefreshSessions={refreshSessions}
+          />
         ) : page === 'custom' ? (
           <CustomPage
             session={selected}
@@ -1465,11 +1540,20 @@ export function App() {
               topBar={(
                 <HomeContextBar
                   deviceLabel="此计算机"
+                  devices={devices}
+                  selectedDeviceId={draftDeviceId}
+                  onSelectDevice={setDraftDeviceId}
                   project={draftProject ?? null}
                   projectlessDirectoryName={!draftProject && draftDirectory ? draftWorkspaceName : null}
                   projects={orderedProjects}
                   branchContext={branchContext}
                   worktreeEnabled={draftWorktree}
+                  worktreeDraft={draftWorktreeConfig}
+                  onWorktreeDraftChange={setDraftWorktreeConfig}
+                  existingWorktrees={draftProjectWorktrees}
+                  gitRefs={draftGitRefs}
+                  defaultWorktreeRoot={devices.find(d => d.id === draftDeviceId)?.defaultWorktreeRoot ?? null}
+                  onOpenWorktreeManager={() => setPage('worktrees')}
                   onSelectProject={selectHomeProject}
                   onCreateProject={() => setCreateProjectRequest(value => value + 1)}
                   onCheckoutBranch={checkoutDraftBranch}

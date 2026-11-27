@@ -14,10 +14,13 @@ import {
 } from 'react';
 import type {
   PiThinkingLevel,
+  RemoteDeviceSummary,
   ScheduledNotificationRecord,
   ScheduledTaskRecord,
   SessionRecord,
   TaskSummary,
+  WorktreeRefsSnapshot,
+  WorktreeSummary,
 } from '../src/domain.js';
 import type { WorkspaceEntry, WorkspaceFile } from '../src/workspace.js';
 import { ScheduledTasksPanel } from './ScheduledTasksPanel';
@@ -93,6 +96,12 @@ export interface CreateTaskInput {
   sendAsGoal: boolean;
   mode: TaskMode;
   environment: 'local' | 'worktree';
+  deviceId?: string;
+  worktreeMode?: 'create' | 'reuse';
+  worktreeBaseRef?: string;
+  worktreeBranchName?: string;
+  worktreePath?: string;
+  worktreeReusePath?: string;
   model: string | null;
   modelLabel: string | null;
   thinkingLevel: PiThinkingLevel | null;
@@ -2284,6 +2293,15 @@ function NewTaskDialog({
   const [sendAsGoal, setSendAsGoal] = useState(initialDraft.sendAsGoal);
   const mode: TaskMode = 'default';
   const [environment, setEnvironment] = useState<'local' | 'worktree'>(initialDraft.environment);
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>(initialDraft.deviceId ?? 'local');
+  const [worktreeMode, setWorktreeMode] = useState<'create' | 'reuse'>(initialDraft.worktreeMode ?? 'create');
+  const [worktreeBaseRef, setWorktreeBaseRef] = useState<string>(initialDraft.worktreeBaseRef ?? '');
+  const [worktreeBranchName, setWorktreeBranchName] = useState<string>(initialDraft.worktreeBranchName ?? '');
+  const [worktreePath, setWorktreePath] = useState<string>(initialDraft.worktreePath ?? '');
+  const [worktreeReusePath, setWorktreeReusePath] = useState<string>(initialDraft.worktreeReusePath ?? '');
+  const [availableDevices, setAvailableDevices] = useState<RemoteDeviceSummary[]>([]);
+  const [projectWorktrees, setProjectWorktrees] = useState<WorktreeSummary[]>([]);
+  const [projectGitRefs, setProjectGitRefs] = useState<WorktreeRefsSnapshot | null>(null);
   const [permission, setPermission] = useState<TaskPermission>(initialDraft.permission);
   const [modelKey, setModelKey] = useState<string | null>(initialDraft.model);
   const [effort, setEffort] = useState(initialDraft.effort);
@@ -2373,6 +2391,32 @@ function NewTaskDialog({
   }, []);
 
   useEffect(() => {
+    if (environment !== 'worktree' || !window.echora) return;
+    let active = true;
+    void window.echora.listDevices?.().then(list => {
+      if (active) setAvailableDevices(list);
+    }).catch(() => {});
+    if (currentProject?.hasSources) {
+      const targetDevice = selectedDeviceId === 'local' ? undefined : selectedDeviceId;
+      void Promise.all([
+        window.echora.request<WorktreeSummary[]>('POST', '/worktrees/list', { repoPaths: [currentProject.path] }, targetDevice).catch(() => []),
+        window.echora.request<WorktreeRefsSnapshot>('GET', `/worktrees/refs?${new URLSearchParams({ cwd: currentProject.path })}`, undefined, targetDevice).catch(() => null),
+      ]).then(([wtList, refs]) => {
+        if (!active) return;
+        setProjectWorktrees(wtList);
+        setProjectGitRefs(refs);
+        if (!worktreeReusePath && wtList.length > 0) {
+          setWorktreeReusePath(wtList.find(w => !w.isMain)?.path ?? wtList[0]!.path);
+        }
+      });
+    } else {
+      setProjectWorktrees([]);
+      setProjectGitRefs(null);
+    }
+    return () => { active = false; };
+  }, [environment, currentProject?.hasSources, currentProject?.path, selectedDeviceId]);
+
+  useEffect(() => {
     try {
       saveNewTaskDraft(localStorage, {
         projectId,
@@ -2382,6 +2426,12 @@ function NewTaskDialog({
         sendAsDraft,
         sendAsGoal,
         environment,
+        deviceId: selectedDeviceId,
+        worktreeMode,
+        worktreeBaseRef,
+        worktreeBranchName,
+        worktreePath,
+        worktreeReusePath,
         permission,
         model: modelKey
           ?? (selectedModel ? `${selectedModel.provider}/${selectedModel.modelId}` : null),
@@ -2394,6 +2444,12 @@ function NewTaskDialog({
     }
   }, [
     environment,
+    selectedDeviceId,
+    worktreeMode,
+    worktreeBaseRef,
+    worktreeBranchName,
+    worktreePath,
+    worktreeReusePath,
     fastMode,
     images,
     initialDraft.modelLabel,
@@ -2666,6 +2722,14 @@ function NewTaskDialog({
         sendAsGoal: sendAsDraft ? false : sendAsGoal,
         mode,
         environment,
+        ...(environment === 'worktree' ? {
+          deviceId: selectedDeviceId,
+          worktreeMode,
+          worktreeBaseRef: worktreeBaseRef.trim() || undefined,
+          worktreeBranchName: worktreeBranchName.trim() || undefined,
+          worktreePath: worktreePath.trim() || undefined,
+          worktreeReusePath: worktreeMode === 'reuse' ? (worktreeReusePath.trim() || undefined) : undefined,
+        } : {}),
         model: selectedModel ? `${selectedModel.provider}/${selectedModel.modelId}` : null,
         modelLabel: selectedModel?.name ?? null,
         thinkingLevel: selectedModel ? selectedEffort as PiThinkingLevel : null,
@@ -2952,6 +3016,116 @@ function NewTaskDialog({
             </div>
           ) : null}
         </div>
+        {environment === 'worktree' && currentProject?.hasSources ? (
+          <div className="tasks-worktree-config" aria-label="Worktree 创建选项">
+            <div className="tasks-worktree-row">
+              <label>
+                <span>设备</span>
+                <select
+                  aria-label="运行设备"
+                  value={selectedDeviceId}
+                  onChange={event => setSelectedDeviceId(event.target.value)}
+                >
+                  {availableDevices.length > 0 ? availableDevices.map(dev => (
+                    <option key={dev.id} value={dev.id}>
+                      {dev.mode === 'local' ? `此计算机 (${dev.name})` : `${dev.name} (${dev.platform})`}
+                    </option>
+                  )) : <option value="local">此计算机 (local)</option>}
+                </select>
+              </label>
+              <div className="tasks-worktree-mode" role="group" aria-label="工作树模式">
+                <button
+                  type="button"
+                  className={worktreeMode === 'create' ? 'is-active' : ''}
+                  onClick={() => setWorktreeMode('create')}
+                >
+                  新建
+                </button>
+                <button
+                  type="button"
+                  className={worktreeMode === 'reuse' ? 'is-active' : ''}
+                  onClick={() => setWorktreeMode('reuse')}
+                >
+                  复用 ({projectWorktrees.length})
+                </button>
+              </div>
+            </div>
+            {worktreeMode === 'reuse' ? (
+              <div className="tasks-worktree-row">
+                <label className="tasks-worktree-grow">
+                  <span>复用工作树</span>
+                  <select
+                    aria-label="复用已有工作树"
+                    value={worktreeReusePath}
+                    onChange={event => setWorktreeReusePath(event.target.value)}
+                  >
+                    {projectWorktrees.length === 0 && <option value="">暂无已有工作树</option>}
+                    {projectWorktrees.map(wt => (
+                      <option key={wt.path} value={wt.path}>
+                        {wt.branch ?? wt.head?.slice(0, 8) ?? 'detached'}{wt.isMain ? ' (主)' : ''} — {wt.path}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            ) : (
+              <div className="tasks-worktree-grid">
+                <label>
+                  <span>基准分支 / Commit</span>
+                  <input
+                    type="text"
+                    list="tasks-wt-refs"
+                    aria-label="基准分支或 Commit"
+                    placeholder={projectGitRefs?.currentBranch ?? 'HEAD'}
+                    value={worktreeBaseRef}
+                    onChange={event => setWorktreeBaseRef(event.target.value)}
+                  />
+                  <datalist id="tasks-wt-refs">
+                    {(projectGitRefs?.branches ?? []).map(ref => (
+                      <option key={`tb:${ref.name}`} value={ref.name}>{ref.name} ({ref.commit})</option>
+                    ))}
+                    {(projectGitRefs?.commits ?? []).slice(0, 12).map(c => (
+                      <option key={`tc:${c.commit}`} value={c.commit.slice(0, 12)}>{c.name} {c.subject ?? ''}</option>
+                    ))}
+                  </datalist>
+                </label>
+                <label>
+                  <span>自定义分支名</span>
+                  <input
+                    type="text"
+                    aria-label="自定义分支名"
+                    placeholder="留空自动生成"
+                    value={worktreeBranchName}
+                    onChange={event => setWorktreeBranchName(event.target.value)}
+                  />
+                </label>
+                <label className="tasks-worktree-full">
+                  <span>Worktree 完整目录（可选）</span>
+                  <div className="tasks-worktree-path-input">
+                    <input
+                      type="text"
+                      aria-label="Worktree 完整目录"
+                      placeholder={availableDevices.find(d => d.id === selectedDeviceId)?.defaultWorktreeRoot ?? '使用设备默认根目录'}
+                      value={worktreePath}
+                      onChange={event => setWorktreePath(event.target.value)}
+                    />
+                    {selectedDeviceId === 'local' && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const picked = await window.echora.chooseDirectory();
+                          if (picked) setWorktreePath(picked);
+                        }}
+                      >
+                        浏览
+                      </button>
+                    )}
+                  </div>
+                </label>
+              </div>
+            )}
+          </div>
+        ) : null}
         {dialogError ? <div className="tasks-dialog-error" role="alert">{dialogError}</div> : null}
         <div className="tasks-new-bottom">
           <div className="tasks-new-controls">

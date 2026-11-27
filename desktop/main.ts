@@ -13,15 +13,32 @@ import { readInstalledBrandFont } from './brand-font.js';
 import { BrowserAgentBridge, BrowserCdpController, type ManagedBrowserEntry } from './browser-cdp.js';
 import { BrowserCookieBridge, importCookiesText } from './browser-cookies.js';
 import { importFromLocalChrome, listLocalChromeProfiles } from './chrome-local-cookies.js';
-import type { BrowserAgentEvent, BrowserBounds, BrowserCaptureResult, BrowserDownload, BrowserOpenTabEvent, BrowserState, DesktopBootstrap, ScheduledNotificationRecord, StreamStatus } from './contracts.js';
+import type {
+  BrowserAgentEvent,
+  BrowserBounds,
+  BrowserCaptureResult,
+  BrowserDownload,
+  BrowserOpenTabEvent,
+  BrowserState,
+  DesktopBootstrap,
+  RemoteDeviceSummary,
+  ScheduledNotificationRecord,
+  StreamStatus,
+  WorktreeCreateResult,
+  WorktreeDeviceConfig,
+  WorktreeSummary,
+} from './contracts.js';
 import {
   desktopRequestSchema,
   DeviceEndpointRegistry,
   followSchedules,
   followSession,
   loadConversation,
+  orchestrateCrossDeviceSync,
+  remoteEndpointSchema,
   requestForDevice,
   serverRequest,
+  type RegisteredDeviceEndpoint,
   type ServerEndpoint,
 } from './server-client.js';
 import { connectLocalServer } from './server-launcher.js';
@@ -95,6 +112,98 @@ const browserCookieBridge = new BrowserCookieBridge(
 let browserCdpController: BrowserCdpController | null = null;
 let browserAgentBridge: BrowserAgentBridge | null = null;
 const deviceRegistry = new DeviceEndpointRegistry();
+const remoteDevicesPath = join(dataDir, 'remote-devices.json');
+
+const persistedRemoteDeviceSchema = z.object({
+  deviceId: z.string().min(1).max(200),
+  name: z.string().min(1).max(500),
+  platform: z.string().min(1).max(100),
+  url: z.string().min(1),
+  token: z.string().min(32),
+  permission: z.enum(['allow', 'deny']).default('allow'),
+  repoRoots: z.record(z.string(), z.string()).default({}),
+});
+
+async function loadPersistedRemoteDevices(): Promise<void> {
+  try {
+    const raw = await readFile(remoteDevicesPath, 'utf8');
+    const parsed = z.array(persistedRemoteDeviceSchema).parse(JSON.parse(raw));
+    for (const item of parsed) {
+      const endpoint = remoteEndpointSchema.safeParse({ url: item.url, token: item.token, pid: 0 });
+      if (!endpoint.success) continue;
+      deviceRegistry.set({
+        deviceId: item.deviceId,
+        name: item.name,
+        platform: item.platform,
+        mode: 'device',
+        endpoint: { ...endpoint.data, url: endpoint.data.url.replace(/\/$/, '') },
+        permission: item.permission,
+        repoRoots: item.repoRoots,
+      });
+    }
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') {
+      console.warn('Failed to load remote-devices.json:', cause);
+    }
+  }
+}
+
+async function savePersistedRemoteDevices(): Promise<void> {
+  await mkdir(dataDir, { recursive: true, mode: 0o700 });
+  const records = deviceRegistry.list().map(entry => ({
+    deviceId: entry.deviceId,
+    name: entry.name ?? entry.deviceId,
+    platform: entry.platform ?? 'unknown',
+    url: entry.endpoint.url,
+    token: entry.endpoint.token,
+    permission: entry.permission,
+    repoRoots: entry.repoRoots ?? {},
+  }));
+  const tmp = `${remoteDevicesPath}.${process.pid}.${randomUUID()}.tmp`;
+  await writeFile(tmp, `${JSON.stringify(records, null, 2)}\n`, { mode: 0o600 });
+  await rename(tmp, remoteDevicesPath);
+}
+
+async function probeRemoteDeviceSummary(entry: RegisteredDeviceEndpoint): Promise<RemoteDeviceSummary> {
+  let connected = false;
+  let name = entry.name ?? entry.deviceId;
+  let platform = entry.platform ?? 'unknown';
+  let defaultWorktreeRoot: string | null = null;
+  try {
+    const health = await fetch(`${entry.endpoint.url}/health`, {
+      signal: AbortSignal.timeout(4_000),
+    });
+    if (health.ok) {
+      const data = await health.json() as { device?: { id?: string; name?: string; platform?: string } };
+      connected = true;
+      if (data.device?.name) name = data.device.name;
+      if (data.device?.platform) platform = data.device.platform;
+      if (entry.permission === 'allow') {
+        const config = await serverRequest<WorktreeDeviceConfig>(
+          entry.endpoint,
+          'GET',
+          `/worktrees/config?${new URLSearchParams({ deviceId: entry.deviceId })}`,
+          undefined,
+          AbortSignal.timeout(4_000),
+        ).catch(() => null);
+        if (config) defaultWorktreeRoot = config.defaultRoot;
+      }
+    }
+  } catch {
+    connected = false;
+  }
+  return {
+    id: entry.deviceId,
+    name,
+    platform,
+    mode: entry.mode ?? 'device',
+    url: entry.endpoint.url,
+    permission: entry.permission,
+    connected,
+    defaultWorktreeRoot,
+    repoRoots: entry.repoRoots ?? {},
+  };
+}
 const interactiveTerminals = new InteractiveTerminals(event => {
   if (window && !window.isDestroyed()) window.webContents.send('desktop:terminal:data', event);
 });
@@ -468,13 +577,169 @@ function registerDesktopApi(): void {
       path: projectRepositoryPathSchema,
       environment: z.enum(['local', 'worktree']),
       baseRef: z.string().trim().min(1).max(1024).optional(),
+      branchName: z.string().trim().min(1).max(500).optional(),
+      worktreePath: projectRepositoryPathSchema.optional(),
+      reusePath: projectRepositoryPathSchema.optional(),
+      deviceId: z.string().min(1).max(200).optional(),
+      mode: z.enum(['create', 'reuse']).optional(),
+      projectId: z.string().max(1000).nullable().optional(),
     }).strict().parse(raw);
-    return prepareTaskWorkspace(
-      input.path,
-      input.environment,
-      join(app.getPath('userData'), 'worktrees'),
-      input.baseRef,
+    if (input.environment === 'local') {
+      return { cwd: input.path, branch: null, deviceId: input.deviceId ?? 'local' };
+    }
+    try {
+      const local = await connectedServer();
+      const created = await requestForDevice<WorktreeCreateResult>(local, deviceRegistry, {
+        method: 'POST',
+        path: '/worktrees',
+        deviceId: input.deviceId,
+        body: {
+          repoPath: input.path,
+          mode: input.mode ?? (input.reusePath ? 'reuse' : 'create'),
+          ...(input.baseRef ? { baseRef: input.baseRef } : {}),
+          ...(input.branchName ? { branchName: input.branchName } : {}),
+          ...(input.worktreePath ? { worktreePath: input.worktreePath } : {}),
+          ...(input.reusePath ? { reusePath: input.reusePath } : {}),
+          ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+        },
+      });
+      return {
+        cwd: created.worktree.path,
+        branch: created.worktree.branch,
+        deviceId: created.worktree.device.id,
+        reused: created.reused,
+      };
+    } catch (cause) {
+      if (input.deviceId && input.deviceId !== 'local') throw cause;
+      // Fallback only if local server is not yet connected
+      if (cause instanceof Error && cause.message.includes('Connect the desktop before requesting server data')) {
+        return prepareTaskWorkspace(
+          input.path,
+          input.environment,
+          join(app.getPath('userData'), 'worktrees'),
+          input.baseRef,
+          {
+            branchName: input.branchName,
+            worktreePath: input.worktreePath,
+            reusePath: input.reusePath,
+          },
+        );
+      }
+      throw cause;
+    }
+  });
+  ipcMain.handle('desktop:devices:list', async (event) => {
+    assertSender(event);
+    const local = await connectedServer();
+    const localConfig = await serverRequest<WorktreeDeviceConfig>(local, 'GET', '/worktrees/config').catch(() => null);
+    const localDevice: RemoteDeviceSummary = {
+      id: 'local',
+      name: localConfig?.deviceName ?? hostname(),
+      platform: localConfig?.platform ?? process.platform,
+      mode: 'local',
+      permission: 'allow',
+      connected: true,
+      defaultWorktreeRoot: localConfig?.defaultRoot ?? join(dataDir, 'worktrees'),
+      repoRoots: {},
+    };
+    const remotes = await Promise.all(deviceRegistry.list().map(probeRemoteDeviceSummary));
+    return [localDevice, ...remotes];
+  });
+  ipcMain.handle('desktop:devices:register', async (event, raw: unknown) => {
+    assertSender(event);
+    const input = z.object({
+      id: z.string().trim().min(1).max(200).optional(),
+      name: z.string().trim().min(1).max(500),
+      url: z.string().trim().min(1).max(2048),
+      token: z.string().trim().min(32).max(2048),
+      platform: z.string().trim().min(1).max(100).optional(),
+      permission: z.enum(['allow', 'deny']).default('allow'),
+      repoRoots: z.record(z.string(), z.string()).default({}),
+    }).strict().parse(raw);
+    const normalizedUrl = input.url.replace(/\/$/, '');
+    const parsedEndpoint = remoteEndpointSchema.parse({ url: normalizedUrl, token: input.token, pid: 0 });
+    let detectedId = input.id;
+    let detectedName = input.name;
+    let detectedPlatform = input.platform ?? 'unknown';
+    try {
+      const health = await fetch(`${normalizedUrl}/health`, { signal: AbortSignal.timeout(5_000) });
+      if (health.ok) {
+        const data = await health.json() as { device?: { id?: string; name?: string; platform?: string } };
+        if (!detectedId && data.device?.id && data.device.id !== 'local') detectedId = data.device.id;
+        if (data.device?.platform && !input.platform) detectedPlatform = data.device.platform;
+        if (data.device?.name && !input.name.trim()) detectedName = data.device.name;
+      }
+    } catch {
+      // Allow registering offline devices so user can configure them beforehand.
+    }
+    const deviceId = detectedId && detectedId !== 'local' ? detectedId : `device-${randomUUID().slice(0, 8)}`;
+    const entry: RegisteredDeviceEndpoint = {
+      deviceId,
+      name: detectedName,
+      platform: detectedPlatform,
+      mode: 'device',
+      endpoint: { ...parsedEndpoint, url: normalizedUrl },
+      permission: input.permission,
+      repoRoots: input.repoRoots,
+    };
+    deviceRegistry.set(entry);
+    await savePersistedRemoteDevices();
+    return probeRemoteDeviceSummary(entry);
+  });
+  ipcMain.handle('desktop:devices:remove', async (event, raw: unknown) => {
+    assertSender(event);
+    const deviceId = z.string().min(1).max(200).parse(raw);
+    if (deviceId === 'local') throw new Error('Cannot remove the local device');
+    deviceRegistry.delete(deviceId);
+    await savePersistedRemoteDevices();
+  });
+  ipcMain.handle('desktop:worktree:list-all', async (event, raw: unknown) => {
+    assertSender(event);
+    const repoPaths = z.array(projectRepositoryPathSchema).max(200).default([]).parse(raw);
+    const local = await connectedServer();
+    const localWorktrees = await serverRequest<WorktreeSummary[]>(
+      local,
+      'POST',
+      '/worktrees/list',
+      { repoPaths },
     );
+    const remoteResults = await Promise.all(
+      deviceRegistry.list()
+        .filter(entry => entry.permission === 'allow')
+        .map(async (entry) => {
+          try {
+            const remoteSeeds = Object.values(entry.repoRoots ?? {}).filter(Boolean);
+            return await serverRequest<WorktreeSummary[]>(
+              entry.endpoint,
+              'POST',
+              '/worktrees/list',
+              { repoPaths: remoteSeeds, deviceId: entry.deviceId },
+              AbortSignal.timeout(8_000),
+            );
+          } catch {
+            return [] as WorktreeSummary[];
+          }
+        }),
+    );
+    return [...localWorktrees, ...remoteResults.flat()];
+  });
+  ipcMain.handle('desktop:worktree:sync', async (event, raw: unknown) => {
+    assertSender(event);
+    const input = z.object({
+      sourceDeviceId: z.string().min(1).max(200),
+      sourcePath: projectRepositoryPathSchema,
+      targetDeviceId: z.string().min(1).max(200),
+      targetRepoPath: projectRepositoryPathSchema,
+      strategy: z.enum(['commit', 'patch']),
+      baseRef: z.string().trim().min(1).max(500).optional(),
+      targetBranch: z.string().trim().min(1).max(500).optional(),
+      targetWorktreePath: projectRepositoryPathSchema.optional(),
+      reuseTargetPath: projectRepositoryPathSchema.optional(),
+      includeUntracked: z.boolean().optional(),
+      verifyCommand: z.string().trim().min(1).max(16_000).optional(),
+      verifyTimeoutMs: z.number().int().min(1_000).max(300_000).optional(),
+    }).strict().parse(raw);
+    return orchestrateCrossDeviceSync(await connectedServer(), deviceRegistry, input);
   });
   ipcMain.handle('desktop:github-inbox', async (event, raw: unknown) => {
     assertSender(event);
@@ -1062,6 +1327,7 @@ else {
     startupConnection = connectDesktopServer();
     void startupConnection.catch(() => {});
     void desktopIdentity().catch(() => {});
+    void loadPersistedRemoteDevices().catch(() => {});
     browserAgentBridge = new BrowserAgentBridge(
       ensureBrowserCdpController(),
       join(dataDir, 'browser-bridge.json'),

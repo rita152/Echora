@@ -21,6 +21,7 @@ import { buildSlashCommandCatalog, discoverSlashCommands, type RuntimeCommandSna
 import { HttpError, errorMessage } from './errors.js';
 import { Store } from './store.js';
 import { resolveExistingDirectory } from './workspace.js';
+import { isSameGitRepository } from './worktree.js';
 import { WorkerClient, WorkerExitError, WorkerTaskInterruptedError } from './worker-client.js';
 import { isSessionUsageEvent } from './worker-protocol.js';
 
@@ -32,7 +33,7 @@ export type RuntimeToolRequestHandler = (
     sessionKind: SessionRecord['kind'];
     clientId: string;
   },
-  tool: 'schedule',
+  tool: 'schedule' | 'worktree_worker',
   args: Record<string, unknown>,
 ) => Promise<unknown>;
 
@@ -96,7 +97,12 @@ export class Runtime {
       if (details.parentSessionId === null) throw new HttpError(400, 'Side chats and workers require a parent orchestrator');
       const parent = this.getSession(details.parentSessionId);
       if (parent.kind !== 'orchestrator') throw new HttpError(400, 'Parent session must be an orchestrator');
-      if (parent.cwd !== directory) throw new HttpError(400, 'Child sessions must use the parent working directory');
+      if (parent.cwd !== directory) {
+        const allowWorktreeBinding = details.kind === 'worker' && await isSameGitRepository(parent.cwd, directory);
+        if (!allowWorktreeBinding) {
+          throw new HttpError(400, 'Child sessions must use the parent working directory');
+        }
+      }
       model ??= parent.model;
       preferences.modelOverride ??= parent.modelOverride;
       preferences.thinkingLevel ??= parent.thinkingLevel ?? undefined;
@@ -119,6 +125,54 @@ export class Runtime {
 
   submit(sessionId: string, clientId: string, kind: TaskKind, text: string, images: TaskImage[] = []): TaskRecord {
     if (this.getSession(sessionId).kind === 'worker') throw new HttpError(403, 'Worker sessions are read-only');
+    return this.enqueueTask(sessionId, clientId, kind, text, images);
+  }
+
+  /** Orchestrator-authorized dispatch into a parallel worker bound to an isolated worktree. */
+  dispatchToWorker(
+    orchestratorSessionId: string,
+    workerSessionId: string,
+    clientId: string,
+    text: string,
+    images: TaskImage[] = [],
+  ): TaskRecord {
+    const parent = this.getSession(orchestratorSessionId);
+    if (parent.kind !== 'orchestrator') {
+      throw new HttpError(403, 'Only orchestrator sessions can dispatch work to workers');
+    }
+    const worker = this.getSession(workerSessionId);
+    if (worker.kind !== 'worker' || worker.parentSessionId !== parent.id) {
+      throw new HttpError(404, 'Target worker session does not belong to this orchestrator');
+    }
+    const task = this.enqueueTask(worker.id, clientId, 'prompt', text, images);
+    this.publish(parent.id, null, 'worker.dispatched', {
+      workerSessionId: worker.id,
+      workerTitle: worker.title,
+      workerCwd: worker.cwd,
+      taskId: task.id,
+      prompt: text,
+    });
+    return task;
+  }
+
+  async abortWorkerTasks(orchestratorSessionId: string, workerSessionId: string): Promise<TaskRecord[]> {
+    const parent = this.getSession(orchestratorSessionId);
+    if (parent.kind !== 'orchestrator') {
+      throw new HttpError(403, 'Only orchestrator sessions can stop workers');
+    }
+    const worker = this.getSession(workerSessionId);
+    if (worker.kind !== 'worker' || worker.parentSessionId !== parent.id) {
+      throw new HttpError(404, 'Target worker session does not belong to this orchestrator');
+    }
+    const pending = this.store.listTasks(worker.id).filter(t => t.status === 'queued' || t.status === 'running');
+    const results: TaskRecord[] = [];
+    for (const task of pending) {
+      results.push(await this.abort(task.id));
+    }
+    return results;
+  }
+
+  private enqueueTask(sessionId: string, clientId: string, kind: TaskKind, text: string, images: TaskImage[] = []): TaskRecord {
     if (this.closing) throw new HttpError(503, 'Server is shutting down');
     const task: TaskRecord = {
       id: randomUUID(), sessionId, clientId, kind, text, status: 'queued', error: null,
@@ -347,6 +401,21 @@ export class Runtime {
     }
     this.events.emit(task.sessionId, event);
     this.globalEvents.emit('event', event);
+    if (status !== 'running') {
+      const ownerSession = this.store.getSession(task.sessionId);
+      if (ownerSession?.kind === 'worker' && ownerSession.parentSessionId && this.store.getSession(ownerSession.parentSessionId)) {
+        const summary = this.store.latestAssistantSummaryForTask(ownerSession.id, task.id);
+        this.publish(ownerSession.parentSessionId, null, 'worker.task_finished', {
+          workerSessionId: ownerSession.id,
+          workerTitle: ownerSession.title,
+          workerCwd: ownerSession.cwd,
+          taskId: task.id,
+          status,
+          error,
+          summary,
+        });
+      }
+    }
     return event.data as TaskRecord;
   }
 
@@ -378,6 +447,7 @@ export class Runtime {
         agentDir: this.agentDir,
         browserBridgePath: join(this.dataDir, 'browser-bridge.json'),
         enableScheduleTool: this.toolRequestHandler !== null,
+        enableWorktreeWorkerTool: this.toolRequestHandler !== null && session.kind === 'orchestrator',
         model: pendingModel ? null : session.model,
         thinkingLevel: pendingModel ? undefined : session.thinkingLevel ?? undefined,
         hasHistory: this.store.hasSessionHistory(sessionId),

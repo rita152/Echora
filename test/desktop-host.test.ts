@@ -41,7 +41,13 @@ test('desktop boundary permits supported API routes and rejects alternate origin
     '/github/issue?cwd=%2Ftmp%2Fproject&number=7', '/github/comment', '/github/review/submit',
     '/github/review/reply', '/github/review/thread', '/github/review/request',
     '/github/links?cwd=%2Ftmp%2Fproject', `/sessions/${sessionId}/environment`,
-    `/sessions/${sessionId}/github/links`, `/sessions/${sessionId}/github/links/link-1/unlink`]) {
+    `/sessions/${sessionId}/github/links`, `/sessions/${sessionId}/github/links/link-1/unlink`,
+    '/worktrees', '/worktrees/config', '/worktrees/refs?cwd=%2Ftmp%2Fproject', '/worktrees/list',
+    '/worktrees/inspect?path=%2Ftmp%2Fwt', '/worktrees/diff?path=%2Ftmp%2Fwt&scope=uncommitted',
+    '/worktrees/commit', '/worktrees/merge', '/worktrees/retention', '/worktrees/remove',
+    '/worktrees/sync/export', '/worktrees/sync/import', '/worktrees/sync/verify', '/worktrees/sync/records',
+    `/sessions/${sessionId}/workers`, `/sessions/${sessionId}/workers/batch`,
+    `/sessions/${sessionId}/workers/${sessionId}/stop`, `/sessions/${sessionId}/workers/${sessionId}/collect`]) {
     assert.equal(desktopRequestSchema.safeParse({ method: 'GET', path }).success, true, path);
   }
   for (const path of ['https://example.com/sessions', '//example.com/sessions', '/shutdown', '/sessions/../shutdown', '/sessions\\..\\shutdown']) {

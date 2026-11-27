@@ -12,6 +12,11 @@ export async function prepareTaskWorkspace(
   environment: 'local' | 'worktree',
   worktreeRoot: string,
   baseRef = 'HEAD',
+  options?: {
+    branchName?: string;
+    worktreePath?: string;
+    reusePath?: string;
+  },
 ): Promise<TaskWorkspace> {
   if (environment === 'local') return { cwd: projectPath, branch: null };
   let root: string;
@@ -25,10 +30,16 @@ export async function prepareTaskWorkspace(
     throw error;
   }
   if (!root) throw new Error('Worktree mode requires a Git project.');
+  if (options?.reusePath) {
+    const branch = (await run('git', ['-C', options.reusePath, 'symbolic-ref', '--quiet', '--short', 'HEAD'], {
+      timeout: 5_000,
+    }).then(r => r.stdout.trim() || null).catch(() => null));
+    return { cwd: options.reusePath, branch, reused: true };
+  }
   const id = randomUUID().slice(0, 8);
-  const branch = `echora/task-${id}`;
+  const branch = options?.branchName?.trim() || `echora/task-${id}`;
   const projectName = basename(root).replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'project';
-  const cwd = join(worktreeRoot, `${projectName}-${id}`);
+  const cwd = options?.worktreePath?.trim() || join(worktreeRoot, `${projectName}-${id}`);
   await mkdir(worktreeRoot, { recursive: true, mode: 0o700 });
   try {
     await run('git', ['-C', root, 'worktree', 'add', '-b', branch, cwd, baseRef], {

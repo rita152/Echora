@@ -9,11 +9,32 @@ import {
   type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
-import type { ProjectBranchContext } from '../desktop/contracts.js';
+import type {
+  ProjectBranchContext,
+  RemoteDeviceSummary,
+  WorktreeRefsSnapshot,
+  WorktreeSummary,
+} from '../desktop/contracts.js';
 import type { SidebarProject } from './sidebar-state';
 import { Icon } from './Icon';
 import { moveMenuFocus, trapDialogTab } from './focus';
 import './home-context.css';
+
+export interface HomeWorktreeDraft {
+  mode: 'create' | 'reuse';
+  baseRef: string;
+  branchName: string;
+  worktreePath: string;
+  reusePath: string;
+}
+
+export const defaultHomeWorktreeDraft: HomeWorktreeDraft = {
+  mode: 'create',
+  baseRef: '',
+  branchName: '',
+  worktreePath: '',
+  reusePath: '',
+};
 
 type OpenMenu = 'device' | 'project' | 'more';
 type MenuPosition = { left: number; top: number; origin: 'bottom left' | 'bottom right' };
@@ -25,11 +46,20 @@ const TOOLTIP_GAP = 6;
 
 type HomeContextBarProps = {
   deviceLabel: string;
+  devices?: readonly RemoteDeviceSummary[];
+  selectedDeviceId?: string;
+  onSelectDevice?(deviceId: string): void;
   project: SidebarProject | null;
   projectlessDirectoryName?: string | null;
   projects: readonly SidebarProject[];
   branchContext: ProjectBranchContext | null;
   worktreeEnabled: boolean;
+  worktreeDraft?: HomeWorktreeDraft;
+  onWorktreeDraftChange?(draft: HomeWorktreeDraft): void;
+  existingWorktrees?: readonly WorktreeSummary[];
+  gitRefs?: WorktreeRefsSnapshot | null;
+  defaultWorktreeRoot?: string | null;
+  onOpenWorktreeManager?(): void;
   onSelectProject(project: SidebarProject | null): void;
   onCreateProject(): void;
   onCheckoutBranch(branch: string, create: boolean): Promise<void>;
@@ -52,11 +82,20 @@ function focusableOptions(menu: HTMLElement | null): HTMLElement[] {
 
 export function HomeContextBar({
   deviceLabel,
+  devices = [],
+  selectedDeviceId = 'local',
+  onSelectDevice,
   project,
   projectlessDirectoryName = null,
   projects,
   branchContext,
   worktreeEnabled,
+  worktreeDraft = defaultHomeWorktreeDraft,
+  onWorktreeDraftChange,
+  existingWorktrees = [],
+  gitRefs = null,
+  defaultWorktreeRoot = null,
+  onOpenWorktreeManager,
   onSelectProject,
   onCreateProject,
   onCheckoutBranch,
@@ -107,7 +146,24 @@ export function HomeContextBar({
       ? projects.filter(item => item.name.toLocaleLowerCase().includes(normalized))
       : projects;
   }, [projects, query]);
-  const deviceVisible = deviceLabel.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
+  const deviceOptions = useMemo(() => {
+    const base = devices.length > 0
+      ? devices.map(d => ({
+          id: d.id,
+          label: d.mode === 'local' ? deviceLabel : `${d.name} (${d.platform})`,
+          connected: d.connected,
+        }))
+      : [{ id: 'local', label: deviceLabel, connected: true }];
+    const normalized = query.trim().toLocaleLowerCase();
+    return normalized
+      ? base.filter(item => item.label.toLocaleLowerCase().includes(normalized) || item.id.toLocaleLowerCase().includes(normalized))
+      : base;
+  }, [devices, deviceLabel, query]);
+  const selectedDeviceDisplay = useMemo(() => {
+    const found = devices.find(d => d.id === selectedDeviceId);
+    if (!found || found.mode === 'local') return deviceLabel;
+    return found.name;
+  }, [devices, selectedDeviceId, deviceLabel]);
   const filteredBranches = useMemo(() => {
     const normalized = branchQuery.trim().toLocaleLowerCase();
     return branchContext?.branches.filter(branchName =>
@@ -270,7 +326,7 @@ export function HomeContextBar({
       observer.disconnect();
       scroller?.removeEventListener('scroll', updatePosition);
     };
-  }, [openMenu, query, filteredProjects.length, project?.id]);
+  }, [openMenu, query, filteredProjects.length, project?.id, worktreeEnabled, worktreeDraft.mode]);
 
   useLayoutEffect(() => {
     if (!branchOpen || !branchMenu.current || !menu.current || !position) return;
@@ -350,21 +406,30 @@ export function HomeContextBar({
         />
       </label>
       <div className="home-context-separator" />
-      {deviceVisible ? (
-        <button
-          type="button"
-          className="home-context-menu-item"
-          role="menuitemradio"
-          aria-checked="true"
-          data-home-menu-option
-          onClick={() => close()}
-        >
-          <span className="home-context-menu-item-main">
-            <Icon name="home-device" />
-            <span className="truncate">{deviceLabel}</span>
-          </span>
-          <Icon name="home-check" />
-        </button>
+      {deviceOptions.length > 0 ? (
+        deviceOptions.map(deviceOption => {
+          const checked = deviceOption.id === selectedDeviceId;
+          return (
+            <button
+              key={deviceOption.id}
+              type="button"
+              className="home-context-menu-item"
+              role="menuitemradio"
+              aria-checked={checked}
+              data-home-menu-option
+              onClick={() => {
+                onSelectDevice?.(deviceOption.id);
+                close();
+              }}
+            >
+              <span className="home-context-menu-item-main">
+                <Icon name="home-device" />
+                <span className="truncate">{deviceOption.label}</span>
+              </span>
+              {checked && <Icon name="home-check" />}
+            </button>
+          );
+        })
       ) : (
         <div className="home-context-menu-empty" role="status">没有匹配的位置</div>
       )}
@@ -503,6 +568,122 @@ export function HomeContextBar({
           <span aria-hidden="true" />
         </button>
       </div>
+      {worktreeEnabled && onWorktreeDraftChange && (
+        <div className="home-worktree-options" aria-label="工作树高级选项">
+          <div className="home-worktree-mode-tabs" role="tablist" aria-label="工作树模式">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={worktreeDraft.mode === 'create'}
+              className={worktreeDraft.mode === 'create' ? 'is-active' : ''}
+              onClick={() => onWorktreeDraftChange({ ...worktreeDraft, mode: 'create' })}
+            >
+              新建工作树
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={worktreeDraft.mode === 'reuse'}
+              className={worktreeDraft.mode === 'reuse' ? 'is-active' : ''}
+              onClick={() => onWorktreeDraftChange({
+                ...worktreeDraft,
+                mode: 'reuse',
+                reusePath: worktreeDraft.reusePath || existingWorktrees.find(w => !w.isMain)?.path || existingWorktrees[0]?.path || '',
+              })}
+            >
+              复用已有 ({existingWorktrees.length})
+            </button>
+          </div>
+          {worktreeDraft.mode === 'reuse' ? (
+            <label className="home-worktree-field">
+              <span>选择已有工作树</span>
+              <select
+                aria-label="选择已有工作树"
+                value={worktreeDraft.reusePath}
+                onChange={event => onWorktreeDraftChange({ ...worktreeDraft, reusePath: event.target.value })}
+              >
+                {existingWorktrees.length === 0 && <option value="">暂无可用工作树</option>}
+                {existingWorktrees.map(wt => (
+                  <option key={wt.path} value={wt.path}>
+                    {wt.branch ?? wt.head?.slice(0, 8) ?? 'detached'}{wt.isMain ? ' (主)' : ''} — {wt.path}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <>
+              <label className="home-worktree-field">
+                <span>基准分支或 Commit</span>
+                <input
+                  type="text"
+                  list={`${menuId}-wt-refs`}
+                  aria-label="基准分支或 Commit"
+                  placeholder={activeBranch ? `默认：${activeBranch}` : '默认：HEAD'}
+                  value={worktreeDraft.baseRef}
+                  onChange={event => onWorktreeDraftChange({ ...worktreeDraft, baseRef: event.target.value })}
+                />
+                <datalist id={`${menuId}-wt-refs`}>
+                  {(gitRefs?.branches ?? []).map(ref => (
+                    <option key={`b:${ref.name}`} value={ref.name}>{ref.name} ({ref.commit})</option>
+                  ))}
+                  {(gitRefs?.commits ?? []).slice(0, 12).map(commit => (
+                    <option key={`c:${commit.commit}`} value={commit.commit.slice(0, 12)}>
+                      {commit.name} {commit.subject ?? ''}
+                    </option>
+                  ))}
+                </datalist>
+              </label>
+              <label className="home-worktree-field">
+                <span>自定义分支名（可选）</span>
+                <input
+                  type="text"
+                  aria-label="自定义分支名"
+                  placeholder="留空自动生成 echora/task-..."
+                  value={worktreeDraft.branchName}
+                  onChange={event => onWorktreeDraftChange({ ...worktreeDraft, branchName: event.target.value })}
+                />
+              </label>
+              <label className="home-worktree-field">
+                <span>完整 Worktree 目录（可选）</span>
+                <div className="home-worktree-path-row">
+                  <input
+                    type="text"
+                    aria-label="Worktree 完整目录"
+                    placeholder={defaultWorktreeRoot ? `默认根目录：${defaultWorktreeRoot}` : '使用设备默认根目录'}
+                    value={worktreeDraft.worktreePath}
+                    onChange={event => onWorktreeDraftChange({ ...worktreeDraft, worktreePath: event.target.value })}
+                  />
+                  {selectedDeviceId === 'local' && (
+                    <button
+                      type="button"
+                      className="home-worktree-browse"
+                      onClick={async () => {
+                        const chosen = await window.echora.chooseDirectory();
+                        if (chosen) onWorktreeDraftChange({ ...worktreeDraft, worktreePath: chosen });
+                      }}
+                    >
+                      选择
+                    </button>
+                  )}
+                </div>
+              </label>
+            </>
+          )}
+          {onOpenWorktreeManager && (
+            <button
+              type="button"
+              className="home-worktree-browse"
+              style={{ width: '100%', padding: '5px 8px', textAlign: 'center' }}
+              onClick={() => {
+                close(false);
+                onOpenWorktreeManager();
+              }}
+            >
+              管理工作树…
+            </button>
+          )}
+        </div>
+      )}
       <button
         ref={branchButton}
         type="button"
@@ -761,7 +942,7 @@ export function HomeContextBar({
                   onClick={() => open('device')}
                 >
                   <Icon name="home-device" />
-                  <span className="home-context-label">{deviceLabel}</span>
+                  <span className="home-context-label">{selectedDeviceDisplay}</span>
                 </button>
                 <span className="home-context-project-shell">
                   <button

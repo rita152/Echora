@@ -22,6 +22,12 @@ export interface NewTaskDraft {
   sendAsDraft: boolean;
   sendAsGoal: boolean;
   environment: 'local' | 'worktree';
+  deviceId?: string;
+  worktreeMode?: 'create' | 'reuse';
+  worktreeBaseRef?: string;
+  worktreeBranchName?: string;
+  worktreePath?: string;
+  worktreeReusePath?: string;
   permission: TaskPermission;
   model: string | null;
   modelLabel: string | null;
@@ -240,6 +246,12 @@ export function readNewTaskDraft(
       sendAsDraft: value.sendAsDraft === true,
       sendAsGoal: value.sendAsGoal === true && value.sendAsDraft !== true,
       environment: value.environment === 'worktree' ? 'worktree' : 'local',
+      ...(typeof value.deviceId === 'string' && value.deviceId ? { deviceId: value.deviceId } : {}),
+      ...(value.worktreeMode === 'reuse' || value.worktreeMode === 'create' ? { worktreeMode: value.worktreeMode } : {}),
+      ...(typeof value.worktreeBaseRef === 'string' ? { worktreeBaseRef: value.worktreeBaseRef } : {}),
+      ...(typeof value.worktreeBranchName === 'string' ? { worktreeBranchName: value.worktreeBranchName } : {}),
+      ...(typeof value.worktreePath === 'string' ? { worktreePath: value.worktreePath } : {}),
+      ...(typeof value.worktreeReusePath === 'string' ? { worktreeReusePath: value.worktreeReusePath } : {}),
       permission: value.permission === 'workspace' || value.permission === 'read-only'
         ? value.permission
         : 'full',

@@ -36,6 +36,7 @@ import {
 } from './schedule-expr.js';
 import type { Runtime } from './runtime.js';
 import type { Store } from './store.js';
+import type { WorktreeService } from './worktree.js';
 import { assertDeviceDirectoryAccess, type ServerDevicePolicy } from './workspace.js';
 
 const execFileAsync = promisify(execFile);
@@ -97,6 +98,7 @@ export interface SchedulerCallerContext {
 export interface SchedulerServiceOptions {
   dataDir: string;
   device: ServerDevicePolicy;
+  worktreeService?: WorktreeService;
   now?: () => Date;
 }
 
@@ -922,13 +924,26 @@ export class SchedulerService {
         let branch: string | null = null;
         if (schedule.workspaceMode === 'worktree') {
           logs.push(logEntry(`Creating isolated git worktree from ${effectiveCwd} (base=${schedule.worktreeBaseRef ?? 'HEAD'}).`));
-          const worktree = await createScheduledWorktree(
-            effectiveCwd,
-            join(this.options.dataDir, 'worktrees'),
-            schedule.worktreeBaseRef ?? 'HEAD',
-          );
-          effectiveCwd = worktree.cwd;
-          branch = worktree.branch;
+          if (this.options.worktreeService) {
+            const created = await this.options.worktreeService.createOrReuseWorktree({
+              repoPath: effectiveCwd,
+              mode: 'create',
+              baseRef: schedule.worktreeBaseRef ?? 'HEAD',
+              branchName: `echora/sched-${randomUUID().slice(0, 8)}`,
+              title: schedule.title,
+              projectId: schedule.projectId,
+            });
+            effectiveCwd = created.worktree.path;
+            branch = created.worktree.branch;
+          } else {
+            const worktree = await createScheduledWorktree(
+              effectiveCwd,
+              join(this.options.dataDir, 'worktrees'),
+              schedule.worktreeBaseRef ?? 'HEAD',
+            );
+            effectiveCwd = worktree.cwd;
+            branch = worktree.branch;
+          }
           logs.push(logEntry(`Created worktree ${effectiveCwd} on branch ${branch}.`));
         }
 

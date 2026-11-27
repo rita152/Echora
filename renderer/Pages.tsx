@@ -9,6 +9,7 @@ import type { SessionRecord } from '../src/domain.js';
 import type { DesktopBootstrap } from '../desktop/contracts.js';
 import { fontSizeRanges, readFontSize, type ThemeMode } from './theme';
 import { GitHubAccountPanel } from './GitHubAccountPanel';
+import { WorktreeSettingsPanel } from './WorktreeSettingsPanel';
 import { Icon } from './Icon';
 import { notifyCommandCatalogInvalidated } from './composer-commands';
 import './pages.css';
@@ -859,8 +860,9 @@ export function SettingsPage({
             ) : page === 'git' ? (
               <>
                 <GitHubAccountPanel />
+                <WorktreeSettingsPanel />
                 <div className="reference-state-card">
-                  Git 操作在当前项目目录执行，可在右侧 Diff 面板中查看工作区与暂存区改动。
+                  Git 操作在当前项目目录或选定 Worktree 目录执行，可在右侧 Diff 面板与工作树管理页中查看与提交改动。
                 </div>
               </>
             ) : (

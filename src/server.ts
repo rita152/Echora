@@ -20,6 +20,7 @@ import {
   scheduledTaskSourceSchema,
   scheduledTaskStatusSchema,
   thinkingLevelSchema,
+  worktreeSyncStrategySchema,
   type EventRecord,
   type ScheduleStreamEvent,
 } from './domain.js';
@@ -46,6 +47,7 @@ import { GitHubClient } from './github-client.js';
 import { GitHubCredentials } from './github-credentials.js';
 import { GitHubSyncService } from './github-sync.js';
 import { SchedulerService } from './scheduler.js';
+import { WorktreeService } from './worktree.js';
 import { SERVER_API_VERSION } from './server-protocol.js';
 
 async function installedSdkVersion(): Promise<string> {
@@ -243,9 +245,14 @@ export async function createServer(options: ServerOptions) {
       mode: serverDevice.mode,
     },
   });
+  const worktrees = new WorktreeService(store, runtime, {
+    dataDir,
+    device: serverDevice,
+  });
   const scheduler = new SchedulerService(store, runtime, {
     dataDir,
     device: serverDevice,
+    worktreeService: worktrees,
   });
   runtime.setToolRequestHandler((context, tool, args) => {
     if (tool === 'schedule') {
@@ -256,13 +263,20 @@ export async function createServer(options: ServerOptions) {
         clientId: context.clientId,
       }, args);
     }
+    if (tool === 'worktree_worker') {
+      return worktrees.handleWorkerToolCall({
+        callerSessionId: context.sessionId,
+        callerSessionKind: context.sessionKind,
+        clientId: context.clientId,
+      }, args);
+    }
     throw new HttpError(400, `Unknown built-in tool: ${tool}`);
   });
 
   app.addHook('onRequest', async (request) => {
     // Local HTTP is a privileged API: browser origins and arbitrary Host values cannot invoke it.
     if (request.headers.origin) throw new HttpError(403, 'Browser origins are not allowed');
-    if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(request.headers.host ?? '')) {
+    if (serverDevice.mode === 'local' && !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(request.headers.host ?? '')) {
       throw new HttpError(403, 'Only localhost requests are allowed');
     }
     if (request.url === '/health') return;
@@ -859,6 +873,276 @@ export async function createServer(options: ServerOptions) {
     return scheduler.getRun(z.uuid().parse(request.params.id), z.uuid().parse(request.params.runId));
   });
 
+  // Worktree management, parallel worker coordination, and cross-device sync APIs
+  app.get('/worktrees/config', async (request) => {
+    const query = z.object({ deviceId: deviceIdSchema.optional() }).strict().parse(request.query);
+    return worktrees.getConfig(query.deviceId);
+  });
+  app.patch('/worktrees/config', async (request) => {
+    const input = z.object({
+      deviceId: deviceIdSchema.optional(),
+      defaultRoot: z.string().max(32_768).nullable().optional(),
+      branchPrefix: z.string().trim().min(1).max(120).optional(),
+    }).strict().parse(request.body);
+    return worktrees.updateConfig(input);
+  });
+  app.get('/worktrees/refs', async (request) => {
+    const input = workspaceInput.strict().parse(request.query);
+    return worktrees.listRefs(input.cwd, input.deviceId);
+  });
+  app.get('/worktrees', async (request) => {
+    const query = z.object({
+      cwd: workspaceCwdSchema.optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.query);
+    return worktrees.listWorktrees(query.cwd ? [query.cwd] : [], query.deviceId);
+  });
+  app.post('/worktrees/list', async (request) => {
+    const input = z.object({
+      repoPaths: z.array(workspaceCwdSchema).max(200).optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body ?? {});
+    return worktrees.listWorktrees(input.repoPaths ?? [], input.deviceId);
+  });
+  app.get('/worktrees/inspect', async (request) => {
+    const query = z.object({
+      path: workspaceCwdSchema,
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.query);
+    return worktrees.inspectWorktree(query.path, query.deviceId);
+  });
+  app.post('/worktrees', async (request, reply) => {
+    const input = z.object({
+      repoPath: workspaceCwdSchema,
+      deviceId: deviceIdSchema.optional(),
+      mode: z.enum(['create', 'reuse']).default('create'),
+      baseRef: z.string().trim().min(1).max(500).optional(),
+      branchName: z.string().trim().min(1).max(500).optional(),
+      worktreePath: workspaceCwdSchema.optional(),
+      reusePath: workspaceCwdSchema.optional(),
+      reuseBranch: z.string().trim().min(1).max(500).optional(),
+      title: z.string().trim().max(200).nullable().optional(),
+      projectId: z.string().max(1000).nullable().optional(),
+      useExistingBranch: z.boolean().optional(),
+    }).strict().parse(request.body);
+    const created = await worktrees.createOrReuseWorktree(input);
+    return reply.code(201).send(created);
+  });
+  app.get('/worktrees/diff', async (request) => {
+    const query = z.object({
+      path: workspaceCwdSchema,
+      scope: z.enum(['uncommitted', 'unstaged', 'staged', 'base']).default('uncommitted'),
+      baseRef: z.string().trim().min(1).max(500).optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.query);
+    return worktrees.diffWorktree(query.path, query.scope, query.baseRef, query.deviceId);
+  });
+  app.post('/worktrees/commit', async (request) => {
+    const input = z.object({
+      path: workspaceCwdSchema,
+      message: z.string().trim().min(1).max(20_000),
+      files: z.array(z.string().min(1).max(32_768)).max(5_000).optional(),
+      stageAll: z.boolean().optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body);
+    return worktrees.commitWorktree(input.path, input.message, {
+      files: input.files,
+      stageAll: input.stageAll,
+      deviceId: input.deviceId,
+    });
+  });
+  app.post('/worktrees/merge', async (request) => {
+    const input = z.object({
+      path: workspaceCwdSchema,
+      targetBranch: z.string().trim().min(1).max(500),
+      strategy: z.enum(['merge', 'squash', 'rebase', 'ff-only']).default('merge'),
+      removeAfter: z.boolean().optional(),
+      deleteBranch: z.boolean().optional(),
+      commitMessage: z.string().trim().max(20_000).optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body);
+    return worktrees.mergeWorktree(input.path, input.targetBranch, input.strategy, {
+      removeAfter: input.removeAfter,
+      deleteBranch: input.deleteBranch,
+      commitMessage: input.commitMessage,
+      deviceId: input.deviceId,
+    });
+  });
+  app.patch('/worktrees/retention', async (request) => {
+    const input = z.object({
+      path: workspaceCwdSchema,
+      retained: z.boolean(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body);
+    return worktrees.setRetention(input.path, input.retained, input.deviceId);
+  });
+  app.post('/worktrees/remove', async (request) => {
+    const input = z.object({
+      path: workspaceCwdSchema,
+      force: z.boolean().optional(),
+      deleteBranch: z.boolean().optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body);
+    return worktrees.removeWorktree(input.path, {
+      force: input.force,
+      deleteBranch: input.deleteBranch,
+      deviceId: input.deviceId,
+    });
+  });
+  app.post('/worktrees/sync/export', async (request) => {
+    const input = z.object({
+      path: workspaceCwdSchema,
+      strategy: worktreeSyncStrategySchema,
+      baseRef: z.string().trim().min(1).max(500).optional(),
+      includeUntracked: z.boolean().optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body);
+    return worktrees.exportSyncPayload(input.path, {
+      strategy: input.strategy,
+      baseRef: input.baseRef,
+      includeUntracked: input.includeUntracked,
+      deviceId: input.deviceId,
+    });
+  });
+  app.post('/worktrees/sync/import', { bodyLimit: 48 * 1024 * 1024 }, async (request) => {
+    const syncPayloadSchema = z.object({
+      strategy: worktreeSyncStrategySchema,
+      sourceDevice: z.object({
+        id: identifier,
+        name: z.string().min(1).max(500),
+        platform: z.string().min(1).max(100),
+        mode: z.enum(['local', 'device']),
+      }).strict(),
+      repoRoot: z.string().min(1).max(32_768),
+      repoLabel: z.string().min(1).max(500),
+      worktreePath: z.string().min(1).max(32_768),
+      branch: z.string().max(500).nullable(),
+      baseRef: z.string().max(500).nullable(),
+      baseCommit: z.string().min(4).max(128),
+      headCommit: z.string().min(4).max(128),
+      headSubject: z.string().max(2000).nullable(),
+      dirty: z.boolean(),
+      bundleBase64: z.string().max(36 * 1024 * 1024).nullable(),
+      bundleRef: z.string().max(500).nullable(),
+      patch: z.string().max(8 * 1024 * 1024).nullable(),
+      untrackedFiles: z.array(z.object({
+        path: z.string().min(1).max(32_768),
+        contentBase64: z.string().max(8 * 1024 * 1024),
+      }).strict()).max(200),
+      createdAt: z.string().min(1).max(100),
+    }).strict();
+    const input = z.object({
+      repoPath: workspaceCwdSchema,
+      payload: syncPayloadSchema,
+      targetBranch: z.string().trim().min(1).max(500).optional(),
+      worktreePath: workspaceCwdSchema.optional(),
+      reusePath: workspaceCwdSchema.optional(),
+      projectId: z.string().max(1000).nullable().optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body);
+    return worktrees.importSyncPayload(input.repoPath, input.payload, {
+      targetBranch: input.targetBranch,
+      worktreePath: input.worktreePath,
+      reusePath: input.reusePath,
+      projectId: input.projectId,
+      deviceId: input.deviceId,
+    });
+  });
+  app.post('/worktrees/sync/verify', async (request) => {
+    const input = z.object({
+      path: workspaceCwdSchema,
+      command: z.string().trim().min(1).max(16_000),
+      timeoutMs: z.number().int().min(1_000).max(300_000).optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body);
+    return worktrees.verifyWorktree(input.path, input.command, {
+      timeoutMs: input.timeoutMs,
+      deviceId: input.deviceId,
+    });
+  });
+  app.get('/worktrees/sync/records', async (request) => {
+    const query = z.object({
+      sourcePath: z.string().max(32_768).optional(),
+      commit: z.string().max(128).optional(),
+      limit: z.coerce.number().int().min(1).max(200).default(50),
+    }).strict().parse(request.query);
+    return worktrees.listSyncRecords(query);
+  });
+  app.post('/worktrees/sync/records', async (request, reply) => {
+    const input = z.object({
+      id: z.uuid().optional(),
+      strategy: worktreeSyncStrategySchema,
+      sourceDeviceId: identifier,
+      sourceDeviceName: z.string().min(1).max(500),
+      sourcePlatform: z.string().min(1).max(100),
+      sourcePath: z.string().min(1).max(32_768),
+      sourceBranch: z.string().max(500).nullable(),
+      sourceCommit: z.string().min(1).max(128),
+      targetDeviceId: identifier,
+      targetDeviceName: z.string().min(1).max(500),
+      targetPlatform: z.string().min(1).max(100),
+      targetRepoRoot: z.string().min(1).max(32_768),
+      targetPath: z.string().min(1).max(32_768),
+      targetBranch: z.string().max(500).nullable(),
+      targetCommit: z.string().min(1).max(128),
+      exactCommitMatch: z.boolean(),
+      verifyCommand: z.string().max(16_000).nullable(),
+      verifyStatus: z.enum(['none', 'passed', 'failed', 'timed_out']),
+      verifyExitCode: z.number().int().nullable(),
+      verifyStdout: z.string().max(262_144).nullable(),
+      verifyStderr: z.string().max(262_144).nullable(),
+      status: z.enum(['synced', 'verified', 'failed']),
+      error: z.string().max(10_000).nullable(),
+      createdAt: z.string().min(1).max(100),
+      finishedAt: z.string().max(100).nullable(),
+    }).strict().parse(request.body);
+    return reply.code(201).send(worktrees.recordSync(input));
+  });
+
+  // Parallel worktree worker routes on orchestrator sessions
+  app.get<{ Params: { id: string } }>('/sessions/:id/workers', async (request) => {
+    return worktrees.listParallelWorkers(request.params.id);
+  });
+  const spawnWorkerBody = z.object({
+    title: z.string().trim().min(1).max(200).optional(),
+    prompt: z.string().trim().min(1).max(1_000_000),
+    clientId: identifier,
+    worktreeMode: z.enum(['create', 'reuse']).default('create'),
+    baseRef: z.string().trim().min(1).max(500).optional(),
+    branchName: z.string().trim().min(1).max(500).optional(),
+    worktreePath: workspaceCwdSchema.optional(),
+    reusePath: workspaceCwdSchema.optional(),
+    model: z.object({ provider: identifier, modelId: identifier }).nullable().optional(),
+    thinkingLevel: thinkingLevelSchema.optional(),
+    projectId: z.string().max(1000).nullable().optional(),
+  }).strict();
+  app.post<{ Params: { id: string } }>('/sessions/:id/workers', async (request, reply) => {
+    const input = spawnWorkerBody.parse(request.body);
+    const created = await worktrees.spawnParallelWorker(request.params.id, input);
+    return reply.code(201).send(created);
+  });
+  app.post<{ Params: { id: string } }>('/sessions/:id/workers/batch', async (request, reply) => {
+    const itemSchema = spawnWorkerBody.omit({ clientId: true });
+    const input = z.object({
+      clientId: identifier,
+      workers: z.array(itemSchema).min(1).max(16),
+    }).strict().parse(request.body);
+    const results = await Promise.all(input.workers.map(worker =>
+      worktrees.spawnParallelWorker(request.params.id, { ...worker, clientId: input.clientId })));
+    return reply.code(201).send({ workers: results });
+  });
+  app.post<{ Params: { id: string; workerId: string } }>('/sessions/:id/workers/:workerId/stop', async (request) => {
+    const abortedTasks = await runtime.abortWorkerTasks(request.params.id, request.params.workerId);
+    return { workerSessionId: request.params.workerId, abortedTasks };
+  });
+  app.post<{ Params: { id: string; workerId: string } }>('/sessions/:id/workers/:workerId/collect', async (request) => {
+    const input = z.object({
+      handoffToOrchestrator: z.boolean().optional(),
+      clientId: identifier.optional(),
+    }).strict().parse(request.body ?? {});
+    return worktrees.collectWorkerResult(request.params.id, request.params.workerId, input);
+  });
+
   app.addHook('preClose', async () => {
     for (const close of streams) close();
     await Promise.all([scheduler.close(), accounts.close(), terminals.close(), runtime.close(), githubSync.close()]);
@@ -870,5 +1154,5 @@ export async function createServer(options: ServerOptions) {
   runtime.start();
   githubSync.start();
   scheduler.start();
-  return { app, store, runtime, scheduler, token, githubCredentials, githubClient, githubSync };
+  return { app, store, runtime, scheduler, worktrees, token, githubCredentials, githubClient, githubSync };
 }

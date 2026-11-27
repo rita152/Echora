@@ -20,6 +20,7 @@ import { defaultContinuePrompt, type ModelSelection, type PiThinkingLevel } from
 import { errorMessage } from './errors.js';
 import { createBrowserToolDefinition } from './browser-tool.js';
 import { createScheduleToolDefinition } from './schedule-tool.js';
+import { createWorktreeWorkerToolDefinition } from './worktree-worker-tool.js';
 import type { ParentCommand, SessionUsageEvent, WorkerConfig, WorkerMessage } from './worker-protocol.js';
 
 interface ActiveTask {
@@ -43,9 +44,9 @@ const pendingToolRequests = new Map<string, {
   reject: (error: Error) => void;
 }>();
 
-function invokeParentScheduleTool(args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+function invokeParentTool(tool: 'schedule' | 'worktree_worker', args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
   if (!process.connected) return Promise.reject(new Error('Parent server IPC channel is not connected'));
-  if (signal?.aborted) return Promise.reject(new Error('Schedule tool call was aborted'));
+  if (signal?.aborted) return Promise.reject(new Error(`${tool} tool call was aborted`));
   const requestId = randomUUID();
   return new Promise<unknown>((resolve, reject) => {
     const cleanup = () => {
@@ -55,18 +56,18 @@ function invokeParentScheduleTool(args: Record<string, unknown>, signal?: AbortS
     };
     const onAbort = () => {
       cleanup();
-      reject(new Error('Schedule tool call was aborted'));
+      reject(new Error(`${tool} tool call was aborted`));
     };
     const timeout = setTimeout(() => {
       cleanup();
-      reject(new Error('Timed out waiting for scheduler response'));
-    }, 30_000);
+      reject(new Error(`Timed out waiting for ${tool} response`));
+    }, 60_000);
     signal?.addEventListener('abort', onAbort, { once: true });
     pendingToolRequests.set(requestId, {
       resolve: (data) => { cleanup(); resolve(data); },
       reject: (error) => { cleanup(); reject(error); },
     });
-    send({ type: 'tool_request', requestId, tool: 'schedule', args });
+    send({ type: 'tool_request', requestId, tool, args });
   });
 }
 
@@ -157,7 +158,14 @@ async function initialize(config: WorkerConfig): Promise<void> {
       sessionId: config.sessionId,
       sessionKind: config.sessionKind ?? 'orchestrator',
       cwd: config.cwd,
-      invoke: invokeParentScheduleTool,
+      invoke: (args, signal) => invokeParentTool('schedule', args, signal),
+    }));
+  }
+  if (config.enableWorktreeWorkerTool && (config.sessionKind ?? 'orchestrator') === 'orchestrator') {
+    customTools.push(createWorktreeWorkerToolDefinition({
+      sessionId: config.sessionId,
+      sessionKind: config.sessionKind ?? 'orchestrator',
+      invoke: (args, signal) => invokeParentTool('worktree_worker', args, signal),
     }));
   }
   const created = await createAgentSession({

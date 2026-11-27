@@ -32,6 +32,10 @@ import type {
   UsageQuery,
   UsageRecord,
   UsageSummary,
+  WorktreeRecord,
+  WorktreeRecordStatus,
+  WorktreeSyncRecord,
+  WorktreeSyncStrategy,
 } from './domain.js';
 
 type Row = Record<string, unknown>;
@@ -336,6 +340,70 @@ function scheduledNotificationFromRow(row: Row): ScheduledNotificationRecord {
   };
 }
 
+export interface StoredDeviceWorktreeConfig {
+  deviceId: string;
+  defaultRoot: string | null;
+  branchPrefix: string;
+  updatedAt: string;
+}
+
+function deviceWorktreeConfigFromRow(row: Row): StoredDeviceWorktreeConfig {
+  return {
+    deviceId: row.device_id as string,
+    defaultRoot: row.default_root as string | null,
+    branchPrefix: row.branch_prefix as string,
+    updatedAt: row.updated_at as string,
+  };
+}
+
+function worktreeRecordFromRow(row: Row): WorktreeRecord {
+  return {
+    id: row.id as string,
+    deviceId: row.device_id as string,
+    repoRoot: row.repo_root as string,
+    path: row.path as string,
+    branch: row.branch as string | null,
+    baseRef: row.base_ref as string | null,
+    baseCommit: row.base_commit as string | null,
+    title: row.title as string | null,
+    projectId: row.project_id as string | null,
+    retained: Boolean(row.retained),
+    status: row.status as WorktreeRecordStatus,
+    createdAt: row.created_at as string,
+    updatedAt: row.updated_at as string,
+  };
+}
+
+function worktreeSyncRecordFromRow(row: Row): WorktreeSyncRecord {
+  return {
+    id: row.id as string,
+    strategy: row.strategy as WorktreeSyncStrategy,
+    sourceDeviceId: row.source_device_id as string,
+    sourceDeviceName: row.source_device_name as string,
+    sourcePlatform: row.source_platform as string,
+    sourcePath: row.source_path as string,
+    sourceBranch: row.source_branch as string | null,
+    sourceCommit: row.source_commit as string,
+    targetDeviceId: row.target_device_id as string,
+    targetDeviceName: row.target_device_name as string,
+    targetPlatform: row.target_platform as string,
+    targetRepoRoot: row.target_repo_root as string,
+    targetPath: row.target_path as string,
+    targetBranch: row.target_branch as string | null,
+    targetCommit: row.target_commit as string,
+    exactCommitMatch: Boolean(row.exact_commit_match),
+    verifyCommand: row.verify_command as string | null,
+    verifyStatus: row.verify_status as WorktreeSyncRecord['verifyStatus'],
+    verifyExitCode: row.verify_exit_code as number | null,
+    verifyStdout: row.verify_stdout as string | null,
+    verifyStderr: row.verify_stderr as string | null,
+    status: row.status as WorktreeSyncRecord['status'],
+    error: row.error as string | null,
+    createdAt: row.created_at as string,
+    finishedAt: row.finished_at as string | null,
+  };
+}
+
 export class Store {
   private readonly db: DatabaseSync;
 
@@ -346,7 +414,7 @@ export class Store {
       this.db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()!.user_version);
       if (version === 0) this.createSchema();
-      else if (version < 1 || version > 10) {
+      else if (version < 1 || version > 11) {
         throw new Error(`Unsupported database schema version: ${version}`);
       }
       if (version < 2) this.migrateDesktopSchema();
@@ -358,12 +426,73 @@ export class Store {
       if (version < 8) this.migrateGitHubLinks();
       if (version < 9) this.migrateImageAssets();
       if (version < 10) this.migrateScheduledTasks();
+      if (version < 11) this.migrateWorktrees();
       this.db.function('has_visible_text', { deterministic: true },
         value => typeof value === 'string' && /\S/.test(value) ? 1 : 0);
     } catch (error) {
       this.db.close();
       throw error;
     }
+  }
+
+  private migrateWorktrees(): void {
+    this.transaction(() => {
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS device_worktree_configs (
+          device_id TEXT PRIMARY KEY,
+          default_root TEXT,
+          branch_prefix TEXT NOT NULL DEFAULT 'echora/',
+          updated_at TEXT NOT NULL
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS worktrees (
+          id TEXT PRIMARY KEY,
+          device_id TEXT NOT NULL,
+          repo_root TEXT NOT NULL,
+          path TEXT NOT NULL UNIQUE,
+          branch TEXT,
+          base_ref TEXT,
+          base_commit TEXT,
+          title TEXT,
+          project_id TEXT,
+          retained INTEGER NOT NULL DEFAULT 0 CHECK(retained IN (0, 1)),
+          status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'merged', 'removed')),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS worktrees_repo ON worktrees(repo_root, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS worktrees_device ON worktrees(device_id, status);
+        CREATE TABLE IF NOT EXISTS worktree_syncs (
+          id TEXT PRIMARY KEY,
+          strategy TEXT NOT NULL CHECK(strategy IN ('commit', 'patch')),
+          source_device_id TEXT NOT NULL,
+          source_device_name TEXT NOT NULL,
+          source_platform TEXT NOT NULL,
+          source_path TEXT NOT NULL,
+          source_branch TEXT,
+          source_commit TEXT NOT NULL,
+          target_device_id TEXT NOT NULL,
+          target_device_name TEXT NOT NULL,
+          target_platform TEXT NOT NULL,
+          target_repo_root TEXT NOT NULL,
+          target_path TEXT NOT NULL,
+          target_branch TEXT,
+          target_commit TEXT NOT NULL,
+          exact_commit_match INTEGER NOT NULL DEFAULT 0 CHECK(exact_commit_match IN (0, 1)),
+          verify_command TEXT,
+          verify_status TEXT NOT NULL DEFAULT 'none' CHECK(verify_status IN ('none', 'passed', 'failed', 'timed_out')),
+          verify_exit_code INTEGER,
+          verify_stdout TEXT,
+          verify_stderr TEXT,
+          status TEXT NOT NULL CHECK(status IN ('synced', 'verified', 'failed')),
+          error TEXT,
+          created_at TEXT NOT NULL,
+          finished_at TEXT
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS worktree_syncs_created ON worktree_syncs(created_at DESC);
+        CREATE INDEX IF NOT EXISTS worktree_syncs_source ON worktree_syncs(source_path, created_at DESC);
+        PRAGMA user_version = 11;
+      `);
+    });
   }
 
   private migrateScheduledTasks(): void {
@@ -1707,5 +1836,193 @@ export class Store {
     } catch {
       return null;
     }
+  }
+
+  getDeviceWorktreeConfig(deviceId: string): StoredDeviceWorktreeConfig | undefined {
+    const row = this.db.prepare('SELECT * FROM device_worktree_configs WHERE device_id = ?').get(deviceId);
+    return row ? deviceWorktreeConfigFromRow(row) : undefined;
+  }
+
+  upsertDeviceWorktreeConfig(config: StoredDeviceWorktreeConfig): StoredDeviceWorktreeConfig {
+    this.db.prepare(`INSERT INTO device_worktree_configs (device_id, default_root, branch_prefix, updated_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(device_id) DO UPDATE SET
+        default_root = excluded.default_root,
+        branch_prefix = excluded.branch_prefix,
+        updated_at = excluded.updated_at`).run(
+      config.deviceId,
+      config.defaultRoot,
+      config.branchPrefix,
+      config.updatedAt,
+    );
+    return config;
+  }
+
+  upsertWorktreeRecord(input: {
+    id?: string;
+    deviceId: string;
+    repoRoot: string;
+    path: string;
+    branch: string | null;
+    baseRef?: string | null;
+    baseCommit?: string | null;
+    title?: string | null;
+    projectId?: string | null;
+    retained?: boolean;
+    status?: WorktreeRecordStatus;
+  }): WorktreeRecord {
+    const existing = this.getWorktreeByPath(input.path);
+    const now = new Date().toISOString();
+    const record: WorktreeRecord = {
+      id: existing?.id ?? input.id ?? randomUUID(),
+      deviceId: input.deviceId,
+      repoRoot: input.repoRoot,
+      path: input.path,
+      branch: input.branch,
+      baseRef: input.baseRef !== undefined ? input.baseRef : (existing?.baseRef ?? null),
+      baseCommit: input.baseCommit !== undefined ? input.baseCommit : (existing?.baseCommit ?? null),
+      title: input.title !== undefined ? input.title : (existing?.title ?? null),
+      projectId: input.projectId !== undefined ? input.projectId : (existing?.projectId ?? null),
+      retained: input.retained !== undefined ? input.retained : (existing?.retained ?? false),
+      status: input.status ?? existing?.status ?? 'active',
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+    this.db.prepare(`INSERT INTO worktrees (
+      id, device_id, repo_root, path, branch, base_ref, base_commit,
+      title, project_id, retained, status, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(path) DO UPDATE SET
+      device_id = excluded.device_id,
+      repo_root = excluded.repo_root,
+      branch = excluded.branch,
+      base_ref = excluded.base_ref,
+      base_commit = excluded.base_commit,
+      title = excluded.title,
+      project_id = excluded.project_id,
+      retained = excluded.retained,
+      status = excluded.status,
+      updated_at = excluded.updated_at`).run(
+      record.id,
+      record.deviceId,
+      record.repoRoot,
+      record.path,
+      record.branch,
+      record.baseRef,
+      record.baseCommit,
+      record.title,
+      record.projectId,
+      record.retained ? 1 : 0,
+      record.status,
+      record.createdAt,
+      record.updatedAt,
+    );
+    return record;
+  }
+
+  getWorktreeById(id: string): WorktreeRecord | undefined {
+    const row = this.db.prepare('SELECT * FROM worktrees WHERE id = ?').get(id);
+    return row ? worktreeRecordFromRow(row) : undefined;
+  }
+
+  getWorktreeByPath(path: string): WorktreeRecord | undefined {
+    const row = this.db.prepare('SELECT * FROM worktrees WHERE path = ?').get(path);
+    return row ? worktreeRecordFromRow(row) : undefined;
+  }
+
+  listWorktreeRecords(filter?: { deviceId?: string; repoRoot?: string; status?: WorktreeRecordStatus }): WorktreeRecord[] {
+    const clauses: string[] = [];
+    const params: SQLInputValue[] = [];
+    if (filter?.deviceId) { clauses.push('device_id = ?'); params.push(filter.deviceId); }
+    if (filter?.repoRoot) { clauses.push('repo_root = ?'); params.push(filter.repoRoot); }
+    if (filter?.status) { clauses.push('status = ?'); params.push(filter.status); }
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    return this.db.prepare(`SELECT * FROM worktrees ${where} ORDER BY updated_at DESC, rowid DESC`)
+      .all(...params).map(worktreeRecordFromRow);
+  }
+
+  updateWorktreeRetention(path: string, retained: boolean): WorktreeRecord | undefined {
+    const row = this.db.prepare(`UPDATE worktrees SET retained = ?, updated_at = ? WHERE path = ? RETURNING *`)
+      .get(retained ? 1 : 0, new Date().toISOString(), path);
+    return row ? worktreeRecordFromRow(row) : undefined;
+  }
+
+  markWorktreeStatus(path: string, status: WorktreeRecordStatus): WorktreeRecord | undefined {
+    const row = this.db.prepare(`UPDATE worktrees SET status = ?, updated_at = ? WHERE path = ? RETURNING *`)
+      .get(status, new Date().toISOString(), path);
+    return row ? worktreeRecordFromRow(row) : undefined;
+  }
+
+  deleteWorktreeRecord(path: string): boolean {
+    const result = this.db.prepare('DELETE FROM worktrees WHERE path = ?').run(path);
+    return Number(result.changes) > 0;
+  }
+
+  listChildSessions(parentSessionId: string, kind?: SessionRecord['kind']): SessionRecord[] {
+    if (kind) {
+      return this.db.prepare('SELECT * FROM sessions WHERE parent_session_id = ? AND kind = ? ORDER BY created_at DESC, rowid DESC')
+        .all(parentSessionId, kind).map(sessionFromRow);
+    }
+    return this.db.prepare('SELECT * FROM sessions WHERE parent_session_id = ? ORDER BY created_at DESC, rowid DESC')
+      .all(parentSessionId).map(sessionFromRow);
+  }
+
+  createWorktreeSyncRecord(record: WorktreeSyncRecord): WorktreeSyncRecord {
+    this.db.prepare(`INSERT INTO worktree_syncs (
+      id, strategy, source_device_id, source_device_name, source_platform,
+      source_path, source_branch, source_commit,
+      target_device_id, target_device_name, target_platform,
+      target_repo_root, target_path, target_branch, target_commit,
+      exact_commit_match, verify_command, verify_status, verify_exit_code,
+      verify_stdout, verify_stderr, status, error, created_at, finished_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      record.id,
+      record.strategy,
+      record.sourceDeviceId,
+      record.sourceDeviceName,
+      record.sourcePlatform,
+      record.sourcePath,
+      record.sourceBranch,
+      record.sourceCommit,
+      record.targetDeviceId,
+      record.targetDeviceName,
+      record.targetPlatform,
+      record.targetRepoRoot,
+      record.targetPath,
+      record.targetBranch,
+      record.targetCommit,
+      record.exactCommitMatch ? 1 : 0,
+      record.verifyCommand,
+      record.verifyStatus,
+      record.verifyExitCode,
+      record.verifyStdout,
+      record.verifyStderr,
+      record.status,
+      record.error,
+      record.createdAt,
+      record.finishedAt,
+    );
+    this.db.prepare(`DELETE FROM worktree_syncs WHERE id NOT IN (
+      SELECT id FROM worktree_syncs ORDER BY created_at DESC, rowid DESC LIMIT 300
+    )`).run();
+    return record;
+  }
+
+  listWorktreeSyncRecords(options?: { sourcePath?: string; commit?: string; limit?: number }): WorktreeSyncRecord[] {
+    const clauses: string[] = [];
+    const params: SQLInputValue[] = [];
+    if (options?.sourcePath) {
+      clauses.push('(source_path = ? OR target_path = ?)');
+      params.push(options.sourcePath, options.sourcePath);
+    }
+    if (options?.commit) {
+      clauses.push('(source_commit = ? OR target_commit = ?)');
+      params.push(options.commit, options.commit);
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    const limit = Math.max(1, Math.min(200, options?.limit ?? 50));
+    params.push(limit);
+    return this.db.prepare(`SELECT * FROM worktree_syncs ${where} ORDER BY created_at DESC, rowid DESC LIMIT ?`)
+      .all(...params).map(worktreeSyncRecordFromRow);
   }
 }

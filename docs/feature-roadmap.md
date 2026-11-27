@@ -15,7 +15,7 @@
 | 5 | 内置 Browser | 已完成 | 独立 Browser 功能区与右侧面板多标签浏览、模型输出网址内联预览与全屏跳转、下载与清理、Chrome Cookie 文件/扩展导入及 Agent CDP 控制 |
 | 6 | Composer：Slash Command 与 @ 引用 | 已完成 | 内置 `/` 命令（含 `/model` 模型切换）、Skills（`/skill:` 与 `$`）、提示词模板与扩展命令动态发现，`@` 文件/目录/图片/行范围/代码片段引用与 worktree/设备范围支持，交互与视觉对齐 ChatGPT App |
 | 7 | 任务面板与定时任务 | 已完成 | Tasks 列表/四列看板/定时任务视图与新建弹窗；内置角色受限 `schedule` 工具、`trigger`/`new_session` 模式、自然语言与 Cron/时区解析、常驻调度器、运行历史/日志与跨端通知 |
-| 8 | Worktree 并行开发 | 部分实现 | 首页分支切换/新建与工作树开关、Tasks Worktree 模式；待实现复用、管理界面与跨设备同步 |
+| 8 | Worktree 并行开发 | 已完成 | 多设备 Worktree 创建/复用与默认根目录配置、并行 Worker 隔离工作树协同、跨设备 Commit/Patch 同步与同版本跨平台验证及统一 Worktree 管理界面 |
 | 9 | 设置页：订阅 / API 管理与 Token 统计 | 部分实现 | 服务端 `clientId` 用量去重统计与 `openai-codex` OAuth 接口；待补全设置页多 provider 管理与用量视图 |
 | 10 | Custom 页面 | 部分实现 | 只读读取当前会话 Skills、提示词模板与扩展并支持搜索；待实现安装编辑启停与 MCP 连接管理 |
 | 11 | Sandbox / Permission | 未实现 | 文件与网络隔离、按需审批与命令授权规则 |
@@ -141,20 +141,16 @@
 
 ## 8. Worktree 并行开发
 
-部分实现。
+已完成。服务端 Worktree、并行 Worker 与跨设备同步协议见 [本地 Server 协议](local-server.md)。
 
 **已实现**
 
-- 首页项目上下文栏支持检测 Git 仓库、显示当前分支与未提交文件数、搜索并切换本地分支、创建并检出新分支，以及开启或关闭新建工作树。
-- 任务面板新建任务与草稿支持切换 Local / Worktree 模式，并在看板/列表卡片展示关联分支名。
-- 本机通过 `git worktree add` 在工作区缓存目录下创建独立分支与隔离 worktree 目录并绑定为新会话工作目录。
-
-**待实现**
-
-- 创建时支持选择运行设备、基准分支或 commit、自定义分支名与 worktree 完整目录；支持按设备配置默认根目录，或复用已有 worktree。
-- 将并行 worker 实例绑定到对应 worktree 工作目录执行多任务协同。
-- 远端设备独立管理仓库和 worktree，跨设备通过 Git commit 或 patch 同步代码，支持同版本代码的跨平台验证。
-- 提供 Worktree 管理界面，统一展示每个 worktree 的设备、分支、路径、改动和关联任务，支持审查 diff、提交、合并，以及保留、复用或移除 worktree。
+- 首页项目上下文栏支持检测 Git 仓库、显示当前分支与未提交文件数、搜索并切换本地分支、创建并检出新分支、切换运行设备、开启工作树并配置基准分支/commit、自定义分支名、完整 worktree 目录或复用已有 worktree。
+- 任务面板新建任务与草稿支持切换 Local / Worktree 模式、选择运行设备、基准分支或 commit、自定义分支名与 worktree 完整目录或复用已有 worktree，并在看板/列表卡片展示关联分支名；设置页 Git 分组支持按设备配置默认 Worktree 根目录、默认分支前缀以及管理远端执行设备（凭据以 `0600` 权限保存在 `remote-devices.json` 中）。
+- 服务端通过 `WorktreeService` 与 SQLite（`user_version = 11`，`device_worktree_configs` / `worktrees` / `worktree_syncs`）统一管理本机与远端设备 Worktree（包括定时任务隔离 Worktree），支持按设备 `allowedRoots` 校验与元数据持久化。
+- 支持将并行 `worker` 实例绑定到父 `orchestrator` 所属仓库的隔离 worktree 目录并行执行多任务协同（保留用户对 `worker` 会话直接写操作的 `403` 只读保护），提供 `/sessions/:id/workers`、`/workers/batch`、`/stop`、`/collect` 接口及仅对 `orchestrator` 暴露的内置 `worktree_worker` 工具，并在任务结束时向主会话推送 `worker.dispatched` / `worker.task_finished` 事件。
+- 支持远端设备独立管理仓库与 worktree，跨设备通过 Git Commit Bundle（精确同步同版本 Commit SHA）或 Git Patch（二进制安全补丁及未跟踪文件）同步代码，并在目标设备隔离 worktree 中执行跨平台验证命令与持久化验证记录。
+- 左侧导航栏提供独立「工作树」管理界面（`WorktreesPage`），统一汇总全部已连接设备的 worktree（设备、平台、分支、路径、未提交改动、ahead/behind、保留状态与关联会话/任务/并行 Worker），支持新建/复用 worktree、审查多范围 diff（未提交/未暂存/已暂存/相对基准分支）、提交、多策略合并（merge/squash/rebase/ff-only）、派发与汇总并行 Worker、跨设备同步与验证，以及保留、复用或移除 worktree。
 
 ## 9. 设置页：订阅 / API 管理与 Token 统计
 

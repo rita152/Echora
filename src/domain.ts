@@ -688,3 +688,249 @@ export interface ParsedSchedulePreview {
   nextRunAt: string | null;
   upcomingRuns: string[];
 }
+
+export interface WorktreeDeviceDescriptor {
+  id: string;
+  name: string;
+  platform: string;
+  mode: 'local' | 'device';
+}
+
+export interface WorktreeDeviceConfig {
+  deviceId: string;
+  deviceName: string;
+  platform: string;
+  mode: 'local' | 'device';
+  defaultRoot: string;
+  configuredRoot: string | null;
+  branchPrefix: string;
+  updatedAt: string | null;
+}
+
+export interface WorktreeGitRef {
+  name: string;
+  kind: 'branch' | 'remote' | 'tag' | 'commit';
+  commit: string;
+  subject?: string;
+  date?: string;
+  isCurrent?: boolean;
+}
+
+export interface WorktreeRefsSnapshot {
+  repoRoot: string;
+  currentBranch: string | null;
+  headCommit: string | null;
+  branches: WorktreeGitRef[];
+  remoteBranches: WorktreeGitRef[];
+  commits: WorktreeGitRef[];
+}
+
+export interface WorktreeChangeEntry {
+  path: string;
+  status: string;
+  staged: boolean;
+  unstaged: boolean;
+  untracked: boolean;
+}
+
+export interface WorktreeSessionLink {
+  sessionId: string;
+  title: string;
+  kind: SessionRecord['kind'];
+  parentSessionId: string | null;
+  taskStatus: TaskStatus | null;
+  taskTitle: string | null;
+  activeTaskId: string | null;
+  updatedAt: string;
+}
+
+export type WorktreeRecordStatus = 'active' | 'merged' | 'removed';
+
+export interface WorktreeRecord {
+  id: string;
+  deviceId: string;
+  repoRoot: string;
+  path: string;
+  branch: string | null;
+  baseRef: string | null;
+  baseCommit: string | null;
+  title: string | null;
+  projectId: string | null;
+  retained: boolean;
+  status: WorktreeRecordStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorktreeSummary {
+  id: string;
+  device: WorktreeDeviceDescriptor;
+  repoRoot: string;
+  repoLabel: string;
+  path: string;
+  branch: string | null;
+  head: string | null;
+  headSubject: string | null;
+  baseRef: string | null;
+  baseCommit: string | null;
+  isMain: boolean;
+  locked: boolean;
+  prunable: boolean;
+  retained: boolean;
+  projectId: string | null;
+  title: string | null;
+  dirtyFileCount: number;
+  stagedCount: number;
+  unstagedCount: number;
+  untrackedCount: number;
+  ahead: number;
+  behind: number;
+  changes: WorktreeChangeEntry[];
+  sessions: WorktreeSessionLink[];
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface WorktreeCreateResult {
+  worktree: WorktreeSummary;
+  reused: boolean;
+}
+
+export type WorktreeDiffScope = 'uncommitted' | 'unstaged' | 'staged' | 'base';
+
+export interface WorktreeDiffResult {
+  path: string;
+  branch: string | null;
+  scope: WorktreeDiffScope;
+  baseRef: string | null;
+  diff: string;
+  changes: WorktreeChangeEntry[];
+}
+
+export interface WorktreeCommitResult {
+  path: string;
+  branch: string | null;
+  commitSha: string;
+  subject: string;
+  committedFiles: number;
+}
+
+export type WorktreeMergeStrategy = 'merge' | 'squash' | 'rebase' | 'ff-only';
+
+export interface WorktreeMergeResult {
+  repoRoot: string;
+  sourcePath: string;
+  sourceBranch: string;
+  targetBranch: string;
+  strategy: WorktreeMergeStrategy;
+  commitSha: string;
+  removedWorktree: boolean;
+  deletedBranch: boolean;
+}
+
+export interface WorktreeRemoveResult {
+  path: string;
+  branch: string | null;
+  removed: boolean;
+  deletedBranch: boolean;
+}
+
+export const worktreeSyncStrategySchema = z.enum(['commit', 'patch']);
+export type WorktreeSyncStrategy = z.infer<typeof worktreeSyncStrategySchema>;
+
+export interface WorktreeSyncUntrackedFile {
+  path: string;
+  contentBase64: string;
+}
+
+export interface WorktreeSyncExportPayload {
+  strategy: WorktreeSyncStrategy;
+  sourceDevice: WorktreeDeviceDescriptor;
+  repoRoot: string;
+  repoLabel: string;
+  worktreePath: string;
+  branch: string | null;
+  baseRef: string | null;
+  baseCommit: string;
+  headCommit: string;
+  headSubject: string | null;
+  dirty: boolean;
+  bundleBase64: string | null;
+  bundleRef: string | null;
+  patch: string | null;
+  untrackedFiles: WorktreeSyncUntrackedFile[];
+  createdAt: string;
+}
+
+export interface WorktreeSyncImportResult {
+  targetDevice: WorktreeDeviceDescriptor;
+  strategy: WorktreeSyncStrategy;
+  worktree: WorktreeSummary;
+  expectedCommit: string;
+  syncedCommit: string;
+  exactCommitMatch: boolean;
+  appliedPatch: boolean;
+  appliedUntrackedCount: number;
+}
+
+export interface WorktreeVerificationResult {
+  device: WorktreeDeviceDescriptor;
+  worktreePath: string;
+  branch: string | null;
+  commitSha: string;
+  command: string;
+  status: 'passed' | 'failed' | 'timed_out';
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  startedAt: string;
+  finishedAt: string;
+}
+
+export interface WorktreeSyncRecord {
+  id: string;
+  strategy: WorktreeSyncStrategy;
+  sourceDeviceId: string;
+  sourceDeviceName: string;
+  sourcePlatform: string;
+  sourcePath: string;
+  sourceBranch: string | null;
+  sourceCommit: string;
+  targetDeviceId: string;
+  targetDeviceName: string;
+  targetPlatform: string;
+  targetRepoRoot: string;
+  targetPath: string;
+  targetBranch: string | null;
+  targetCommit: string;
+  exactCommitMatch: boolean;
+  verifyCommand: string | null;
+  verifyStatus: 'none' | 'passed' | 'failed' | 'timed_out';
+  verifyExitCode: number | null;
+  verifyStdout: string | null;
+  verifyStderr: string | null;
+  status: 'synced' | 'verified' | 'failed';
+  error: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+}
+
+export interface ParallelWorkerSummary {
+  session: SessionRecord;
+  worktree: WorktreeSummary | null;
+  latestTask: TaskRecord | null;
+  running: boolean;
+  summary: string | null;
+}
+
+export interface RemoteDeviceSummary {
+  id: string;
+  name: string;
+  platform: string;
+  mode: 'local' | 'device';
+  url?: string;
+  permission: 'allow' | 'deny';
+  connected: boolean;
+  defaultWorktreeRoot: string | null;
+  repoRoots: Record<string, string>;
+}

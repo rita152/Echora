@@ -22,8 +22,15 @@ const bridge: DesktopBridge = {
   checkoutProjectBranch: (path, branch, create) =>
     ipcRenderer.invoke('desktop:checkout-project-branch', { path, branch, create }),
   listGitHubInbox: path => ipcRenderer.invoke('desktop:github-inbox', path),
-  prepareTaskWorkspace: (path, environment, baseRef) =>
-    ipcRenderer.invoke('desktop:task-workspace', { path, environment, baseRef }),
+  prepareTaskWorkspace: (path, environment, baseRefOrOptions) =>
+    ipcRenderer.invoke('desktop:task-workspace', typeof baseRefOrOptions === 'string' || baseRefOrOptions === undefined
+      ? { path, environment, ...(baseRefOrOptions !== undefined ? { baseRef: baseRefOrOptions } : {}) }
+      : { path, environment, ...baseRefOrOptions }),
+  listDevices: () => ipcRenderer.invoke('desktop:devices:list'),
+  registerDevice: input => ipcRenderer.invoke('desktop:devices:register', input),
+  removeDevice: deviceId => ipcRenderer.invoke('desktop:devices:remove', deviceId),
+  listAllWorktrees: repoPaths => ipcRenderer.invoke('desktop:worktree:list-all', repoPaths ?? []),
+  syncWorktree: input => ipcRenderer.invoke('desktop:worktree:sync', input),
   getPullRequest: (path, number) =>
     ipcRenderer.invoke('desktop:github-pull-request', { path, number }),
   getPullRequestDiff: (path, number) =>

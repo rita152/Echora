@@ -49,7 +49,7 @@ const workerMessageSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('tool_request'),
     requestId: identifier,
-    tool: z.literal('schedule'),
+    tool: z.enum(['schedule', 'worktree_worker']),
     args: z.record(z.string(), z.unknown()),
   }),
   z.object({ type: z.literal('fatal'), error: z.string() }),
@@ -78,6 +78,7 @@ export interface WorkerConfig {
   agentDir: string;
   browserBridgePath?: string;
   enableScheduleTool?: boolean;
+  enableWorktreeWorkerTool?: boolean;
   model: ModelSelection | null;
   thinkingLevel?: PiThinkingLevel;
 }
@@ -123,7 +124,7 @@ export type WorkerMessage =
   | {
       type: 'tool_request';
       requestId: string;
-      tool: 'schedule';
+      tool: 'schedule' | 'worktree_worker';
       args: Record<string, unknown>;
     }
   | { type: 'fatal'; error: string };

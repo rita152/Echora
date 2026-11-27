@@ -1,8 +1,15 @@
 import { z } from 'zod';
-import type { EventRecord, ScheduleStreamEvent } from '../src/domain.js';
+import type {
+  EventRecord,
+  ScheduleStreamEvent,
+  WorktreeSyncExportPayload,
+  WorktreeSyncImportResult,
+  WorktreeSyncRecord,
+  WorktreeVerificationResult,
+} from '../src/domain.js';
 import type { ConversationHistory } from '../src/conversation.js';
 import { HttpError } from '../src/errors.js';
-import type { RequestMethod } from './contracts.js';
+import type { CrossDeviceWorktreeSyncInput, RequestMethod } from './contracts.js';
 
 export const endpointSchema = z.object({
   url: z.url().refine(value => {
@@ -14,6 +21,16 @@ export const endpointSchema = z.object({
   pid: z.number().int().positive(),
 });
 
+export const remoteEndpointSchema = z.object({
+  url: z.url().refine(value => {
+    const url = new URL(value);
+    return (url.protocol === 'http:' || url.protocol === 'https:')
+      && !url.username && !url.password && !url.search && !url.hash;
+  }, 'Remote device endpoint must be a valid HTTP or HTTPS origin'),
+  token: z.string().min(32),
+  pid: z.number().int().nonnegative().default(0),
+});
+
 export type ServerEndpoint = z.infer<typeof endpointSchema>;
 
 export const desktopRequestSchema = z.object({
@@ -21,7 +38,7 @@ export const desktopRequestSchema = z.object({
   path: z.string().max(40_000).refine(path => {
     if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\') || path.includes('#')) return false;
     const url = new URL(path, 'http://localhost');
-    return /^\/(sessions(?:\/[^/]+(?:\/(?:tasks|prompts|continue|compact|handoff|delete|model|commands|environment|images|github\/links(?:\/[^/]+\/unlink)?|terminal(?:\/[^/]+\/stop)?|events|workspace\/(?:tree|summary|file|search|diff|worktrees)))?)?|workspace\/(?:tree|summary|file|search|worktrees|commands)|images(?:\/[^/]+)?|tasks(?:\/[^/]+(?:\/abort)?)?|schedules(?:\/(?:parse|notifications(?:\/(?:read-all|[^/]+\/read))?|[^/]+(?:\/(?:pause|resume|delete|run|runs(?:\/[^/]+)?))?))?|account(?:\/(?:login(?:\/(?:cancel|respond))?|logout))?|github\/(?:accounts(?:\/(?:token|import-gh|logout))?|preferences|inbox|pull-request(?:\/(?:diff|action))?|issue|comment|review\/(?:submit|reply|thread|request)|links)|models|usage|health)$/.test(url.pathname);
+    return /^\/(sessions(?:\/[^/]+(?:\/(?:tasks|prompts|continue|compact|handoff|delete|model|commands|environment|images|workers(?:\/(?:batch|[^/]+\/(?:stop|collect)))?|github\/links(?:\/[^/]+\/unlink)?|terminal(?:\/[^/]+\/stop)?|events|workspace\/(?:tree|summary|file|search|diff|worktrees)))?)?|workspace\/(?:tree|summary|file|search|worktrees|commands)|worktrees(?:\/(?:config|refs|list|inspect|diff|commit|merge|retention|remove|sync\/(?:export|import|verify|records)))?|images(?:\/[^/]+)?|tasks(?:\/[^/]+(?:\/abort)?)?|schedules(?:\/(?:parse|notifications(?:\/(?:read-all|[^/]+\/read))?|[^/]+(?:\/(?:pause|resume|delete|run|runs(?:\/[^/]+)?))?))?|account(?:\/(?:login(?:\/(?:cancel|respond))?|logout))?|github\/(?:accounts(?:\/(?:token|import-gh|logout))?|preferences|inbox|pull-request(?:\/(?:diff|action))?|issue|comment|review\/(?:submit|reply|thread|request)|links)|models|usage|health)$/.test(url.pathname);
   }, 'Unsupported desktop API path'),
   body: z.unknown().optional(),
   deviceId: z.string().min(1).max(200).optional(),
@@ -31,6 +48,10 @@ export interface RegisteredDeviceEndpoint {
   deviceId: string;
   endpoint: ServerEndpoint;
   permission: 'allow' | 'deny';
+  name?: string;
+  platform?: string;
+  mode?: 'local' | 'device';
+  repoRoots?: Record<string, string>;
 }
 
 export class DeviceEndpointRegistry {
@@ -44,12 +65,126 @@ export class DeviceEndpointRegistry {
     return this.devices.get(deviceId);
   }
 
+  list(): RegisteredDeviceEndpoint[] {
+    return [...this.devices.values()];
+  }
+
   delete(deviceId: string): void {
     this.devices.delete(deviceId);
   }
 }
 
-const deviceScopedPathPattern = /^\/(?:workspace\/(?:tree|summary|file|search|worktrees|commands)|sessions\/[^/]+\/(?:commands|workspace\/(?:tree|summary|file|search|worktrees))|images(?:\/[^/]+)?|sessions\/[^/]+\/images)$/;
+const deviceScopedPathPattern = /^\/(?:workspace\/(?:tree|summary|file|search|worktrees|commands)|worktrees(?:\/(?:config|refs|list|inspect|diff|commit|merge|retention|remove|sync\/(?:export|import|verify)))?|sessions(?:\/[^/]+\/(?:commands|workers(?:\/(?:batch|[^/]+\/(?:stop|collect)))?|workspace\/(?:tree|summary|file|search|worktrees)))?|images(?:\/[^/]+)?|sessions\/[^/]+\/images)$/;
+
+export function resolveDeviceEndpoint(
+  localEndpoint: ServerEndpoint,
+  registry: DeviceEndpointRegistry | null,
+  deviceId?: string,
+): ServerEndpoint {
+  if (!deviceId || deviceId === 'local') return localEndpoint;
+  const remote = registry?.get(deviceId);
+  if (!remote) {
+    throw new HttpError(404, `Device "${deviceId}" is not connected`);
+  }
+  if (remote.permission !== 'allow') {
+    throw new HttpError(403, `Device "${deviceId}" image/workspace access is not permitted`);
+  }
+  return remote.endpoint;
+}
+
+export async function orchestrateCrossDeviceSync(
+  localEndpoint: ServerEndpoint,
+  registry: DeviceEndpointRegistry | null,
+  input: CrossDeviceWorktreeSyncInput,
+): Promise<WorktreeSyncRecord> {
+  const sourceEndpoint = resolveDeviceEndpoint(localEndpoint, registry, input.sourceDeviceId);
+  const targetEndpoint = resolveDeviceEndpoint(localEndpoint, registry, input.targetDeviceId);
+  const createdAt = new Date().toISOString();
+
+  const exported = await serverRequest<WorktreeSyncExportPayload>(
+    sourceEndpoint,
+    'POST',
+    '/worktrees/sync/export',
+    {
+      path: input.sourcePath,
+      strategy: input.strategy,
+      ...(input.baseRef ? { baseRef: input.baseRef } : {}),
+      ...(input.includeUntracked !== undefined ? { includeUntracked: input.includeUntracked } : {}),
+      deviceId: input.sourceDeviceId,
+    },
+    AbortSignal.timeout(120_000),
+  );
+
+  const imported = await serverRequest<WorktreeSyncImportResult>(
+    targetEndpoint,
+    'POST',
+    '/worktrees/sync/import',
+    {
+      repoPath: input.targetRepoPath,
+      payload: exported,
+      ...(input.targetBranch ? { targetBranch: input.targetBranch } : {}),
+      ...(input.targetWorktreePath ? { worktreePath: input.targetWorktreePath } : {}),
+      ...(input.reuseTargetPath ? { reusePath: input.reuseTargetPath } : {}),
+      deviceId: input.targetDeviceId,
+    },
+    AbortSignal.timeout(120_000),
+  );
+
+  let verification: WorktreeVerificationResult | null = null;
+  if (input.verifyCommand?.trim()) {
+    verification = await serverRequest<WorktreeVerificationResult>(
+      targetEndpoint,
+      'POST',
+      '/worktrees/sync/verify',
+      {
+        path: imported.worktree.path,
+        command: input.verifyCommand.trim(),
+        ...(input.verifyTimeoutMs ? { timeoutMs: input.verifyTimeoutMs } : {}),
+        deviceId: input.targetDeviceId,
+      },
+      AbortSignal.timeout((input.verifyTimeoutMs ?? 60_000) + 15_000),
+    );
+  }
+
+  const finishedAt = new Date().toISOString();
+  const status: WorktreeSyncRecord['status'] = verification
+    ? verification.status === 'passed' ? 'verified' : 'failed'
+    : 'synced';
+
+  return serverRequest<WorktreeSyncRecord>(
+    localEndpoint,
+    'POST',
+    '/worktrees/sync/records',
+    {
+      strategy: input.strategy,
+      sourceDeviceId: exported.sourceDevice.id,
+      sourceDeviceName: exported.sourceDevice.name,
+      sourcePlatform: exported.sourceDevice.platform,
+      sourcePath: exported.worktreePath,
+      sourceBranch: exported.branch,
+      sourceCommit: exported.headCommit,
+      targetDeviceId: imported.targetDevice.id,
+      targetDeviceName: imported.targetDevice.name,
+      targetPlatform: imported.targetDevice.platform,
+      targetRepoRoot: imported.worktree.repoRoot,
+      targetPath: imported.worktree.path,
+      targetBranch: imported.worktree.branch,
+      targetCommit: imported.syncedCommit,
+      exactCommitMatch: imported.exactCommitMatch,
+      verifyCommand: verification ? verification.command : null,
+      verifyStatus: verification ? verification.status : 'none',
+      verifyExitCode: verification ? verification.exitCode : null,
+      verifyStdout: verification ? verification.stdout : null,
+      verifyStderr: verification ? verification.stderr : null,
+      status,
+      error: verification && verification.status !== 'passed'
+        ? (verification.stderr.trim() || `Verification ${verification.status} (exit=${verification.exitCode})`)
+        : null,
+      createdAt,
+      finishedAt,
+    },
+  );
+}
 
 export async function requestForDevice<T>(
   localEndpoint: ServerEndpoint,

@@ -1,12 +1,13 @@
 import { Icon } from './Icon';
 import './navigation-rail.css';
 
-type RailPage = 'chat' | 'tasks' | 'custom' | 'files' | 'browser' | 'pullRequests' | 'settings';
+type RailPage = 'chat' | 'tasks' | 'worktrees' | 'custom' | 'files' | 'browser' | 'pullRequests' | 'settings';
 
 export function NavigationRail({
   page,
   onHome,
   onTasks,
+  onWorktrees,
   onPlugins,
   onPullRequests,
   onFiles,
@@ -16,6 +17,7 @@ export function NavigationRail({
   page: RailPage;
   onHome(): void;
   onTasks(): void;
+  onWorktrees(): void;
   onPlugins(): void;
   onPullRequests(): void;
   onFiles(): void;
@@ -42,6 +44,7 @@ export function NavigationRail({
       <div className="navigation-rail-primary">
         {item('chat', '首页', 'navigation-home', onHome)}
         {item('tasks', '任务面板', 'navigation-scheduled', onTasks)}
+        {item('worktrees', '工作树', 'home-worktree', onWorktrees)}
         {item('custom', '插件', 'navigation-plugins', onPlugins)}
         {item('pullRequests', '拉取请求', 'pull-request', onPullRequests)}
         {item('files', '文件', 'panel-files', onFiles)}

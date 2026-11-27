@@ -41,6 +41,19 @@ test('local tasks use the project checkout and worktree tasks get an isolated Gi
     );
     const basedOnFeature = await prepareTaskWorkspace(project, 'worktree', worktreeRoot, 'feature');
     assert.equal(await readFile(join(basedOnFeature.cwd, 'feature.txt'), 'utf8'), 'feature\n');
+    const customDir = join(temporary, 'custom-wt-dir');
+    const custom = await prepareTaskWorkspace(project, 'worktree', worktreeRoot, 'HEAD', {
+      branchName: 'custom/my-branch',
+      worktreePath: customDir,
+    });
+    assert.equal(custom.cwd, customDir);
+    assert.equal(custom.branch, 'custom/my-branch');
+    const reused = await prepareTaskWorkspace(project, 'worktree', worktreeRoot, 'HEAD', {
+      reusePath: customDir,
+    });
+    assert.equal(reused.cwd, customDir);
+    assert.equal(reused.branch, 'custom/my-branch');
+    assert.equal(reused.reused, true);
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }

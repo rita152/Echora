@@ -28,7 +28,7 @@ export interface WorkerClientOptions {
   /** Alternate worker entry point for process lifecycle integration tests. */
   workerModule?: URL;
   onUnavailable?: () => void;
-  onToolRequest?: (tool: 'schedule', args: Record<string, unknown>) => Promise<unknown>;
+  onToolRequest?: (tool: 'schedule' | 'worktree_worker', args: Record<string, unknown>) => Promise<unknown>;
 }
 
 export class WorkerClient {
@@ -52,7 +52,7 @@ export class WorkerClient {
   private readonly snapshotTimeoutMs: number;
   private readonly shutdownTimeoutMs: number;
   private readonly onUnavailable: () => void;
-  private readonly onToolRequest?: (tool: 'schedule', args: Record<string, unknown>) => Promise<unknown>;
+  private readonly onToolRequest?: (tool: 'schedule' | 'worktree_worker', args: Record<string, unknown>) => Promise<unknown>;
 
   constructor(
     config: WorkerConfig,

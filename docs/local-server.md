@@ -67,7 +67,7 @@ curl -fsS "$ECHORA_URL/health"
 
 | 方法与路径 | 请求内容或查询 | 响应 |
 | --- | --- | --- |
-| `GET /health` | 无需 token | 运行状态、`apiVersion`（当前 `5`）、运行模式、`device` 信息、SDK 名称和版本 |
+| `GET /health` | 无需 token | 运行状态、`apiVersion`（当前 `6`）、运行模式、`device` 信息、SDK 名称和版本 |
 | `POST /sessions` | `{cwd, model?: {provider, modelId}, thinkingLevel?, explicitModel?, title?, kind?, parentSessionId?}` | `201`，SessionRecord |
 | `GET /sessions` | 无 | SessionRecord 数组 |
 | `GET /sessions/:id` | 无 | `{session, runtime, lastEventId}` |
@@ -239,7 +239,7 @@ curl -fsS "$ECHORA_URL/usage?clientId=api-example" \
 | `client-id` | 默认 CLI 客户端 UUID，重启后保持一致 |
 | `github-credentials.json` | 独立 GitHub API 凭据及传输/刷新偏好，权限 `0600`（不返回原始 token） |
 | `server.lock.sqlite` | 数据目录的进程独占锁；文件保留，锁在 server 退出时自动释放 |
-| `server.sqlite` 及 WAL 文件 | 会话索引、任务、事件、用量、`github_links`、`image_assets`/`session_task_images` 与定时任务调度表（`user_version = 10`） |
+| `server.sqlite` 及 WAL 文件 | 会话索引、任务、事件、用量、`github_links`、`image_assets`/`session_task_images`、定时任务调度表与 Worktree/同步验证表（`user_version = 11`） |
 | `image-assets/<assetId>/` | 按资产 ID 隔离存放原图与合成图二进制文件，权限 `0600`（删除会话时清理独占目录） |
 | `sessions/<sessionId>/` | Pi JSONL 历史和 runtime.log |
 
@@ -389,3 +389,27 @@ server 内置常驻 `SchedulerService`（`src/scheduler.ts`、`src/schedule-expr
 
 - **角色隔离**：Pi Worker 仅在 `sessionKind === 'orchestrator'` 时于内置 `schedule` 工具定义中暴露 `trigger` 模式；`worker` 与 `side_chat` 仅可见 `new_session`，且工具执行入口与 `SchedulerService` 均对 `trigger` 强制校验角色与目标会话类型。
 - **常驻与重启恢复**：关闭客户端窗口不影响定时任务触发；server 重启后自动校验遗留 `running` 运行记录并重新装载所有 `active` 任务的定时器。
+
+## Worktree 并行开发、并行 Worker 与跨设备同步（`apiVersion: 6`）
+
+server 内置 `WorktreeService`（`src/worktree.ts`、`src/worktree-worker-tool.ts`），使用 SQLite（`user_version = 11`，`device_worktree_configs`、`worktrees`、`worktree_syncs`）持久化按设备的 Worktree 默认目录、Worktree 元数据/保留标记与跨设备同步验证记录：
+
+| 方法与路径 | 请求内容或查询 | 响应与说明 |
+| --- | --- | --- |
+| `GET /worktrees/config` / `PATCH /worktrees/config` | `?deviceId=` / `{deviceId?, defaultRoot?, branchPrefix?}` | 查询或更新设备默认 Worktree 根目录（受 `allowedRoots` 约束）与分支前缀 |
+| `GET /worktrees/refs` | `?cwd=&deviceId=` | 返回本地分支、远端分支与近期 commit 列表供基准版本选择 |
+| `GET /worktrees` / `POST /worktrees/list` | `?cwd=&deviceId=` / `{repoPaths?, deviceId?}` | 汇总仓库全部 Worktree 的设备、分支、路径、改动、ahead/behind、保留状态与关联会话/任务 |
+| `GET /worktrees/inspect` | `?path=&deviceId=` | 查询单个 Worktree 实时详情 |
+| `POST /worktrees` | `{repoPath, mode?: 'create'\|'reuse', baseRef?, branchName?, worktreePath?, reusePath?, ...}` | `201`，按基准分支/commit、自定义分支名与完整目录创建，或复用已有 Worktree |
+| `GET /worktrees/diff` | `?path=&scope=uncommitted\|unstaged\|staged\|base&baseRef=` | 获取指定范围的统一 Diff 与变更文件列表 |
+| `POST /worktrees/commit` | `{path, message, files?, stageAll?, deviceId?}` | 暂存并提交 Worktree 改动 |
+| `POST /worktrees/merge` | `{path, targetBranch, strategy?: 'merge'\|'squash'\|'rebase'\|'ff-only', removeAfter?, deleteBranch?, commitMessage?}` | 合并分支（冲突时自动回滚并返回 `409`），可选移除 Worktree 与源分支 |
+| `PATCH /worktrees/retention` | `{path, retained, deviceId?}` | 标记保留或取消保留 Worktree |
+| `POST /worktrees/remove` | `{path, force?, deleteBranch?, deviceId?}` | 移除隔离 Worktree（拒绝主仓库，未传 `force` 时保护脏工作区与已保留工作树） |
+| `POST /worktrees/sync/export` | `{path, strategy: 'commit'\|'patch', baseRef?, includeUntracked?}` | 导出 Git Commit Bundle 或二进制安全 Patch（含未跟踪文件） |
+| `POST /worktrees/sync/import` | `{repoPath, payload, targetBranch?, worktreePath?, reusePath?}` | 在目标设备独立导入 Commit Bundle（校验同版本 SHA）或应用 Patch 到隔离 Worktree |
+| `POST /worktrees/sync/verify` | `{path, command, timeoutMs?}` | 在目标设备同步后的 Worktree 中执行验证命令并捕获退出码与输出 |
+| `GET /worktrees/sync/records` / `POST /worktrees/sync/records` | `?sourcePath=&commit=&limit=` | 查询或持久化跨设备同步与跨平台验证记录 |
+| `GET /sessions/:id/workers` | 无 | 列出 `orchestrator` 会话下的全部并行 Worktree Worker 及其任务与 Worktree 状态 |
+| `POST /sessions/:id/workers` / `/workers/batch` | `{title?, prompt, clientId, worktreeMode?, baseRef?, branchName?, worktreePath?, reusePath?}` | `201`，将并行 `worker` 绑定到隔离 Worktree 并派发执行（用户直接向 `worker` 发送 prompt 仍返回 `403`） |
+| `POST /sessions/:id/workers/:workerId/stop` / `collect` | `{handoffToOrchestrator?, clientId?}` | 停止并行 Worker 或汇总其结果/改动统计并可选交接回主会话 |

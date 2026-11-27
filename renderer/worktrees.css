@@ -1,0 +1,875 @@
+/* Worktree Manager, Home/Tasks Worktree Options, and Settings Worktree Panel */
+
+.worktrees-page {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  background: var(--bg, #fff);
+  color: var(--text, #111);
+}
+
+.worktrees-sidebar {
+  width: var(--sidebar-width, 280px);
+  min-width: 240px;
+  max-width: 440px;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border, rgba(0, 0, 0, 0.08));
+  background: var(--sidebar-bg, var(--bg-subtle, #f7f7f8));
+  flex-shrink: 0;
+}
+
+.worktrees-sidebar[aria-hidden='true'] {
+  display: none;
+}
+
+.worktrees-sidebar-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border, rgba(0, 0, 0, 0.08));
+}
+
+.worktrees-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.12));
+  background: var(--bg, #fff);
+}
+
+.worktrees-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.worktrees-filter-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.worktrees-filter-row select {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.12));
+  background: var(--bg, #fff);
+  color: inherit;
+  font-size: 12px;
+  padding: 0 8px;
+}
+
+.worktrees-status-pills {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.worktrees-status-pills button {
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.1));
+  background: transparent;
+  color: var(--muted, #666);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.worktrees-status-pills button.is-active {
+  background: var(--text, #111);
+  color: var(--bg, #fff);
+  border-color: transparent;
+}
+
+.worktrees-list-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.worktrees-repo-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.worktrees-repo-heading {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted, #666);
+  padding: 2px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.worktrees-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.worktrees-item:hover {
+  background: var(--hover, rgba(0, 0, 0, 0.04));
+}
+
+.worktrees-item.is-selected {
+  background: var(--bg, #fff);
+  border-color: var(--border, rgba(0, 0, 0, 0.14));
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+.worktrees-item-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.worktrees-item-branch {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.worktrees-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--muted, #666);
+}
+
+.worktrees-item-path {
+  font-size: 11px;
+  color: var(--muted, #777);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wt-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  background: rgba(128, 128, 128, 0.14);
+  color: inherit;
+  white-space: nowrap;
+}
+
+.wt-badge.is-main {
+  background: rgba(59, 130, 246, 0.14);
+  color: #2563eb;
+}
+
+.wt-badge.is-dirty {
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
+}
+
+.wt-badge.is-retained {
+  background: rgba(16, 185, 129, 0.16);
+  color: #047857;
+}
+
+.wt-badge.is-running {
+  background: rgba(99, 102, 241, 0.16);
+  color: #4f46e5;
+}
+
+.wt-badge.is-passed {
+  background: rgba(16, 185, 129, 0.16);
+  color: #047857;
+}
+
+.wt-badge.is-failed {
+  background: rgba(239, 68, 68, 0.16);
+  color: #b91c1c;
+}
+
+.worktrees-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.worktrees-detail-header {
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid var(--border, rgba(0, 0, 0, 0.08));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.worktrees-detail-title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.worktrees-detail-title {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.worktrees-detail-title h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.worktrees-detail-subtitle {
+  font-size: 12px;
+  color: var(--muted, #666);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.worktrees-detail-path-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+  color: var(--muted, #555);
+  background: var(--bg-subtle, rgba(128, 128, 128, 0.08));
+  padding: 5px 10px;
+  border-radius: 7px;
+  overflow: hidden;
+}
+
+.worktrees-detail-path-bar code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.worktrees-action-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.wt-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.14));
+  background: var(--bg, #fff);
+  color: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.wt-btn:hover:not(:disabled) {
+  background: var(--hover, rgba(0, 0, 0, 0.05));
+}
+
+.wt-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.wt-btn.is-primary {
+  background: var(--text, #111);
+  color: var(--bg, #fff);
+  border-color: transparent;
+}
+
+.wt-btn.is-danger {
+  color: #dc2626;
+  border-color: rgba(220, 38, 38, 0.3);
+}
+
+.wt-btn.is-compact {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.worktrees-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--border, rgba(0, 0, 0, 0.08));
+}
+
+.worktrees-tabs button {
+  padding: 9px 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted, #666);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.worktrees-tabs button.is-active {
+  color: var(--text, #111);
+  border-bottom-color: var(--text, #111);
+}
+
+.worktrees-tab-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.worktrees-panel-card {
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.1));
+  border-radius: 10px;
+  padding: 14px;
+  background: var(--bg-elevated, var(--bg, #fff));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.worktrees-panel-card h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.worktrees-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.worktrees-form-grid label,
+.worktrees-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.worktrees-form-grid label > span,
+.worktrees-field > span {
+  color: var(--muted, #666);
+  font-weight: 500;
+}
+
+.worktrees-form-grid input,
+.worktrees-form-grid select,
+.worktrees-form-grid textarea,
+.worktrees-field input,
+.worktrees-field select,
+.worktrees-field textarea {
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.14));
+  border-radius: 7px;
+  padding: 6px 9px;
+  font-size: 12.5px;
+  background: var(--bg, #fff);
+  color: inherit;
+  font-family: inherit;
+}
+
+.worktrees-form-full {
+  grid-column: 1 / -1;
+}
+
+.worktrees-diff-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.worktrees-diff-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.worktrees-diff-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.1));
+  background: var(--bg-subtle, rgba(128, 128, 128, 0.06));
+}
+
+.worktrees-diff-code {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.1));
+  background: var(--bg-subtle, rgba(128, 128, 128, 0.05));
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-x: auto;
+  max-height: 440px;
+}
+
+.worktrees-diff-line.is-add {
+  background: rgba(16, 185, 129, 0.12);
+}
+
+.worktrees-diff-line.is-del {
+  background: rgba(239, 68, 68, 0.12);
+}
+
+.worktrees-diff-line.is-hunk {
+  color: #2563eb;
+  font-weight: 600;
+}
+
+.worktrees-session-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.09));
+}
+
+.worktrees-session-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.worktrees-session-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.worktrees-sync-record {
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.1));
+  border-radius: 9px;
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.worktrees-sync-record-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.worktrees-sync-log {
+  margin: 4px 0 0;
+  padding: 8px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.06);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 11.5px;
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
+.worktrees-modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.42);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1200;
+  padding: 16px;
+}
+
+.worktrees-modal {
+  width: min(560px, 100%);
+  max-height: 88vh;
+  overflow-y: auto;
+  border-radius: 12px;
+  background: var(--bg, #fff);
+  color: var(--text, #111);
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.14));
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.24);
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.worktrees-modal h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.worktrees-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.worktrees-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 32px;
+  text-align: center;
+  color: var(--muted, #666);
+}
+
+.worktrees-notice {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(16, 185, 129, 0.12);
+  color: #047857;
+  font-size: 12.5px;
+}
+
+.worktrees-error {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(239, 68, 68, 0.12);
+  color: #b91c1c;
+  font-size: 12.5px;
+}
+
+/* HomeContextBar advanced worktree options */
+.home-worktree-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  margin: 4px 6px 6px;
+  border-radius: 8px;
+  background: var(--bg-subtle, rgba(128, 128, 128, 0.08));
+}
+
+.home-worktree-mode-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+
+.home-worktree-mode-tabs button {
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.12));
+  background: transparent;
+  color: inherit;
+  border-radius: 6px;
+  padding: 4px 6px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.home-worktree-mode-tabs button.is-active {
+  background: var(--text, #111);
+  color: var(--bg, #fff);
+  border-color: transparent;
+}
+
+.home-worktree-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+}
+
+.home-worktree-field > span {
+  color: var(--muted, #666);
+}
+
+.home-worktree-field input,
+.home-worktree-field select {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.14));
+  border-radius: 6px;
+  padding: 4px 7px;
+  font-size: 12px;
+  background: var(--bg, #fff);
+  color: inherit;
+}
+
+.home-worktree-path-row {
+  display: flex;
+  gap: 4px;
+}
+
+.home-worktree-browse {
+  flex-shrink: 0;
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.14));
+  border-radius: 6px;
+  padding: 0 8px;
+  font-size: 11px;
+  background: var(--bg, #fff);
+  color: inherit;
+  cursor: pointer;
+}
+
+/* TasksPage NewTaskDialog worktree config */
+.tasks-worktree-config {
+  margin: 0 16px 8px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.1));
+  background: var(--bg-subtle, rgba(128, 128, 128, 0.06));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tasks-worktree-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tasks-worktree-grow {
+  flex: 1;
+}
+
+.tasks-worktree-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.tasks-worktree-full {
+  grid-column: 1 / -1;
+}
+
+.tasks-worktree-config label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+}
+
+.tasks-worktree-config label > span {
+  color: var(--muted, #666);
+}
+
+.tasks-worktree-config input,
+.tasks-worktree-config select {
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.14));
+  padding: 0 8px;
+  font-size: 12px;
+  background: var(--bg, #fff);
+  color: inherit;
+}
+
+.tasks-worktree-mode {
+  display: flex;
+  gap: 4px;
+}
+
+.tasks-worktree-mode button {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.14));
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.tasks-worktree-mode button.is-active {
+  background: var(--text, #111);
+  color: var(--bg, #fff);
+  border-color: transparent;
+}
+
+.tasks-worktree-path-input {
+  display: flex;
+  gap: 6px;
+}
+
+.tasks-worktree-path-input input {
+  flex: 1;
+  min-width: 0;
+}
+
+.tasks-worktree-path-input button {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.14));
+  background: var(--bg, #fff);
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+/* Settings Worktree panel */
+.worktree-settings-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.worktree-settings-inline input {
+  min-width: 220px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.14));
+  background: var(--bg, #fff);
+  color: inherit;
+  font-size: 12.5px;
+}
+
+.worktree-remote-form {
+  padding: 12px 16px;
+  border-top: 1px solid var(--border, rgba(0, 0, 0, 0.08));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.worktree-remote-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.worktree-remote-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.worktree-remote-grid input,
+.worktree-remote-grid select {
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.14));
+  background: var(--bg, #fff);
+  color: inherit;
+  font-size: 12.5px;
+}
+
+.worktree-remote-full {
+  grid-column: 1 / -1;
+}
+
+.worktree-remote-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.worktree-remote-list {
+  border-top: 1px solid var(--border, rgba(0, 0, 0, 0.08));
+  display: flex;
+  flex-direction: column;
+}
+
+.worktree-remote-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border, rgba(0, 0, 0, 0.06));
+}
+
+.worktree-remote-item:last-child {
+  border-bottom: 0;
+}
+
+.worktree-remote-meta {
+  font-size: 11.5px;
+  color: var(--muted, #666);
+  margin-top: 2px;
+}
+
+.worktree-device-dot {
+  margin-left: 8px;
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+
+.worktree-device-dot.is-online {
+  background: rgba(16, 185, 129, 0.16);
+  color: #047857;
+}
+
+.worktree-device-dot.is-offline {
+  background: rgba(128, 128, 128, 0.16);
+  color: var(--muted, #666);
+}
+
+.worktree-settings-notice {
+  padding: 8px 16px;
+  font-size: 12px;
+  color: #047857;
+}

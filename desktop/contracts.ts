@@ -57,6 +57,28 @@ import type {
   SlashCommandScope,
   SlashCommandSkill,
   WorkspaceWorktreeEntry,
+  WorktreeChangeEntry,
+  WorktreeCommitResult,
+  WorktreeCreateResult,
+  WorktreeDeviceConfig,
+  WorktreeDeviceDescriptor,
+  WorktreeDiffResult,
+  WorktreeDiffScope,
+  WorktreeGitRef,
+  WorktreeMergeResult,
+  WorktreeMergeStrategy,
+  WorktreeRecord,
+  WorktreeRefsSnapshot,
+  WorktreeRemoveResult,
+  WorktreeSessionLink,
+  WorktreeSummary,
+  WorktreeSyncExportPayload,
+  WorktreeSyncImportResult,
+  WorktreeSyncRecord,
+  WorktreeSyncStrategy,
+  WorktreeVerificationResult,
+  ParallelWorkerSummary,
+  RemoteDeviceSummary,
 } from '../src/domain.js';
 import type { ConversationHistory } from '../src/conversation.js';
 
@@ -118,6 +140,28 @@ export type {
   SlashCommandScope,
   SlashCommandSkill,
   WorkspaceWorktreeEntry,
+  WorktreeChangeEntry,
+  WorktreeCommitResult,
+  WorktreeCreateResult,
+  WorktreeDeviceConfig,
+  WorktreeDeviceDescriptor,
+  WorktreeDiffResult,
+  WorktreeDiffScope,
+  WorktreeGitRef,
+  WorktreeMergeResult,
+  WorktreeMergeStrategy,
+  WorktreeRecord,
+  WorktreeRefsSnapshot,
+  WorktreeRemoveResult,
+  WorktreeSessionLink,
+  WorktreeSummary,
+  WorktreeSyncExportPayload,
+  WorktreeSyncImportResult,
+  WorktreeSyncRecord,
+  WorktreeSyncStrategy,
+  WorktreeVerificationResult,
+  ParallelWorkerSummary,
+  RemoteDeviceSummary,
 };
 
 export interface DesktopBootstrap {
@@ -239,6 +283,43 @@ export interface PrepareProjectSourcesInput {
 export interface TaskWorkspace {
   cwd: string;
   branch: string | null;
+  deviceId?: string;
+  reused?: boolean;
+}
+
+export interface TaskWorkspaceOptions {
+  baseRef?: string;
+  branchName?: string;
+  worktreePath?: string;
+  reusePath?: string;
+  deviceId?: string;
+  mode?: 'create' | 'reuse';
+  projectId?: string | null;
+}
+
+export interface RegisterRemoteDeviceInput {
+  id?: string;
+  name: string;
+  url: string;
+  token: string;
+  platform?: string;
+  permission?: 'allow' | 'deny';
+  repoRoots?: Record<string, string>;
+}
+
+export interface CrossDeviceWorktreeSyncInput {
+  sourceDeviceId: string;
+  sourcePath: string;
+  targetDeviceId: string;
+  targetRepoPath: string;
+  strategy: WorktreeSyncStrategy;
+  baseRef?: string;
+  targetBranch?: string;
+  targetWorktreePath?: string;
+  reuseTargetPath?: string;
+  includeUntracked?: boolean;
+  verifyCommand?: string;
+  verifyTimeoutMs?: number;
 }
 
 export interface PreparedProjectSources {
@@ -280,8 +361,13 @@ export interface DesktopBridge {
   prepareTaskWorkspace(
     path: string,
     environment: 'local' | 'worktree',
-    baseRef?: string,
+    baseRefOrOptions?: string | TaskWorkspaceOptions,
   ): Promise<TaskWorkspace>;
+  listDevices(): Promise<RemoteDeviceSummary[]>;
+  registerDevice(input: RegisterRemoteDeviceInput): Promise<RemoteDeviceSummary>;
+  removeDevice(deviceId: string): Promise<void>;
+  listAllWorktrees(repoPaths?: string[]): Promise<WorktreeSummary[]>;
+  syncWorktree(input: CrossDeviceWorktreeSyncInput): Promise<WorktreeSyncRecord>;
   getPullRequest(path: string, number: number): Promise<PullRequestDetail>;
   getPullRequestDiff(path: string, number: number): Promise<PullRequestDiff>;
   getGitHubIssue(path: string, number: number): Promise<GitHubIssueDetail>;
