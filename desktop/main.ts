@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, nativeTheme, session, shell, WebContentsView, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, nativeTheme, Notification, session, shell, WebContentsView, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
@@ -13,10 +13,11 @@ import { readInstalledBrandFont } from './brand-font.js';
 import { BrowserAgentBridge, BrowserCdpController, type ManagedBrowserEntry } from './browser-cdp.js';
 import { BrowserCookieBridge, importCookiesText } from './browser-cookies.js';
 import { importFromLocalChrome, listLocalChromeProfiles } from './chrome-local-cookies.js';
-import type { BrowserAgentEvent, BrowserBounds, BrowserCaptureResult, BrowserDownload, BrowserOpenTabEvent, BrowserState, DesktopBootstrap, StreamStatus } from './contracts.js';
+import type { BrowserAgentEvent, BrowserBounds, BrowserCaptureResult, BrowserDownload, BrowserOpenTabEvent, BrowserState, DesktopBootstrap, ScheduledNotificationRecord, StreamStatus } from './contracts.js';
 import {
   desktopRequestSchema,
   DeviceEndpointRegistry,
+  followSchedules,
   followSession,
   loadConversation,
   requestForDevice,
@@ -819,6 +820,74 @@ function registerDesktopApi(): void {
     });
   });
   ipcMain.on('desktop:unsubscribe', (event, raw: unknown) => {
+    if (!isTrustedSender(event)) return;
+    const id = z.uuid().safeParse(raw);
+    if (!id.success) return;
+    subscriptions.get(id.data)?.abort();
+    subscriptions.delete(id.data);
+  });
+  ipcMain.handle('desktop:schedules:subscribe', async (event, raw: unknown) => {
+    const owner = assertSender(event);
+    const input = z.object({ subscriptionId: z.uuid() }).strict().parse(raw);
+    if (subscriptions.has(input.subscriptionId)) throw new Error('Schedule subscription already exists');
+    const connection = connectedServer();
+    const controller = new AbortController();
+    subscriptions.set(input.subscriptionId, controller);
+    const publishStatus = (status: StreamStatus) => {
+      if (!controller.signal.aborted && !owner.isDestroyed()) {
+        owner.webContents.send(`desktop:schedules:status:${input.subscriptionId}`, status);
+      }
+    };
+    void connection.then(connection => followSchedules(
+      connection,
+      controller.signal,
+      () => publishStatus({ state: 'connected' }),
+      record => {
+        if (!controller.signal.aborted && !owner.isDestroyed()) {
+          owner.webContents.send(`desktop:schedules:event:${input.subscriptionId}`, record);
+        }
+        if (
+          record.type === 'schedule.notification'
+          && Notification.isSupported()
+          && !process.env.ECHORA_DISABLE_OS_NOTIFICATIONS
+        ) {
+          const item = record.data as ScheduledNotificationRecord;
+          const statusLabel = item.status === 'completed'
+            ? '已完成'
+            : item.status === 'failed'
+              ? '执行失败'
+              : item.status === 'aborted'
+                ? '已停止'
+                : '已中断';
+          const body = item.error ?? item.summary ?? `设备 ${item.deviceName} · ${item.mode === 'trigger' ? '当前会话触发' : '新会话任务'}`;
+          try {
+            const osNotification = new Notification({
+              title: `定时任务${statusLabel} · ${item.scheduleTitle}`,
+              body,
+            });
+            osNotification.on('click', () => {
+              if (owner && !owner.isDestroyed()) {
+                if (owner.isMinimized()) owner.restore();
+                owner.focus();
+                owner.webContents.send('desktop:schedules:notification-click', {
+                  scheduleId: item.scheduleId,
+                  sessionId: item.sessionId,
+                });
+              }
+            });
+            osNotification.show();
+          } catch {
+            // Ignore OS notification errors on headless/CI platforms
+          }
+        }
+      },
+    )).catch((error: Error) => {
+      if (!controller.signal.aborted) publishStatus({ state: 'disconnected', error: error.message });
+    }).finally(() => {
+      if (subscriptions.get(input.subscriptionId) === controller) subscriptions.delete(input.subscriptionId);
+    });
+  });
+  ipcMain.on('desktop:schedules:unsubscribe', (event, raw: unknown) => {
     if (!isTrustedSender(event)) return;
     const id = z.uuid().safeParse(raw);
     if (!id.success) return;

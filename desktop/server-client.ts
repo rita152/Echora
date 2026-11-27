@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { EventRecord } from '../src/domain.js';
+import type { EventRecord, ScheduleStreamEvent } from '../src/domain.js';
 import type { ConversationHistory } from '../src/conversation.js';
 import { HttpError } from '../src/errors.js';
 import type { RequestMethod } from './contracts.js';
@@ -21,7 +21,7 @@ export const desktopRequestSchema = z.object({
   path: z.string().max(40_000).refine(path => {
     if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\') || path.includes('#')) return false;
     const url = new URL(path, 'http://localhost');
-    return /^\/(sessions(?:\/[^/]+(?:\/(?:tasks|prompts|continue|compact|handoff|delete|model|commands|environment|images|github\/links(?:\/[^/]+\/unlink)?|terminal(?:\/[^/]+\/stop)?|events|workspace\/(?:tree|summary|file|search|diff|worktrees)))?)?|workspace\/(?:tree|summary|file|search|worktrees|commands)|images(?:\/[^/]+)?|tasks(?:\/[^/]+(?:\/abort)?)?|account(?:\/(?:login(?:\/(?:cancel|respond))?|logout))?|github\/(?:accounts(?:\/(?:token|import-gh|logout))?|preferences|inbox|pull-request(?:\/(?:diff|action))?|issue|comment|review\/(?:submit|reply|thread|request)|links)|models|usage|health)$/.test(url.pathname);
+    return /^\/(sessions(?:\/[^/]+(?:\/(?:tasks|prompts|continue|compact|handoff|delete|model|commands|environment|images|github\/links(?:\/[^/]+\/unlink)?|terminal(?:\/[^/]+\/stop)?|events|workspace\/(?:tree|summary|file|search|diff|worktrees)))?)?|workspace\/(?:tree|summary|file|search|worktrees|commands)|images(?:\/[^/]+)?|tasks(?:\/[^/]+(?:\/abort)?)?|schedules(?:\/(?:parse|notifications(?:\/(?:read-all|[^/]+\/read))?|[^/]+(?:\/(?:pause|resume|delete|run|runs(?:\/[^/]+)?))?))?|account(?:\/(?:login(?:\/(?:cancel|respond))?|logout))?|github\/(?:accounts(?:\/(?:token|import-gh|logout))?|preferences|inbox|pull-request(?:\/(?:diff|action))?|issue|comment|review\/(?:submit|reply|thread|request)|links)|models|usage|health)$/.test(url.pathname);
   }, 'Unsupported desktop API path'),
   body: z.unknown().optional(),
   deviceId: z.string().min(1).max(200).optional(),
@@ -173,4 +173,57 @@ export async function followSession(endpoint: ServerEndpoint, sessionId: string,
     for (const event of decoder.push(text.decode(chunk, { stream: true }))) onEvent(event);
   }
   if (!signal.aborted) throw new Error('Server event stream disconnected');
+}
+
+const scheduleStreamEventSchema = z.object({
+  id: z.number().int().nonnegative(),
+  type: z.enum([
+    'schedule.created',
+    'schedule.updated',
+    'schedule.deleted',
+    'schedule.run_started',
+    'schedule.run_updated',
+    'schedule.run_completed',
+    'schedule.run_failed',
+    'schedule.notification',
+  ]),
+  data: z.unknown(),
+  createdAt: z.string(),
+});
+
+export async function followSchedules(
+  endpoint: ServerEndpoint,
+  signal: AbortSignal,
+  onConnected: () => void,
+  onEvent: (event: ScheduleStreamEvent) => void,
+): Promise<void> {
+  const response = await fetch(`${endpoint.url}/schedules/stream`, {
+    headers: { authorization: `Bearer ${endpoint.token}` },
+    signal,
+  });
+  if (!response.ok) {
+    const result = z.object({ error: z.string() }).parse(await response.json());
+    throw new Error(result.error);
+  }
+  if (!response.body) throw new Error('Server returned an empty schedule stream');
+  if (!response.headers.get('content-type')?.startsWith('text/event-stream')) {
+    throw new Error('Server returned an invalid schedule stream content type');
+  }
+  onConnected();
+  let buffer = '';
+  const text = new TextDecoder();
+  for await (const chunk of response.body) {
+    buffer += text.decode(chunk, { stream: true });
+    if (buffer.length > 16 * 1024 * 1024) throw new Error('Schedule event frame exceeds 16 MiB');
+    let boundary: RegExpExecArray | null;
+    while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
+      const frame = buffer.slice(0, boundary.index);
+      buffer = buffer.slice(boundary.index + boundary[0].length);
+      const data = frame.split(/\r?\n/).filter(line => line.startsWith('data:'))
+        .map(line => line.slice(5).trimStart()).join('\n');
+      if (!data) continue;
+      onEvent(scheduleStreamEventSchema.parse(JSON.parse(data)));
+    }
+  }
+  if (!signal.aborted) throw new Error('Schedule event stream disconnected');
 }

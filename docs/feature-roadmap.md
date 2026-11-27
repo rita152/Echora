@@ -14,7 +14,7 @@
 | 4 | 图片应用内预览与标注 | 已完成 | 统一查看器、缩放平移、矢量标注、图钉评论与导出、`@` 图片引用与内置浏览器截图直开预览、直接加入输入区与清空全部标注、原图与可编辑矢量图层/评论非破坏持久化、按设备权限校验及设备/worktree/路径元数据保留 |
 | 5 | 内置 Browser | 已完成 | 独立 Browser 功能区与右侧面板多标签浏览、模型输出网址内联预览与全屏跳转、下载与清理、Chrome Cookie 文件/扩展导入及 Agent CDP 控制 |
 | 6 | Composer：Slash Command 与 @ 引用 | 已完成 | 内置 `/` 命令（含 `/model` 模型切换）、Skills（`/skill:` 与 `$`）、提示词模板与扩展命令动态发现，`@` 文件/目录/图片/行范围/代码片段引用与 worktree/设备范围支持，交互与视觉对齐 ChatGPT App |
-| 7 | 任务面板与定时任务 | 部分实现 | Tasks 列表/四列看板与新建任务弹窗；待实现 `trigger`/`new_session` 定时调度与常驻调度器 |
+| 7 | 任务面板与定时任务 | 已完成 | Tasks 列表/四列看板/定时任务视图与新建弹窗；内置角色受限 `schedule` 工具、`trigger`/`new_session` 模式、自然语言与 Cron/时区解析、常驻调度器、运行历史/日志与跨端通知 |
 | 8 | Worktree 并行开发 | 部分实现 | 首页分支切换/新建与工作树开关、Tasks Worktree 模式；待实现复用、管理界面与跨设备同步 |
 | 9 | 设置页：订阅 / API 管理与 Token 统计 | 部分实现 | 服务端 `clientId` 用量去重统计与 `openai-codex` OAuth 接口；待补全设置页多 provider 管理与用量视图 |
 | 10 | Custom 页面 | 部分实现 | 只读读取当前会话 Skills、提示词模板与扩展并支持搜索；待实现安装编辑启停与 MCP 连接管理 |
@@ -125,22 +125,19 @@
 
 ## 7. 任务面板与定时任务
 
-部分实现。看板与交互说明见 [拉取请求与 Automations 面板对齐](review-tasks-parity.md)。
+已完成。看板与交互说明见 [拉取请求与 Automations 面板对齐](review-tasks-parity.md)，调度器与 HTTP/SSE 协议见 [本地 Server 协议](local-server.md)。
 
 **已实现**
 
-- 左侧图标栏“任务面板”统一汇总所有会话的 `prompt`、`continue` 和 `compact` 任务以及本地待办与草稿。
-- 支持 List / Kanban 视图、按项目总览与四列钻取看板（Draft / In Progress / Awaiting you / Done）、Attention / Classic 模式切换、Needs review 筛选、“Ready for you”提示、置顶、快速添加、F2 重命名、详情浮层（备注、优先级、截止日期、Goal）、Draft 拖放/键盘排序、拖入 In Progress 发送、停止运行任务与跳转对应会话。
+- 左侧图标栏“任务面板”统一汇总所有会话的 `prompt`、`continue` 和 `compact` 任务、本地待办与草稿，以及用户与 agent 创建的定时任务。
+- 支持 List / Kanban / Scheduled 视图、按项目总览与四列钻取看板（Draft / In Progress / Awaiting you / Done）、Attention / Classic 模式切换、Needs review 筛选、“Ready for you”提示、置顶、快速添加、F2 重命名、详情浮层（备注、优先级、截止日期、Goal）、Draft 拖放/键盘排序、拖入 In Progress 发送、停止运行任务与跳转对应会话。
 - 新建任务支持选择项目、Local / Worktree 运行环境、权限级别提示、模型与思考强度、图片附件、语音听写、`@` 文件引用、`/` 内置命令、存为草稿、设为目标以及草稿持久化。
-
-**待实现**
-
-- **当前会话 `trigger`**：仅向 orchestrator 暴露，worker 不可用。orchestrator 创建定时触发器，自动绑定其当前 `sessionId`，工具立即返回。到期后向原会话投递事件，唤醒 orchestrator 并延续当前上下文；orchestrator 可先结束本轮，无需通过 `wait` 或轮询等待。
-- **新会话 `new_session`**：选择项目、初始上下文、运行设备、工作目录或 worktree、模型与初始 prompt，每次触发都创建独立的新会话并发送 prompt。例如按用户时区每天 09:00，在指定项目的新 Codex 会话中发送 `hello`。
-- 支持指定日期时间、延迟执行、固定间隔、每日 / 每周 / 每月循环与 cron；支持自然语言输入，保存时区并展示下次执行时间。
-- 提供内置 `schedule` 工具，显式选择 `trigger` 或 `new_session` 模式，支持创建、查询、修改、暂停、恢复与删除任务，与用户界面共用同一调度服务；工具定义与调用入口均按角色限制 `trigger`，仅允许 orchestrator 使用。
-- 调度器随设备 server 常驻运行，持久化保存任务和执行状态，桌面或手机界面关闭后继续调度。
-- 将用户与 agent 创建的定时任务纳入任务面板，展示执行模式、创建来源、目标会话或项目及上下文配置、执行设备、时间规则、状态和下次运行时间，并支持编辑、暂停、恢复、删除、立即执行、运行历史、日志与跨端完成通知。
+- **当前会话 `trigger`**：仅向 orchestrator 暴露，worker（与 `side_chat`）在工具定义、执行入口及服务端接口均不可用。orchestrator 创建定时触发器后自动绑定当前 `sessionId` 并立即返回，可先结束本轮无需 `wait` 或轮询；到期后向原会话写入 `scheduled_task.triggered` 事件并提交唤醒任务，延续原有上下文。
+- **新会话 `new_session`**：支持选择项目、初始上下文、运行设备、工作目录或隔离 Git `worktree`（自动创建独立分支与 worktree 目录）、模型与思考强度及初始 prompt，每次触发均创建独立新会话并发送 prompt。
+- **时间规则、自然语言与时区**：支持指定日期时间（`once`）、延迟执行（`delay`）、固定间隔（`interval`）、每日（`daily`）/ 每周（`weekly`）/ 每月（`monthly`，自动适配大小月与闰年）与 5 段 `cron`（含 `@daily`/`@hourly` 等别名）；支持中英文自然语言解析与实时预览，持久化 IANA 时区并展示下次执行时间与倒计时。
+- **内置 `schedule` 工具**：通过 Pi Worker IPC 接入服务端同一 `SchedulerService`，显式选择 `trigger` 或 `new_session` 模式，支持 `create`、`list`、`get`、`update`、`pause`、`resume`、`delete`、`run_now` 与 `history`；工具 schema 与服务端入口均严格校验会话角色。
+- **常驻调度与重启恢复**：`SchedulerService` 随设备 server 常驻运行，基于 SQLite（`user_version = 10`，`scheduled_tasks` / `scheduled_task_runs` / `scheduled_notifications`）持久化任务配置、执行历史、结构化日志与通知，关闭桌面或手机界面后继续调度，重启后自动恢复运行记录与排期。
+- **任务面板集成与跨端完成通知**：任务面板“定时任务”视图统一展示用户与 agent 创建的任务（执行模式、创建来源、目标会话或项目/目录/Worktree/上下文/模型、执行设备、时间规则、时区、状态与下次运行时间），支持新建/编辑、暂停/恢复、删除、立即执行、运行历史与结构化日志抽屉；服务端通过 `GET /schedules/stream` SSE 实时推送状态变更与跨端完成通知，桌面端同时提供应用内通知横幅、通知中心与系统级 OS 通知点击直达会话。
 
 ## 8. Worktree 并行开发
 

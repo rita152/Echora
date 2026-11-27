@@ -15,8 +15,13 @@ import {
   imageDeviceMetadataSchema,
   imageSourceOriginSchema,
   imageWorktreeMetadataSchema,
+  scheduleRuleSchema,
+  scheduledTaskModeSchema,
+  scheduledTaskSourceSchema,
+  scheduledTaskStatusSchema,
   thinkingLevelSchema,
   type EventRecord,
+  type ScheduleStreamEvent,
 } from './domain.js';
 import { HttpError, errorMessage } from './errors.js';
 import { acquireServerLock } from './server-lock.js';
@@ -40,6 +45,7 @@ import { ConversationProjector, updatesConversationList, type ConversationHistor
 import { GitHubClient } from './github-client.js';
 import { GitHubCredentials } from './github-credentials.js';
 import { GitHubSyncService } from './github-sync.js';
+import { SchedulerService } from './scheduler.js';
 import { SERVER_API_VERSION } from './server-protocol.js';
 
 async function installedSdkVersion(): Promise<string> {
@@ -131,6 +137,55 @@ const sessionInput = z.object({
   kind: z.enum(['orchestrator', 'side_chat', 'worker']).default('orchestrator'),
   parentSessionId: z.uuid().nullable().default(null),
 }).strict();
+const scheduleModelSchema = z.object({ provider: identifier, modelId: identifier }).strict();
+const createScheduleBody = z.object({
+  title: z.string().trim().max(200).optional(),
+  mode: scheduledTaskModeSchema,
+  source: scheduledTaskSourceSchema.optional(),
+  createdBySessionId: z.uuid().nullable().optional(),
+  clientId: identifier,
+  sessionId: z.uuid().nullable().optional(),
+  projectId: z.string().max(1000).nullable().optional(),
+  projectName: z.string().max(500).nullable().optional(),
+  initialContext: z.string().max(100_000).nullable().optional(),
+  deviceId: deviceIdSchema.optional(),
+  deviceName: z.string().max(500).optional(),
+  cwd: workspaceCwdSchema.nullable().optional(),
+  workspaceMode: z.enum(['local', 'worktree']).optional(),
+  worktreeBaseRef: z.string().max(500).nullable().optional(),
+  model: scheduleModelSchema.nullable().optional(),
+  thinkingLevel: thinkingLevelSchema.nullable().optional(),
+  prompt: z.string().trim().min(1).max(1_000_000),
+  rule: scheduleRuleSchema.optional(),
+  naturalLanguage: z.string().trim().min(1).max(500).nullable().optional(),
+  timezone: z.string().trim().min(1).max(100).optional(),
+  status: z.enum(['active', 'paused']).optional(),
+}).strict();
+const updateScheduleBody = z.object({
+  title: z.string().trim().max(200).optional(),
+  mode: scheduledTaskModeSchema.optional(),
+  sessionId: z.uuid().nullable().optional(),
+  projectId: z.string().max(1000).nullable().optional(),
+  projectName: z.string().max(500).nullable().optional(),
+  initialContext: z.string().max(100_000).nullable().optional(),
+  deviceId: deviceIdSchema.optional(),
+  deviceName: z.string().max(500).optional(),
+  cwd: workspaceCwdSchema.nullable().optional(),
+  workspaceMode: z.enum(['local', 'worktree']).optional(),
+  worktreeBaseRef: z.string().max(500).nullable().optional(),
+  model: scheduleModelSchema.nullable().optional(),
+  thinkingLevel: thinkingLevelSchema.nullable().optional(),
+  prompt: z.string().trim().min(1).max(1_000_000).optional(),
+  rule: scheduleRuleSchema.optional(),
+  naturalLanguage: z.string().trim().min(1).max(500).nullable().optional(),
+  timezone: z.string().trim().min(1).max(100).optional(),
+  status: z.enum(['active', 'paused']).optional(),
+}).strict();
+const parseScheduleBody = z.object({
+  naturalLanguage: z.string().trim().min(1).max(500).optional(),
+  rule: scheduleRuleSchema.optional(),
+  timezone: z.string().trim().min(1).max(100).optional(),
+}).strict();
 
 export interface ServerOptions {
   dataDir: string;
@@ -187,6 +242,21 @@ export async function createServer(options: ServerOptions) {
       platform: serverDevice.platform,
       mode: serverDevice.mode,
     },
+  });
+  const scheduler = new SchedulerService(store, runtime, {
+    dataDir,
+    device: serverDevice,
+  });
+  runtime.setToolRequestHandler((context, tool, args) => {
+    if (tool === 'schedule') {
+      return scheduler.handleToolCall({
+        callerSessionId: context.sessionId,
+        callerSessionKind: context.sessionKind,
+        source: 'agent',
+        clientId: context.clientId,
+      }, args);
+    }
+    throw new HttpError(400, `Unknown built-in tool: ${tool}`);
   });
 
   app.addHook('onRequest', async (request) => {
@@ -689,9 +759,109 @@ export async function createServer(options: ServerOptions) {
     return store.usageSummary(query);
   });
 
+  app.get('/schedules', async (request) => {
+    const query = z.object({
+      mode: scheduledTaskModeSchema.optional(),
+      status: scheduledTaskStatusSchema.optional(),
+      sessionId: z.uuid().optional(),
+      projectId: z.string().max(1000).optional(),
+      source: scheduledTaskSourceSchema.optional(),
+    }).strict().parse(request.query);
+    return scheduler.list(query);
+  });
+  app.post('/schedules/parse', async (request) => {
+    const input = parseScheduleBody.parse(request.body);
+    return scheduler.parseSchedule(input);
+  });
+  app.post('/schedules', async (request, reply) => {
+    const input = createScheduleBody.parse(request.body);
+    const created = await scheduler.create(input, {
+      source: input.source ?? 'user',
+      clientId: input.clientId,
+      callerSessionId: input.createdBySessionId ?? undefined,
+    });
+    return reply.code(201).send(created);
+  });
+  app.get('/schedules/notifications', async (request) => {
+    const query = z.object({
+      unreadOnly: z.enum(['0', '1', 'true', 'false']).optional(),
+      limit: z.coerce.number().int().min(1).max(200).default(50),
+    }).strict().parse(request.query);
+    return scheduler.listNotifications({
+      unreadOnly: query.unreadOnly === '1' || query.unreadOnly === 'true',
+      limit: query.limit,
+    });
+  });
+  app.post('/schedules/notifications/read-all', async () => scheduler.markAllNotificationsRead());
+  app.post<{ Params: { id: string } }>('/schedules/notifications/:id/read', async (request) => {
+    return scheduler.markNotificationRead(z.uuid().parse(request.params.id));
+  });
+  app.get('/schedules/stream', async (_request, reply) => {
+    reply.hijack();
+    const output = reply.raw;
+    output.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    output.write(': connected\n\n');
+    let closed = false;
+    const onEvent = (event: ScheduleStreamEvent) => {
+      if (closed) return;
+      output.write(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    };
+    const heartbeat = setInterval(() => {
+      if (!closed && !output.writableNeedDrain) output.write(': heartbeat\n\n');
+    }, 15_000);
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(heartbeat);
+      scheduler.streamEvents.off('event', onEvent);
+      streams.delete(close);
+      output.end();
+    };
+    output.on('close', close);
+    streams.add(close);
+    scheduler.streamEvents.on('event', onEvent);
+  });
+  app.get<{ Params: { id: string } }>('/schedules/:id', async (request) => {
+    return scheduler.get(z.uuid().parse(request.params.id));
+  });
+  app.patch<{ Params: { id: string } }>('/schedules/:id', async (request) => {
+    const id = z.uuid().parse(request.params.id);
+    const input = updateScheduleBody.parse(request.body);
+    return scheduler.update(id, input);
+  });
+  app.post<{ Params: { id: string } }>('/schedules/:id/pause', async (request) => {
+    return scheduler.pause(z.uuid().parse(request.params.id));
+  });
+  app.post<{ Params: { id: string } }>('/schedules/:id/resume', async (request) => {
+    return scheduler.resume(z.uuid().parse(request.params.id));
+  });
+  app.post<{ Params: { id: string } }>('/schedules/:id/delete', async (request) => {
+    return scheduler.delete(z.uuid().parse(request.params.id));
+  });
+  app.delete<{ Params: { id: string } }>('/schedules/:id', async (request) => {
+    return scheduler.delete(z.uuid().parse(request.params.id));
+  });
+  app.post<{ Params: { id: string } }>('/schedules/:id/run', async (request, reply) => {
+    const run = await scheduler.runNow(z.uuid().parse(request.params.id));
+    return reply.code(202).send(run);
+  });
+  app.get<{ Params: { id: string } }>('/schedules/:id/runs', async (request) => {
+    const id = z.uuid().parse(request.params.id);
+    const query = z.object({ limit: z.coerce.number().int().min(1).max(200).default(50) }).strict().parse(request.query);
+    return scheduler.listRuns(id, query.limit);
+  });
+  app.get<{ Params: { id: string; runId: string } }>('/schedules/:id/runs/:runId', async (request) => {
+    return scheduler.getRun(z.uuid().parse(request.params.id), z.uuid().parse(request.params.runId));
+  });
+
   app.addHook('preClose', async () => {
     for (const close of streams) close();
-    await Promise.all([accounts.close(), terminals.close(), runtime.close(), githubSync.close()]);
+    await Promise.all([scheduler.close(), accounts.close(), terminals.close(), runtime.close(), githubSync.close()]);
   });
   app.addHook('onClose', async () => {
     try { store.close(); }
@@ -699,5 +869,6 @@ export async function createServer(options: ServerOptions) {
   });
   runtime.start();
   githubSync.start();
-  return { app, store, runtime, token, githubCredentials, githubClient, githubSync };
+  scheduler.start();
+  return { app, store, runtime, scheduler, token, githubCredentials, githubClient, githubSync };
 }

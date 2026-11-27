@@ -67,7 +67,7 @@ curl -fsS "$ECHORA_URL/health"
 
 | 方法与路径 | 请求内容或查询 | 响应 |
 | --- | --- | --- |
-| `GET /health` | 无需 token | 运行状态、`apiVersion`（当前 `4`）、运行模式、`device` 信息、SDK 名称和版本 |
+| `GET /health` | 无需 token | 运行状态、`apiVersion`（当前 `5`）、运行模式、`device` 信息、SDK 名称和版本 |
 | `POST /sessions` | `{cwd, model?: {provider, modelId}, thinkingLevel?, explicitModel?, title?, kind?, parentSessionId?}` | `201`，SessionRecord |
 | `GET /sessions` | 无 | SessionRecord 数组 |
 | `GET /sessions/:id` | 无 | `{session, runtime, lastEventId}` |
@@ -239,7 +239,7 @@ curl -fsS "$ECHORA_URL/usage?clientId=api-example" \
 | `client-id` | 默认 CLI 客户端 UUID，重启后保持一致 |
 | `github-credentials.json` | 独立 GitHub API 凭据及传输/刷新偏好，权限 `0600`（不返回原始 token） |
 | `server.lock.sqlite` | 数据目录的进程独占锁；文件保留，锁在 server 退出时自动释放 |
-| `server.sqlite` 及 WAL 文件 | 会话索引、任务、事件、用量、`github_links` 与 `image_assets`/`session_task_images` 生命周期绑定（`user_version = 9`） |
+| `server.sqlite` 及 WAL 文件 | 会话索引、任务、事件、用量、`github_links`、`image_assets`/`session_task_images` 与定时任务调度表（`user_version = 10`） |
 | `image-assets/<assetId>/` | 按资产 ID 隔离存放原图与合成图二进制文件，权限 `0600`（删除会话时清理独占目录） |
 | `sessions/<sessionId>/` | Pi JSONL 历史和 runtime.log |
 
@@ -369,3 +369,23 @@ server 内置 `ImageAssetService`，在 `<dataDir>/image-assets/<assetId>/` 原�
 
 - **设备策略与元数据**：`createServer({ device })` 支持配置当前服务端设备标识、名称、平台、模式与 `allowedRoots`；对带有 `deviceId` 的工作区与图片请求进行归属及根目录边界校验（不匹配或越界返回 `403`），并在读取带 `?includeMetadata=1` 的工作区图片及保存图片资产时解析 Git 主仓库、当前 `worktree` 根路径及分支元数据。
 - **独占资源清理**：`POST /sessions/:id/prompts` 为带 `assetId` 的图片写入 `session_task_images` 绑定并关联会话；调用 `POST /sessions/:id/delete` 删除会话时，会同步清理不再被其他会话引用的独占 `<dataDir>/image-assets/<assetId>/` 目录。
+
+## 定时任务调度与跨端通知（`apiVersion: 5`）
+
+server 内置常驻 `SchedulerService`（`src/scheduler.ts`、`src/schedule-expr.ts`、`src/schedule-tool.ts`），与内置 `schedule` Pi 工具及桌面/远端界面共用同一 SQLite 持久化调度服务（`user_version = 10`，含 `scheduled_tasks`、`scheduled_task_runs`、`scheduled_notifications`）：
+
+| 方法与路径 | 请求内容或查询 | 响应与说明 |
+| --- | --- | --- |
+| `GET /schedules` | 可选 `?mode=&status=&sessionId=&projectId=&source=` | 定时任务列表（`ScheduledTaskRecord[]`） |
+| `POST /schedules/parse` | `{naturalLanguage?, rule?, timezone?}` | 解析中英文自然语言或结构化规则，返回 `ParsedSchedulePreview` 及后续预计执行时间 |
+| `POST /schedules` | `{mode, prompt, clientId, rule?, naturalLanguage?, timezone?, sessionId?, cwd?, workspaceMode?, initialContext?, model?, ...}` | `201`，创建定时任务；`trigger` 模式仅允许绑定 `orchestrator` 会话（`worker`/`side_chat` 返回 `403`） |
+| `GET /schedules/:id` / `PATCH /schedules/:id` | 更新规则、时区、上下文、模型或工作区配置 | `ScheduledTaskRecord` |
+| `POST /schedules/:id/pause` / `resume` / `delete` | 无 | 暂停、恢复或删除定时任务（同步支持 `DELETE /schedules/:id`） |
+| `POST /schedules/:id/run` | 无 | `202`，立即执行一次并返回 `ScheduledTaskRunRecord` |
+| `GET /schedules/:id/runs` / `.../:runId` | 可选 `?limit=50` | 运行历史与结构化日志（`logs: [{timestamp, level, message}]`） |
+| `GET /schedules/notifications` | 可选 `?unreadOnly=1&limit=50` | 跨端完成/失败通知列表 |
+| `POST /schedules/notifications/:id/read` / `read-all` | 无 | 将单条或全部通知标记为已读 |
+| `GET /schedules/stream` | 无 | 全局 SSE 推送 `schedule.{created,updated,deleted,run_started,run_updated,run_completed,run_failed,notification}` |
+
+- **角色隔离**：Pi Worker 仅在 `sessionKind === 'orchestrator'` 时于内置 `schedule` 工具定义中暴露 `trigger` 模式；`worker` 与 `side_chat` 仅可见 `new_session`，且工具执行入口与 `SchedulerService` 均对 `trigger` 强制校验角色与目标会话类型。
+- **常驻与重启恢复**：关闭客户端窗口不影响定时任务触发；server 重启后自动校验遗留 `running` 运行记录并重新装载所有 `active` 任务的定时器。

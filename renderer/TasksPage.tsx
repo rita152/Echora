@@ -12,8 +12,15 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from 'react';
-import type { PiThinkingLevel, SessionRecord, TaskSummary } from '../src/domain.js';
+import type {
+  PiThinkingLevel,
+  ScheduledNotificationRecord,
+  ScheduledTaskRecord,
+  SessionRecord,
+  TaskSummary,
+} from '../src/domain.js';
 import type { WorkspaceEntry, WorkspaceFile } from '../src/workspace.js';
+import { ScheduledTasksPanel } from './ScheduledTasksPanel';
 import { sidebarProjectName, type SidebarProject } from './sidebar-state';
 import { menuItems, moveMenuFocus, trapDialogTab } from './focus';
 import { Icon } from './Icon';
@@ -121,6 +128,15 @@ export interface TasksPageProps {
   projects: readonly SidebarProject[];
   sessions: readonly SessionRecord[];
   tasks: readonly TaskSummary[];
+  schedules?: readonly ScheduledTaskRecord[];
+  scheduleNotifications?: readonly ScheduledNotificationRecord[];
+  clientId?: string;
+  device?: { id: string; name: string };
+  requestedScheduleId?: string | null;
+  onClearRequestedSchedule?(): void;
+  onRefreshSchedules?(): Promise<void>;
+  onMarkScheduleNotificationRead?(id: string): Promise<void>;
+  onMarkAllScheduleNotificationsRead?(): Promise<void>;
   onOpen(sessionId: string): void;
   onOpenDraft?(input: {
     projectId: string | null;
@@ -353,6 +369,15 @@ export function TasksPage({
   projects,
   sessions,
   tasks,
+  schedules = [],
+  scheduleNotifications = [],
+  clientId = '',
+  device = { id: 'local', name: 'local' },
+  requestedScheduleId = null,
+  onClearRequestedSchedule,
+  onRefreshSchedules,
+  onMarkScheduleNotificationRead,
+  onMarkAllScheduleNotificationsRead,
   onOpen,
   onOpenDraft,
   onCreateTask,
@@ -367,6 +392,8 @@ export function TasksPage({
 }: TasksPageProps) {
   const [preferences, setPreferences] = useState<TasksPagePreferences>(() =>
     loadTasksPagePreferences(localStorage));
+  const [selectedScheduleId, setSelectedScheduleId] = useState<string | null>(null);
+  const [scheduleEditorRequest, setScheduleEditorRequest] = useState(0);
   const [newTask, setNewTask] = useState<{ projectId: string | null; sendAsDraft: boolean } | null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
   const [detailFocus, setDetailFocus] = useState<'notes' | null>(null);
@@ -396,6 +423,13 @@ export function TasksPage({
       patchPreferences({ activeProjectId: null });
     }
   }, [patchPreferences, preferences.activeProjectId, projects]);
+
+  useEffect(() => {
+    if (!requestedScheduleId) return;
+    patchPreferences({ view: 'scheduled' });
+    setSelectedScheduleId(requestedScheduleId);
+    onClearRequestedSchedule?.();
+  }, [onClearRequestedSchedule, patchPreferences, requestedScheduleId]);
 
   const cards = useMemo(() => buildBoardCards({ projects, sessions, tasks, preferences }), [
     preferences,
@@ -878,7 +912,11 @@ export function TasksPage({
     <SegmentedControl<TasksView>
       label="Task view"
       value={preferences.view}
-      options={[{ value: 'list', label: 'List' }, { value: 'kanban', label: 'Kanban' }]}
+      options={[
+        { value: 'list', label: 'List' },
+        { value: 'kanban', label: 'Kanban' },
+        { value: 'scheduled', label: 'Scheduled' },
+      ]}
       onChange={view => patchPreferences({ view })}
     />
   );
@@ -887,6 +925,8 @@ export function TasksPage({
     card => preferences.boardMode === 'attention' || card.status !== 'awaitingYou',
   ).length;
   const reviewCount = cards.filter(cardNeedsReview).length;
+  const activeScheduleCount = schedules.filter(item => item.status === 'active').length;
+  const unreadScheduleNotifications = scheduleNotifications.filter(item => !item.readAt).length;
 
   return (
     <main className="tasks-page" aria-label="Tasks">
@@ -946,6 +986,18 @@ export function TasksPage({
               </button>
               <button
                 type="button"
+                className={`tasks-sidebar-item ${preferences.view === 'scheduled' ? 'active' : ''}`}
+                onClick={() => patchPreferences({ view: 'scheduled' })}
+              >
+                <Icon name="goal-summary" size={16} />
+                <span className="truncate">定时任务</span>
+                <span className="tasks-sidebar-count">
+                  {activeScheduleCount}
+                  {unreadScheduleNotifications > 0 ? ` · ${unreadScheduleNotifications}` : ''}
+                </span>
+              </button>
+              <button
+                type="button"
                 className={`tasks-sidebar-item ${preferences.needsReview ? 'active' : ''}`}
                 aria-pressed={preferences.needsReview}
                 onClick={() => patchPreferences({ needsReview: !preferences.needsReview, revealReviewFold: false })}
@@ -995,6 +1047,24 @@ export function TasksPage({
           <>
             <span className="tasks-toolbar-leading" />
             {viewControl}
+          </>
+        ) : preferences.view === 'scheduled' ? (
+          <>
+            <div className="tasks-toolbar-leading">
+              <h1>定时任务</h1>
+              <span className="tasks-count">
+                {activeScheduleCount} 运行中 / {schedules.length} 项
+              </span>
+              {viewControl}
+            </div>
+            <button
+              type="button"
+              className="tasks-new-button"
+              onClick={() => setScheduleEditorRequest(n => n + 1)}
+            >
+              <Icon name="pr-plus" size={14} />
+              <span>新建定时任务</span>
+            </button>
           </>
         ) : (
           <>
@@ -1047,7 +1117,31 @@ export function TasksPage({
         </div>
       ) : null}
       <div className="tasks-body">
-        {preferences.view === 'kanban' ? (
+        {preferences.view === 'scheduled' ? (
+          <ScheduledTasksPanel
+            schedules={schedules}
+            notifications={scheduleNotifications}
+            sessions={sessions}
+            projects={projects}
+            clientId={clientId}
+            device={device}
+            initialProjectId={activeProject?.id ?? initialProjectId}
+            selectedScheduleId={selectedScheduleId}
+            onSelectScheduleId={setSelectedScheduleId}
+            onOpenSession={onOpen}
+            onRefresh={async () => {
+              await Promise.all([onRefresh?.(), onRefreshSchedules?.()]);
+            }}
+            onMarkNotificationRead={async id => {
+              await onMarkScheduleNotificationRead?.(id);
+            }}
+            onMarkAllNotificationsRead={async () => {
+              await onMarkAllScheduleNotificationsRead?.();
+            }}
+            onNotify={(title, tone, description) => pushToast(title, tone, description)}
+            editorOpenRequest={scheduleEditorRequest}
+          />
+        ) : preferences.view === 'kanban' ? (
           activeProject ? (
             <ProjectBoard
               project={activeProject}

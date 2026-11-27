@@ -2,6 +2,7 @@ import {
   thinkingLevelSchema,
   type ModelSelection,
   type PiThinkingLevel,
+  type SessionRecord,
   type TaskImage,
   type TaskKind,
 } from './domain.js';
@@ -45,6 +46,12 @@ const workerMessageSchema = z.discriminatedUnion('type', [
     thinkingLevel: thinkingLevelSchema.nullable(),
     error: z.string().nullable(),
   }),
+  z.object({
+    type: z.literal('tool_request'),
+    requestId: identifier,
+    tool: z.literal('schedule'),
+    args: z.record(z.string(), z.unknown()),
+  }),
   z.object({ type: z.literal('fatal'), error: z.string() }),
 ]);
 
@@ -63,12 +70,14 @@ export function isSessionUsageEvent(event: WorkerEvent): event is SessionUsageEv
 
 export interface WorkerConfig {
   sessionId: string;
+  sessionKind?: SessionRecord['kind'];
   hasHistory: boolean;
   cwd: string;
   sessionDir: string;
   sessionFile: string | null;
   agentDir: string;
   browserBridgePath?: string;
+  enableScheduleTool?: boolean;
   model: ModelSelection | null;
   thinkingLevel?: PiThinkingLevel;
 }
@@ -84,6 +93,13 @@ export type ParentCommand =
       provider: string;
       modelId: string;
       thinkingLevel?: PiThinkingLevel;
+    }
+  | {
+      type: 'tool_response';
+      requestId: string;
+      ok: boolean;
+      data?: unknown;
+      error?: string;
     }
   | { type: 'shutdown' };
 
@@ -103,5 +119,11 @@ export type WorkerMessage =
       model: ModelSelection | null;
       thinkingLevel: PiThinkingLevel | null;
       error: string | null;
+    }
+  | {
+      type: 'tool_request';
+      requestId: string;
+      tool: 'schedule';
+      args: Record<string, unknown>;
     }
   | { type: 'fatal'; error: string };

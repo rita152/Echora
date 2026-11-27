@@ -9,7 +9,13 @@ import {
   X,
 } from 'lucide-react';
 import type { BrowserAgentEvent, BrowserOpenTabEvent, DesktopBootstrap, ProjectBranchContext } from '../desktop/contracts.js';
-import type { SessionRecord, TaskRecord, TaskSummary } from '../src/domain.js';
+import type {
+  ScheduledNotificationRecord,
+  ScheduledTaskRecord,
+  SessionRecord,
+  TaskRecord,
+  TaskSummary,
+} from '../src/domain.js';
 import { Composer } from './Composer';
 import { ComposerModels, type ComposerModelPreference } from './composer-model';
 import { composerDrafts } from './composer-drafts';
@@ -98,6 +104,10 @@ export function App() {
   const startupPersistenceReady = useRef(false);
   const sessionRefreshSequence = useRef(0);
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
+  const [schedules, setSchedules] = useState<ScheduledTaskRecord[]>([]);
+  const [scheduleNotifications, setScheduleNotifications] = useState<ScheduledNotificationRecord[]>([]);
+  const [activeScheduleToast, setActiveScheduleToast] = useState<ScheduledNotificationRecord | null>(null);
+  const [requestedScheduleId, setRequestedScheduleId] = useState<string | null>(null);
   const [sidebarPreferences, setSidebarPreferences] = useState(defaultSidebarPreferences);
   const latestSidebar = useRef(sidebarPreferences);
   const [sidebarOverlayOpen, setSidebarOverlayOpen] = useState(false);
@@ -295,6 +305,27 @@ export function App() {
     setTasks(savedTasks);
     setSelectedId(current => current && !saved.some(session => session.id === current) ? null : current);
   }, []);
+  const refreshSchedules = useCallback(async () => {
+    if (!window.echora) return;
+    const [savedSchedules, savedNotifications] = await Promise.all([
+      window.echora.request<ScheduledTaskRecord[]>('GET', '/schedules'),
+      window.echora.request<ScheduledNotificationRecord[]>('GET', '/schedules/notifications?limit=50'),
+    ]);
+    setSchedules(savedSchedules);
+    setScheduleNotifications(savedNotifications);
+  }, []);
+  const markScheduleNotificationRead = useCallback(async (id: string) => {
+    const updated = await window.echora.request<ScheduledNotificationRecord>(
+      'POST',
+      `/schedules/notifications/${encodeURIComponent(id)}/read`,
+    );
+    setScheduleNotifications(current => current.map(item => item.id === id ? updated : item));
+  }, []);
+  const markAllScheduleNotificationsRead = useCallback(async () => {
+    await window.echora.request<{ updated: number }>('POST', '/schedules/notifications/read-all');
+    const now = new Date().toISOString();
+    setScheduleNotifications(current => current.map(item => ({ ...item, readAt: item.readAt ?? now })));
+  }, []);
   const start = useCallback(async () => {
     const sequence = ++sessionRefreshSequence.current;
     setStarting(true);
@@ -330,6 +361,7 @@ export function App() {
         savedTasks => { if (sequence === sessionRefreshSequence.current) setTasks(savedTasks); },
         cause => { if (sequence === sessionRefreshSequence.current) setError(String(cause)); },
       );
+      void refreshSchedules().catch(() => {});
       const saved = await sessionRequest;
       if (sequence !== sessionRefreshSequence.current) return;
       knownSessionIds.current = new Set(saved.map(session => session.id));
@@ -417,6 +449,74 @@ export function App() {
       void refreshSessions().catch((cause) => setError(String(cause)));
     }
   }, [feed.lastListUpdateId, refreshSessions]);
+  useEffect(() => {
+    if (!bootstrap || !window.echora) return;
+    let active = true;
+    let unsubscribe: (() => void) | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    const connect = () => {
+      if (!active || !window.echora) return;
+      unsubscribe?.();
+      unsubscribe = window.echora.subscribeSchedules(
+        event => {
+          if (!active) return;
+          if (event.type === 'schedule.created' || event.type === 'schedule.updated') {
+            const record = event.data as ScheduledTaskRecord;
+            setSchedules(current => {
+              const exists = current.some(item => item.id === record.id);
+              return exists
+                ? current.map(item => item.id === record.id ? record : item)
+                : [record, ...current];
+            });
+          } else if (event.type === 'schedule.deleted') {
+            const deletedId = (event.data as { id?: string })?.id;
+            if (deletedId) setSchedules(current => current.filter(item => item.id !== deletedId));
+          } else if (
+            event.type === 'schedule.run_started'
+            || event.type === 'schedule.run_updated'
+            || event.type === 'schedule.run_completed'
+            || event.type === 'schedule.run_failed'
+          ) {
+            void refreshSessions().catch(() => {});
+          } else if (event.type === 'schedule.notification') {
+            const notification = event.data as ScheduledNotificationRecord;
+            setScheduleNotifications(current => [notification, ...current.filter(item => item.id !== notification.id)].slice(0, 50));
+            setActiveScheduleToast(notification);
+            void refreshSessions().catch(() => {});
+          }
+        },
+        status => {
+          if (status.state === 'disconnected' && active) {
+            reconnectTimer = setTimeout(() => {
+              void refreshSchedules().catch(() => {});
+              connect();
+            }, 4000);
+          }
+        },
+      );
+    };
+    connect();
+    const offClick = window.echora.onScheduleNotificationClick(({ scheduleId, sessionId }) => {
+      if (sessionId) {
+        setSelectedId(sessionId);
+        setPage('chat');
+      } else {
+        setRequestedScheduleId(scheduleId);
+        setPage('tasks');
+      }
+    });
+    return () => {
+      active = false;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      unsubscribe?.();
+      offClick();
+    };
+  }, [bootstrap, refreshSchedules, refreshSessions]);
+  useEffect(() => {
+    if (!activeScheduleToast) return;
+    const timer = window.setTimeout(() => setActiveScheduleToast(null), 9000);
+    return () => window.clearTimeout(timer);
+  }, [activeScheduleToast]);
   useEffect(() => {
     const refresh = () => {
       if (bootstrap) void refreshSessions().catch((cause) => setError(String(cause)));
@@ -1274,10 +1374,21 @@ export function App() {
             projects={sidebarPreferences.projects}
             sessions={sessions.filter(session => !sidebarPreferences.archived.includes(session.id))}
             tasks={tasks}
+            schedules={schedules}
+            scheduleNotifications={scheduleNotifications}
+            clientId={bootstrap?.clientId ?? ''}
+            device={bootstrap ? { id: bootstrap.device.id, name: bootstrap.device.name } : { id: 'local', name: 'local' }}
+            requestedScheduleId={requestedScheduleId}
+            onClearRequestedSchedule={() => setRequestedScheduleId(null)}
+            onRefreshSchedules={refreshSchedules}
+            onMarkScheduleNotificationRead={markScheduleNotificationRead}
+            onMarkAllScheduleNotificationsRead={markAllScheduleNotificationsRead}
             initialProjectId={draftProjectId}
             sidebarOpen={sidebarOpen}
             onResizeSidebar={(event) => resize(event, 'left')}
-            onRefresh={refreshSessions}
+            onRefresh={async () => {
+              await Promise.all([refreshSessions(), refreshSchedules()]);
+            }}
             onOpen={openSession}
             onCreateTask={createPanelTask}
             onOpenDraft={openChatDraft}
@@ -1509,6 +1620,46 @@ export function App() {
         onOpenSidePanel={page === 'chat' ? openImageInPanel : undefined}
         onAddToComposer={targetComposerDraftKey ? addImageToComposer : undefined}
       />
+    )}
+    {activeScheduleToast && (
+      <div className="global-schedule-toast" role="status">
+        <div className="global-schedule-toast-head">
+          <strong>
+            定时任务{activeScheduleToast.status === 'completed' ? '已完成' : '执行异常'} · {activeScheduleToast.scheduleTitle}
+          </strong>
+          <button type="button" aria-label="关闭定时任务通知" onClick={() => setActiveScheduleToast(null)}>
+            <X size={13} />
+          </button>
+        </div>
+        <p>{activeScheduleToast.error ?? activeScheduleToast.summary ?? `设备 ${activeScheduleToast.deviceName}`}</p>
+        <div className="global-schedule-toast-actions">
+          {activeScheduleToast.sessionId ? (
+            <button
+              type="button"
+              onClick={() => {
+                const target = activeScheduleToast;
+                setActiveScheduleToast(null);
+                void markScheduleNotificationRead(target.id).catch(() => {});
+                if (target.sessionId) openSession(target.sessionId);
+              }}
+            >
+              打开会话
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => {
+              const target = activeScheduleToast;
+              setActiveScheduleToast(null);
+              void markScheduleNotificationRead(target.id).catch(() => {});
+              setRequestedScheduleId(target.scheduleId);
+              setPage('tasks');
+            }}
+          >
+            查看详情
+          </button>
+        </div>
+      </div>
     )}
     </ImageViewerContext.Provider>
   );

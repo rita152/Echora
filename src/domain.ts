@@ -539,3 +539,152 @@ export interface WorkspaceWorktreeEntry {
   isMain: boolean;
   isCurrent: boolean;
 }
+
+export const scheduledTaskModeSchema = z.enum(['trigger', 'new_session']);
+export type ScheduledTaskMode = z.infer<typeof scheduledTaskModeSchema>;
+
+export const scheduledTaskSourceSchema = z.enum(['user', 'agent']);
+export type ScheduledTaskSource = z.infer<typeof scheduledTaskSourceSchema>;
+
+export const scheduledTaskStatusSchema = z.enum(['active', 'paused', 'completed', 'error']);
+export type ScheduledTaskStatus = z.infer<typeof scheduledTaskStatusSchema>;
+
+export const scheduledRunTriggerKindSchema = z.enum(['scheduled', 'manual']);
+export type ScheduledRunTriggerKind = z.infer<typeof scheduledRunTriggerKindSchema>;
+
+export const scheduledRunStatusSchema = z.enum(['running', 'completed', 'failed', 'aborted', 'interrupted']);
+export type ScheduledRunStatus = z.infer<typeof scheduledRunStatusSchema>;
+
+export const scheduleRuleSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('once'),
+    runAt: z.iso.datetime({ offset: true }),
+  }).strict(),
+  z.object({
+    kind: z.literal('delay'),
+    delaySeconds: z.number().int().min(1).max(365 * 24 * 3600),
+    runAt: z.iso.datetime({ offset: true }).optional(),
+  }).strict(),
+  z.object({
+    kind: z.literal('interval'),
+    intervalSeconds: z.number().int().min(1).max(365 * 24 * 3600),
+  }).strict(),
+  z.object({
+    kind: z.literal('daily'),
+    hour: z.number().int().min(0).max(23),
+    minute: z.number().int().min(0).max(59),
+  }).strict(),
+  z.object({
+    kind: z.literal('weekly'),
+    daysOfWeek: z.array(z.number().int().min(0).max(6)).min(1).max(7),
+    hour: z.number().int().min(0).max(23),
+    minute: z.number().int().min(0).max(59),
+  }).strict(),
+  z.object({
+    kind: z.literal('monthly'),
+    dayOfMonth: z.number().int().min(1).max(31),
+    hour: z.number().int().min(0).max(23),
+    minute: z.number().int().min(0).max(59),
+  }).strict(),
+  z.object({
+    kind: z.literal('cron'),
+    expression: z.string().trim().min(1).max(200),
+  }).strict(),
+]);
+export type ScheduleRule = z.infer<typeof scheduleRuleSchema>;
+
+export interface ScheduledTaskRunLogEntry {
+  timestamp: string;
+  level: 'info' | 'warn' | 'error';
+  message: string;
+}
+
+export interface ScheduledTaskRecord {
+  id: string;
+  title: string;
+  mode: ScheduledTaskMode;
+  source: ScheduledTaskSource;
+  createdBySessionId: string | null;
+  clientId: string;
+  sessionId: string | null;
+  projectId: string | null;
+  projectName: string | null;
+  initialContext: string | null;
+  deviceId: string;
+  deviceName: string;
+  cwd: string | null;
+  workspaceMode: 'local' | 'worktree';
+  worktreeBaseRef: string | null;
+  model: ModelSelection | null;
+  thinkingLevel: PiThinkingLevel | null;
+  prompt: string;
+  rule: ScheduleRule;
+  naturalLanguage: string | null;
+  timezone: string;
+  status: ScheduledTaskStatus;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  lastRunStatus: ScheduledRunStatus | null;
+  lastRunId: string | null;
+  lastSessionId: string | null;
+  lastError: string | null;
+  runCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ScheduledTaskRunRecord {
+  id: string;
+  scheduleId: string;
+  triggerKind: ScheduledRunTriggerKind;
+  status: ScheduledRunStatus;
+  sessionId: string | null;
+  taskId: string | null;
+  cwd: string | null;
+  branch: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+  error: string | null;
+  summary: string | null;
+  logs: ScheduledTaskRunLogEntry[];
+}
+
+export interface ScheduledNotificationRecord {
+  id: string;
+  scheduleId: string;
+  runId: string;
+  scheduleTitle: string;
+  mode: ScheduledTaskMode;
+  sessionId: string | null;
+  taskId: string | null;
+  status: Exclude<ScheduledRunStatus, 'running'>;
+  summary: string | null;
+  error: string | null;
+  deviceId: string;
+  deviceName: string;
+  createdAt: string;
+  readAt: string | null;
+}
+
+export interface ScheduleStreamEvent {
+  id: number;
+  type:
+    | 'schedule.created'
+    | 'schedule.updated'
+    | 'schedule.deleted'
+    | 'schedule.run_started'
+    | 'schedule.run_updated'
+    | 'schedule.run_completed'
+    | 'schedule.run_failed'
+    | 'schedule.notification';
+  data: unknown;
+  createdAt: string;
+}
+
+export interface ParsedSchedulePreview {
+  rule: ScheduleRule;
+  timezone: string;
+  description: string;
+  nextRunAt: string | null;
+  upcomingRuns: string[];
+}

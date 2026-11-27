@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { mkdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -12,11 +13,13 @@ import {
   type AgentSessionEvent,
   type FileEntry,
   type SessionEntry,
+  type ToolDefinition,
 } from '@earendil-works/pi-coding-agent';
 import { formatReferencesContext, readStoredPrompt } from './conversation.js';
 import { defaultContinuePrompt, type ModelSelection, type PiThinkingLevel } from './domain.js';
 import { errorMessage } from './errors.js';
 import { createBrowserToolDefinition } from './browser-tool.js';
+import { createScheduleToolDefinition } from './schedule-tool.js';
 import type { ParentCommand, SessionUsageEvent, WorkerConfig, WorkerMessage } from './worker-protocol.js';
 
 interface ActiveTask {
@@ -35,6 +38,37 @@ let historyPublished = false;
 let processedEntries = 0;
 let usageTaskId: string | undefined;
 let usageModel: ModelSelection | null = null;
+const pendingToolRequests = new Map<string, {
+  resolve: (data: unknown) => void;
+  reject: (error: Error) => void;
+}>();
+
+function invokeParentScheduleTool(args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+  if (!process.connected) return Promise.reject(new Error('Parent server IPC channel is not connected'));
+  if (signal?.aborted) return Promise.reject(new Error('Schedule tool call was aborted'));
+  const requestId = randomUUID();
+  return new Promise<unknown>((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timeout);
+      signal?.removeEventListener('abort', onAbort);
+      pendingToolRequests.delete(requestId);
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(new Error('Schedule tool call was aborted'));
+    };
+    const timeout = setTimeout(() => {
+      cleanup();
+      reject(new Error('Timed out waiting for scheduler response'));
+    }, 30_000);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    pendingToolRequests.set(requestId, {
+      resolve: (data) => { cleanup(); resolve(data); },
+      reject: (error) => { cleanup(); reject(error); },
+    });
+    send({ type: 'tool_request', requestId, tool: 'schedule', args });
+  });
+}
 
 function containsConversation(entries: Array<SessionEntry | FileEntry>): boolean {
   return entries.some(entry => entry.type === 'message'
@@ -114,9 +148,18 @@ async function initialize(config: WorkerConfig): Promise<void> {
   if (initialModel && !model) {
     throw new Error(`Unknown Pi model: ${initialModel.provider}/${initialModel.modelId}`);
   }
-  const customTools = config.browserBridgePath
-    ? [createBrowserToolDefinition(config.sessionId, config.browserBridgePath)]
-    : [];
+  const customTools: ToolDefinition[] = [];
+  if (config.browserBridgePath) {
+    customTools.push(createBrowserToolDefinition(config.sessionId, config.browserBridgePath));
+  }
+  if (config.enableScheduleTool) {
+    customTools.push(createScheduleToolDefinition({
+      sessionId: config.sessionId,
+      sessionKind: config.sessionKind ?? 'orchestrator',
+      cwd: config.cwd,
+      invoke: invokeParentScheduleTool,
+    }));
+  }
   const created = await createAgentSession({
     cwd: config.cwd,
     agentDir: config.agentDir,
@@ -395,6 +438,14 @@ async function handleCommand(command: ParentCommand): Promise<void> {
         });
       }
       break;
+    case 'tool_response': {
+      const pending = pendingToolRequests.get(command.requestId);
+      if (pending) {
+        if (command.ok) pending.resolve(command.data);
+        else pending.reject(new Error(command.error ?? 'Scheduler tool request failed'));
+      }
+      break;
+    }
     case 'shutdown': await shutdown(); break;
   }
 }

@@ -13,6 +13,17 @@ import type {
   ImageComment,
   ImageSourceMetadata,
   ModelSelection,
+  PiThinkingLevel,
+  ScheduleRule,
+  ScheduledNotificationRecord,
+  ScheduledRunStatus,
+  ScheduledRunTriggerKind,
+  ScheduledTaskMode,
+  ScheduledTaskRecord,
+  ScheduledTaskRunLogEntry,
+  ScheduledTaskRunRecord,
+  ScheduledTaskSource,
+  ScheduledTaskStatus,
   SessionRecord,
   TaskRecord,
   TaskStatus,
@@ -252,6 +263,79 @@ export function toImageAssetSummary(row: StoredImageAssetRow): ImageAssetSummary
   };
 }
 
+function scheduledTaskFromRow(row: Row): ScheduledTaskRecord {
+  return {
+    id: row.id as string,
+    title: row.title as string,
+    mode: row.mode as ScheduledTaskMode,
+    source: row.source as ScheduledTaskSource,
+    createdBySessionId: row.created_by_session_id as string | null,
+    clientId: row.client_id as string,
+    sessionId: row.session_id as string | null,
+    projectId: row.project_id as string | null,
+    projectName: row.project_name as string | null,
+    initialContext: row.initial_context as string | null,
+    deviceId: row.device_id as string,
+    deviceName: row.device_name as string,
+    cwd: row.cwd as string | null,
+    workspaceMode: row.workspace_mode as 'local' | 'worktree',
+    worktreeBaseRef: row.worktree_base_ref as string | null,
+    model: row.model === null ? null : JSON.parse(row.model as string) as ModelSelection,
+    thinkingLevel: row.thinking_level as PiThinkingLevel | null,
+    prompt: row.prompt as string,
+    rule: JSON.parse(row.rule_json as string) as ScheduleRule,
+    naturalLanguage: row.natural_language as string | null,
+    timezone: row.timezone as string,
+    status: row.status as ScheduledTaskStatus,
+    nextRunAt: row.next_run_at as string | null,
+    lastRunAt: row.last_run_at as string | null,
+    lastRunStatus: row.last_run_status as ScheduledRunStatus | null,
+    lastRunId: row.last_run_id as string | null,
+    lastSessionId: row.last_session_id as string | null,
+    lastError: row.last_error as string | null,
+    runCount: row.run_count as number,
+    createdAt: row.created_at as string,
+    updatedAt: row.updated_at as string,
+  };
+}
+
+function scheduledTaskRunFromRow(row: Row): ScheduledTaskRunRecord {
+  return {
+    id: row.id as string,
+    scheduleId: row.schedule_id as string,
+    triggerKind: row.trigger_kind as ScheduledRunTriggerKind,
+    status: row.status as ScheduledRunStatus,
+    sessionId: row.session_id as string | null,
+    taskId: row.task_id as string | null,
+    cwd: row.cwd as string | null,
+    branch: row.branch as string | null,
+    startedAt: row.started_at as string,
+    finishedAt: row.finished_at as string | null,
+    error: row.error as string | null,
+    summary: row.summary as string | null,
+    logs: JSON.parse(row.logs_json as string) as ScheduledTaskRunLogEntry[],
+  };
+}
+
+function scheduledNotificationFromRow(row: Row): ScheduledNotificationRecord {
+  return {
+    id: row.id as string,
+    scheduleId: row.schedule_id as string,
+    runId: row.run_id as string,
+    scheduleTitle: row.schedule_title as string,
+    mode: row.mode as ScheduledTaskMode,
+    sessionId: row.session_id as string | null,
+    taskId: row.task_id as string | null,
+    status: row.status as ScheduledNotificationRecord['status'],
+    summary: row.summary as string | null,
+    error: row.error as string | null,
+    deviceId: row.device_id as string,
+    deviceName: row.device_name as string,
+    createdAt: row.created_at as string,
+    readAt: row.read_at as string | null,
+  };
+}
+
 export class Store {
   private readonly db: DatabaseSync;
 
@@ -262,7 +346,7 @@ export class Store {
       this.db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()!.user_version);
       if (version === 0) this.createSchema();
-      else if (version < 1 || version > 9) {
+      else if (version < 1 || version > 10) {
         throw new Error(`Unsupported database schema version: ${version}`);
       }
       if (version < 2) this.migrateDesktopSchema();
@@ -273,12 +357,90 @@ export class Store {
       if (version < 7) this.migrateSearchIndex();
       if (version < 8) this.migrateGitHubLinks();
       if (version < 9) this.migrateImageAssets();
+      if (version < 10) this.migrateScheduledTasks();
       this.db.function('has_visible_text', { deterministic: true },
         value => typeof value === 'string' && /\S/.test(value) ? 1 : 0);
     } catch (error) {
       this.db.close();
       throw error;
     }
+  }
+
+  private migrateScheduledTasks(): void {
+    this.transaction(() => {
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS scheduled_tasks (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          mode TEXT NOT NULL CHECK(mode IN ('trigger', 'new_session')),
+          source TEXT NOT NULL CHECK(source IN ('user', 'agent')),
+          created_by_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+          client_id TEXT NOT NULL,
+          session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+          project_id TEXT,
+          project_name TEXT,
+          initial_context TEXT,
+          device_id TEXT NOT NULL,
+          device_name TEXT NOT NULL,
+          cwd TEXT,
+          workspace_mode TEXT NOT NULL DEFAULT 'local' CHECK(workspace_mode IN ('local', 'worktree')),
+          worktree_base_ref TEXT,
+          model TEXT,
+          thinking_level TEXT CHECK(thinking_level IS NULL OR thinking_level IN ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')),
+          prompt TEXT NOT NULL,
+          rule_json TEXT NOT NULL,
+          natural_language TEXT,
+          timezone TEXT NOT NULL,
+          status TEXT NOT NULL CHECK(status IN ('active', 'paused', 'completed', 'error')),
+          next_run_at TEXT,
+          last_run_at TEXT,
+          last_run_status TEXT CHECK(last_run_status IS NULL OR last_run_status IN ('running', 'completed', 'failed', 'aborted', 'interrupted')),
+          last_run_id TEXT,
+          last_session_id TEXT,
+          last_error TEXT,
+          run_count INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS scheduled_tasks_status_next ON scheduled_tasks(status, next_run_at);
+        CREATE INDEX IF NOT EXISTS scheduled_tasks_session ON scheduled_tasks(session_id);
+        CREATE TABLE IF NOT EXISTS scheduled_task_runs (
+          id TEXT PRIMARY KEY,
+          schedule_id TEXT NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
+          trigger_kind TEXT NOT NULL CHECK(trigger_kind IN ('scheduled', 'manual')),
+          status TEXT NOT NULL CHECK(status IN ('running', 'completed', 'failed', 'aborted', 'interrupted')),
+          session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+          task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+          cwd TEXT,
+          branch TEXT,
+          started_at TEXT NOT NULL,
+          finished_at TEXT,
+          error TEXT,
+          summary TEXT,
+          logs_json TEXT NOT NULL
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS scheduled_task_runs_schedule ON scheduled_task_runs(schedule_id, started_at DESC);
+        CREATE INDEX IF NOT EXISTS scheduled_task_runs_task ON scheduled_task_runs(task_id);
+        CREATE TABLE IF NOT EXISTS scheduled_notifications (
+          id TEXT PRIMARY KEY,
+          schedule_id TEXT NOT NULL,
+          run_id TEXT NOT NULL,
+          schedule_title TEXT NOT NULL,
+          mode TEXT NOT NULL CHECK(mode IN ('trigger', 'new_session')),
+          session_id TEXT,
+          task_id TEXT,
+          status TEXT NOT NULL CHECK(status IN ('completed', 'failed', 'aborted', 'interrupted')),
+          summary TEXT,
+          error TEXT,
+          device_id TEXT NOT NULL,
+          device_name TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          read_at TEXT
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS scheduled_notifications_created ON scheduled_notifications(created_at DESC);
+        PRAGMA user_version = 10;
+      `);
+    });
   }
 
   private migrateImageAssets(): void {
@@ -626,6 +788,10 @@ export class Store {
               WHERE t.session_id NOT IN (${placeholders})
             )`).run(...deletedIds, ...deletedIds);
         this.db.prepare(`UPDATE image_assets SET session_id = NULL WHERE session_id IN (${placeholders})`).run(...deletedIds);
+        const pausedAt = new Date().toISOString();
+        this.db.prepare(`UPDATE scheduled_tasks
+          SET status = 'paused', next_run_at = NULL, last_error = 'Target session was deleted.', updated_at = ?
+          WHERE mode = 'trigger' AND session_id IN (${placeholders}) AND status = 'active'`).run(pausedAt, ...deletedIds);
       }
       for (const sessionId of deletedIds) {
         this.db.prepare('DELETE FROM github_links WHERE session_id = ?').run(sessionId);
@@ -1283,5 +1449,263 @@ export class Store {
           WHERE t.session_id NOT IN (${placeholders})
         )
     `).all(...ids, ...ids).map(row => row.id as string);
+  }
+
+  createScheduledTask(record: ScheduledTaskRecord): ScheduledTaskRecord {
+    this.db.prepare(`INSERT INTO scheduled_tasks (
+      id, title, mode, source, created_by_session_id, client_id,
+      session_id, project_id, project_name, initial_context,
+      device_id, device_name, cwd, workspace_mode, worktree_base_ref,
+      model, thinking_level, prompt, rule_json, natural_language, timezone,
+      status, next_run_at, last_run_at, last_run_status, last_run_id, last_session_id,
+      last_error, run_count, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      record.id,
+      record.title,
+      record.mode,
+      record.source,
+      record.createdBySessionId,
+      record.clientId,
+      record.sessionId,
+      record.projectId,
+      record.projectName,
+      record.initialContext,
+      record.deviceId,
+      record.deviceName,
+      record.cwd,
+      record.workspaceMode,
+      record.worktreeBaseRef,
+      record.model === null ? null : JSON.stringify(record.model),
+      record.thinkingLevel,
+      record.prompt,
+      JSON.stringify(record.rule),
+      record.naturalLanguage,
+      record.timezone,
+      record.status,
+      record.nextRunAt,
+      record.lastRunAt,
+      record.lastRunStatus,
+      record.lastRunId,
+      record.lastSessionId,
+      record.lastError,
+      record.runCount,
+      record.createdAt,
+      record.updatedAt,
+    );
+    return record;
+  }
+
+  getScheduledTask(id: string): ScheduledTaskRecord | undefined {
+    const row = this.db.prepare('SELECT * FROM scheduled_tasks WHERE id = ?').get(id);
+    return row ? scheduledTaskFromRow(row) : undefined;
+  }
+
+  listScheduledTasks(filters?: {
+    mode?: ScheduledTaskMode;
+    status?: ScheduledTaskStatus;
+    sessionId?: string;
+    projectId?: string;
+    source?: ScheduledTaskSource;
+  }): ScheduledTaskRecord[] {
+    const conditions: string[] = [];
+    const params: SQLInputValue[] = [];
+    if (filters?.mode) { conditions.push('mode = ?'); params.push(filters.mode); }
+    if (filters?.status) { conditions.push('status = ?'); params.push(filters.status); }
+    if (filters?.sessionId) { conditions.push('session_id = ?'); params.push(filters.sessionId); }
+    if (filters?.projectId) { conditions.push('project_id = ?'); params.push(filters.projectId); }
+    if (filters?.source) { conditions.push('source = ?'); params.push(filters.source); }
+    const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    return this.db.prepare(`SELECT * FROM scheduled_tasks ${where}
+      ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'error' THEN 1 WHEN 'paused' THEN 2 ELSE 3 END,
+        COALESCE(next_run_at, '9999-12-31T23:59:59.999Z') ASC, updated_at DESC`)
+      .all(...params)
+      .map(scheduledTaskFromRow);
+  }
+
+  updateScheduledTask(record: ScheduledTaskRecord): ScheduledTaskRecord {
+    const result = this.db.prepare(`UPDATE scheduled_tasks SET
+      title = ?, mode = ?, source = ?, created_by_session_id = ?, client_id = ?,
+      session_id = ?, project_id = ?, project_name = ?, initial_context = ?,
+      device_id = ?, device_name = ?, cwd = ?, workspace_mode = ?, worktree_base_ref = ?,
+      model = ?, thinking_level = ?, prompt = ?, rule_json = ?, natural_language = ?, timezone = ?,
+      status = ?, next_run_at = ?, last_run_at = ?, last_run_status = ?, last_run_id = ?,
+      last_session_id = ?, last_error = ?, run_count = ?, updated_at = ?
+      WHERE id = ?`).run(
+      record.title,
+      record.mode,
+      record.source,
+      record.createdBySessionId,
+      record.clientId,
+      record.sessionId,
+      record.projectId,
+      record.projectName,
+      record.initialContext,
+      record.deviceId,
+      record.deviceName,
+      record.cwd,
+      record.workspaceMode,
+      record.worktreeBaseRef,
+      record.model === null ? null : JSON.stringify(record.model),
+      record.thinkingLevel,
+      record.prompt,
+      JSON.stringify(record.rule),
+      record.naturalLanguage,
+      record.timezone,
+      record.status,
+      record.nextRunAt,
+      record.lastRunAt,
+      record.lastRunStatus,
+      record.lastRunId,
+      record.lastSessionId,
+      record.lastError,
+      record.runCount,
+      record.updatedAt,
+      record.id,
+    );
+    if (result.changes !== 1) throw new Error(`Scheduled task does not exist: ${record.id}`);
+    return record;
+  }
+
+  deleteScheduledTask(id: string): boolean {
+    const result = this.db.prepare('DELETE FROM scheduled_tasks WHERE id = ?').run(id);
+    return result.changes === 1;
+  }
+
+  createScheduledTaskRun(run: ScheduledTaskRunRecord): ScheduledTaskRunRecord {
+    this.db.prepare(`INSERT INTO scheduled_task_runs (
+      id, schedule_id, trigger_kind, status, session_id, task_id,
+      cwd, branch, started_at, finished_at, error, summary, logs_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      run.id,
+      run.scheduleId,
+      run.triggerKind,
+      run.status,
+      run.sessionId,
+      run.taskId,
+      run.cwd,
+      run.branch,
+      run.startedAt,
+      run.finishedAt,
+      run.error,
+      run.summary,
+      JSON.stringify(run.logs),
+    );
+    return run;
+  }
+
+  getScheduledTaskRun(id: string): ScheduledTaskRunRecord | undefined {
+    const row = this.db.prepare('SELECT * FROM scheduled_task_runs WHERE id = ?').get(id);
+    return row ? scheduledTaskRunFromRow(row) : undefined;
+  }
+
+  getScheduledTaskRunByTaskId(taskId: string): ScheduledTaskRunRecord | undefined {
+    const row = this.db.prepare('SELECT * FROM scheduled_task_runs WHERE task_id = ?').get(taskId);
+    return row ? scheduledTaskRunFromRow(row) : undefined;
+  }
+
+  listScheduledTaskRuns(scheduleId: string, limit = 50): ScheduledTaskRunRecord[] {
+    return this.db.prepare(`SELECT * FROM scheduled_task_runs
+      WHERE schedule_id = ?
+      ORDER BY started_at DESC, rowid DESC
+      LIMIT ?`).all(scheduleId, limit).map(scheduledTaskRunFromRow);
+  }
+
+  listRunningScheduledTaskRuns(): ScheduledTaskRunRecord[] {
+    return this.db.prepare(`SELECT * FROM scheduled_task_runs WHERE status = 'running'
+      ORDER BY started_at ASC`).all().map(scheduledTaskRunFromRow);
+  }
+
+  updateScheduledTaskRun(run: ScheduledTaskRunRecord): ScheduledTaskRunRecord {
+    const result = this.db.prepare(`UPDATE scheduled_task_runs SET
+      status = ?, session_id = ?, task_id = ?, cwd = ?, branch = ?,
+      finished_at = ?, error = ?, summary = ?, logs_json = ?
+      WHERE id = ?`).run(
+      run.status,
+      run.sessionId,
+      run.taskId,
+      run.cwd,
+      run.branch,
+      run.finishedAt,
+      run.error,
+      run.summary,
+      JSON.stringify(run.logs),
+      run.id,
+    );
+    if (result.changes !== 1) throw new Error(`Scheduled task run does not exist: ${run.id}`);
+    return run;
+  }
+
+  createScheduledNotification(record: ScheduledNotificationRecord): ScheduledNotificationRecord {
+    this.db.prepare(`INSERT INTO scheduled_notifications (
+      id, schedule_id, run_id, schedule_title, mode, session_id, task_id,
+      status, summary, error, device_id, device_name, created_at, read_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      record.id,
+      record.scheduleId,
+      record.runId,
+      record.scheduleTitle,
+      record.mode,
+      record.sessionId,
+      record.taskId,
+      record.status,
+      record.summary,
+      record.error,
+      record.deviceId,
+      record.deviceName,
+      record.createdAt,
+      record.readAt,
+    );
+    // Keep bounded notification history (latest 500 records)
+    this.db.prepare(`DELETE FROM scheduled_notifications WHERE id NOT IN (
+      SELECT id FROM scheduled_notifications ORDER BY created_at DESC, rowid DESC LIMIT 500
+    )`).run();
+    return record;
+  }
+
+  listScheduledNotifications(options?: { unreadOnly?: boolean; limit?: number }): ScheduledNotificationRecord[] {
+    const limit = Math.max(1, Math.min(200, options?.limit ?? 50));
+    const where = options?.unreadOnly ? 'WHERE read_at IS NULL' : '';
+    return this.db.prepare(`SELECT * FROM scheduled_notifications ${where}
+      ORDER BY created_at DESC, rowid DESC LIMIT ?`).all(limit).map(scheduledNotificationFromRow);
+  }
+
+  markScheduledNotificationRead(id: string): ScheduledNotificationRecord | undefined {
+    const row = this.db.prepare(`UPDATE scheduled_notifications
+      SET read_at = COALESCE(read_at, ?)
+      WHERE id = ? RETURNING *`).get(new Date().toISOString(), id);
+    return row ? scheduledNotificationFromRow(row) : undefined;
+  }
+
+  markAllScheduledNotificationsRead(): number {
+    const result = this.db.prepare(`UPDATE scheduled_notifications SET read_at = ? WHERE read_at IS NULL`)
+      .run(new Date().toISOString());
+    return Number(result.changes);
+  }
+
+  latestAssistantSummaryForTask(sessionId: string, taskId: string): string | null {
+    const row = this.db.prepare(`SELECT data FROM events
+      WHERE session_id = ? AND task_id = ? AND type = 'pi.message_end'
+      ORDER BY id DESC LIMIT 1`).get(sessionId, taskId);
+    if (!row) return null;
+    try {
+      const parsed = JSON.parse(row.data as string) as { message?: { role?: string; content?: unknown } };
+      if (parsed.message?.role !== 'assistant') return null;
+      const content = parsed.message.content;
+      const text = typeof content === 'string'
+        ? content
+        : Array.isArray(content)
+          ? content
+            .flatMap(block => (block && typeof block === 'object' && (block as { type?: unknown }).type === 'text'
+              && typeof (block as { text?: unknown }).text === 'string'
+              ? [(block as { text: string }).text]
+              : []))
+            .join('')
+          : '';
+      const trimmed = text.trim().replace(/\s+/g, ' ');
+      if (!trimmed) return null;
+      return trimmed.length <= 240 ? trimmed : `${trimmed.slice(0, 239)}…`;
+    } catch {
+      return null;
+    }
   }
 }

@@ -311,6 +311,7 @@ export class ConversationProjector {
         'pi.model_warning',
         'session.process_exited',
         'side_chat.handoff',
+        'scheduled_task.triggered',
       ].includes(event.type)
     ) {
       const data = noticeEvent.parse(event.data);
@@ -319,6 +320,7 @@ export class ConversationProjector {
         'pi.auto_retry_start': '模型请求正在重试…',
         'pi.auto_retry_end': '模型重试结束',
         'side_chat.handoff': '讨论结果已交给主会话',
+        'scheduled_task.triggered': '定时触发器已唤醒当前会话',
       };
       entries.push({
         kind: 'notice',

@@ -26,6 +26,16 @@ import { isSessionUsageEvent } from './worker-protocol.js';
 
 const defaultThinkingLevel: PiThinkingLevel = 'medium';
 
+export type RuntimeToolRequestHandler = (
+  context: {
+    sessionId: string;
+    sessionKind: SessionRecord['kind'];
+    clientId: string;
+  },
+  tool: 'schedule',
+  args: Record<string, unknown>,
+) => Promise<unknown>;
+
 export class Runtime {
   readonly events = new EventEmitter();
   readonly globalEvents = new EventEmitter();
@@ -38,6 +48,7 @@ export class Runtime {
   private readonly taskImages = new Map<string, TaskImage[]>();
   private readonly abortRequests = new Set<string>();
   private readonly deletingSessions = new Set<string>();
+  private toolRequestHandler: RuntimeToolRequestHandler | null = null;
   private closing = false;
 
   constructor(readonly store: Store, private readonly dataDir: string, private readonly agentDir: string) {
@@ -47,6 +58,10 @@ export class Runtime {
       authPath: join(agentDir, 'auth.json'),
       modelsPath: join(agentDir, 'models.json'),
     });
+  }
+
+  setToolRequestHandler(handler: RuntimeToolRequestHandler): void {
+    this.toolRequestHandler = handler;
   }
 
   start(): void {
@@ -355,9 +370,14 @@ export class Runtime {
       if (this.closing) throw new HttpError(503, 'Server is shutting down');
       if (this.deletingSessions.has(sessionId)) throw new WorkerExitError('Session was deleted during initialization');
       const worker = new WorkerClient({
-        sessionId, cwd: session.cwd, sessionDir, sessionFile: session.sessionFile,
+        sessionId,
+        sessionKind: session.kind,
+        cwd: session.cwd,
+        sessionDir,
+        sessionFile: session.sessionFile,
         agentDir: this.agentDir,
         browserBridgePath: join(this.dataDir, 'browser-bridge.json'),
+        enableScheduleTool: this.toolRequestHandler !== null,
         model: pendingModel ? null : session.model,
         thinkingLevel: pendingModel ? undefined : session.thinkingLevel ?? undefined,
         hasHistory: this.store.hasSessionHistory(sessionId),
@@ -388,9 +408,22 @@ export class Runtime {
         if (!this.closing && !this.deletingSessions.has(sessionId) && this.store.getSession(sessionId)) {
           this.publish(sessionId, null, 'session.process_exited', { error: error.message });
         }
-      }, { onUnavailable: () => {
-        if (this.readyWorkers.get(sessionId) === worker) this.readyWorkers.delete(sessionId);
-      } });
+      }, {
+        onUnavailable: () => {
+          if (this.readyWorkers.get(sessionId) === worker) this.readyWorkers.delete(sessionId);
+        },
+        onToolRequest: this.toolRequestHandler
+          ? (tool, args) => {
+              const latestSession = this.store.getSession(sessionId) ?? session;
+              const activeClientId = this.activeTasks.get(sessionId)?.clientId ?? 'agent-scheduler';
+              return this.toolRequestHandler!({
+                sessionId,
+                sessionKind: latestSession.kind,
+                clientId: activeClientId,
+              }, tool, args);
+            }
+          : undefined,
+      });
       this.processes.set(sessionId, worker);
       try {
         const ready = await worker.ready;

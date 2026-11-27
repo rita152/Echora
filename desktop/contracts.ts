@@ -37,6 +37,18 @@ import type {
   PullRequestStack,
   PullRequestStackEntry,
   PullRequestSummary,
+  ParsedSchedulePreview,
+  ScheduleRule,
+  ScheduleStreamEvent,
+  ScheduledNotificationRecord,
+  ScheduledRunStatus,
+  ScheduledRunTriggerKind,
+  ScheduledTaskMode,
+  ScheduledTaskRecord,
+  ScheduledTaskRunLogEntry,
+  ScheduledTaskRunRecord,
+  ScheduledTaskSource,
+  ScheduledTaskStatus,
   SessionEnvironmentSnapshot,
   SessionImagesSnapshot,
   SlashCommandCatalog,
@@ -86,6 +98,18 @@ export type {
   PullRequestStack,
   PullRequestStackEntry,
   PullRequestSummary,
+  ParsedSchedulePreview,
+  ScheduleRule,
+  ScheduleStreamEvent,
+  ScheduledNotificationRecord,
+  ScheduledRunStatus,
+  ScheduledRunTriggerKind,
+  ScheduledTaskMode,
+  ScheduledTaskRecord,
+  ScheduledTaskRunLogEntry,
+  ScheduledTaskRunRecord,
+  ScheduledTaskSource,
+  ScheduledTaskStatus,
   SessionEnvironmentSnapshot,
   SessionImagesSnapshot,
   SlashCommandCatalog,
@@ -235,6 +259,13 @@ export interface DesktopBridge {
   loadConversation(sessionId: string): Promise<ConversationHistory>;
   subscribe(sessionId: string, after: number, onEvent: (event: EventRecord) => void,
     onStatus: (status: StreamStatus) => void): () => void;
+  subscribeSchedules(
+    onEvent: (event: ScheduleStreamEvent) => void,
+    onStatus?: (status: StreamStatus) => void,
+  ): () => void;
+  onScheduleNotificationClick(
+    callback: (payload: { scheduleId: string; sessionId: string | null }) => void,
+  ): () => void;
   saveImage(input: ImageExportPayload): Promise<string | null>;
   openImage(input: ImageExportPayload): Promise<void>;
   revealImage(input: ImageExportPayload): Promise<void>;

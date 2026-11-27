@@ -4,7 +4,7 @@ import { sidebarProjectForPath, type SidebarProject } from './sidebar-state.js';
 
 export const TASKS_PAGE_STORAGE_KEY = 'echora.tasks.page.v1';
 
-export type TasksView = 'list' | 'kanban';
+export type TasksView = 'list' | 'kanban' | 'scheduled';
 export type TasksBoardMode = 'attention' | 'classic';
 export type TaskColumn = 'draft' | 'inProgress' | 'awaitingYou' | 'done';
 export type TaskPriority = 'none' | 'low' | 'medium' | 'high' | 'urgent';
@@ -374,7 +374,7 @@ export function loadTasksPagePreferences(
     }
     return {
       version: 1,
-      view: parsed.view === 'list' || parsed.view === 'kanban' ? parsed.view : defaults.view,
+      view: parsed.view === 'list' || parsed.view === 'kanban' || parsed.view === 'scheduled' ? parsed.view : defaults.view,
       boardMode: parsed.boardMode === 'attention' || parsed.boardMode === 'classic' ? parsed.boardMode : defaults.boardMode,
       needsReview: parsed.needsReview === true,
       revealReviewFold: parsed.revealReviewFold === true,

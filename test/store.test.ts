@@ -199,9 +199,9 @@ test('refuses unknown schema versions instead of overwriting a newer database', 
   try {
     store.close();
     const db = new DatabaseSync(path);
-    db.exec('PRAGMA user_version = 10');
+    db.exec('PRAGMA user_version = 11');
     db.close();
-    assert.throws(() => new Store(path), /Unsupported database schema version: 10/);
+    assert.throws(() => new Store(path), /Unsupported database schema version: 11/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

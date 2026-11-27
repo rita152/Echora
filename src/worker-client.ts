@@ -28,6 +28,7 @@ export interface WorkerClientOptions {
   /** Alternate worker entry point for process lifecycle integration tests. */
   workerModule?: URL;
   onUnavailable?: () => void;
+  onToolRequest?: (tool: 'schedule', args: Record<string, unknown>) => Promise<unknown>;
 }
 
 export class WorkerClient {
@@ -51,6 +52,7 @@ export class WorkerClient {
   private readonly snapshotTimeoutMs: number;
   private readonly shutdownTimeoutMs: number;
   private readonly onUnavailable: () => void;
+  private readonly onToolRequest?: (tool: 'schedule', args: Record<string, unknown>) => Promise<unknown>;
 
   constructor(
     config: WorkerConfig,
@@ -62,6 +64,7 @@ export class WorkerClient {
     this.snapshotTimeoutMs = options.snapshotTimeoutMs ?? 30_000;
     this.shutdownTimeoutMs = options.shutdownTimeoutMs ?? 5_000;
     this.onUnavailable = options.onUnavailable ?? (() => {});
+    this.onToolRequest = options.onToolRequest;
     this.log = createWriteStream(logPath, { flags: 'a', mode: 0o600 });
     const extension = import.meta.url.endsWith('.ts') ? 'ts' : 'js';
     this.child = fork(options.workerModule ?? new URL(`./pi-worker.${extension}`, import.meta.url), [], {
@@ -136,6 +139,23 @@ export class WorkerClient {
             }
             this.modelChanges.delete(message.requestId);
             break;
+          case 'tool_request': {
+            const { requestId, tool, args } = message;
+            const respond = (payload: Extract<ParentCommand, { type: 'tool_response' }>) => {
+              if (this.exited || this.stopping || !this.child.connected) return;
+              try { this.send(payload); }
+              catch { /* worker closed while request was in flight */ }
+            };
+            if (!this.onToolRequest) {
+              respond({ type: 'tool_response', requestId, ok: false, error: `Tool "${tool}" is not available on this server.` });
+              break;
+            }
+            void this.onToolRequest(tool, args).then(
+              data => respond({ type: 'tool_response', requestId, ok: true, data }),
+              cause => respond({ type: 'tool_response', requestId, ok: false, error: errorMessage(cause) }),
+            );
+            break;
+          }
           case 'fatal':
             this.failAndStop(this.initialized
               ? new WorkerExitError(message.error)

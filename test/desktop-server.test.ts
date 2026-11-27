@@ -335,7 +335,7 @@ test('persists non-destructive image assets, enforces device/worker boundaries, 
   const health = await app.inject({ method: 'GET', url: '/health' });
   assert.equal(health.statusCode, 200);
   const healthJson = health.json<{ apiVersion: number; device: { id: string } }>();
-  assert.equal(healthJson.apiVersion, 4);
+  assert.equal(healthJson.apiVersion, 5);
   const deviceId = healthJson.device.id;
 
   const createdRes = await app.inject({
