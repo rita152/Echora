@@ -65,6 +65,7 @@ export function WorktreesPage({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [copiedPath, setCopiedPath] = useState(false);
 
   // Diff & Commit state
   const [diffScope, setDiffScope] = useState<WorktreeDiffScope>('uncommitted');
@@ -513,6 +514,53 @@ export function WorktreesPage({
     }
   }
 
+  const statusCounts = useMemo(() => {
+    const byDevice = deviceFilter === 'all'
+      ? worktrees
+      : worktrees.filter(wt => wt.device.id === deviceFilter);
+    return {
+      all: byDevice.length,
+      dirty: byDevice.filter(wt => wt.dirtyFileCount > 0).length,
+      running: byDevice.filter(wt => wt.sessions.some(s => s.taskStatus === 'running' || s.taskStatus === 'queued')).length,
+      retained: byDevice.filter(wt => wt.retained).length,
+    };
+  }, [worktrees, deviceFilter]);
+
+  useEffect(() => {
+    if (!createOpen && !mergeOpen && !removeOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      if (removeOpen) setRemoveOpen(false);
+      else if (mergeOpen) setMergeOpen(false);
+      else if (createOpen) setCreateOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [createOpen, mergeOpen, removeOpen]);
+
+  function openCreateDialog() {
+    setCreateRepoPath(selected?.repoRoot ?? repoPaths[0] ?? '');
+    setCreateDeviceId(selected?.device.id ?? 'local');
+    setCreateMode('create');
+    setCreateBaseRef('');
+    setCreateBranchName('');
+    setCreateWorktreePath('');
+    setCreateOpen(true);
+  }
+
+  function diffStatusClass(status: string): string {
+    const code = status.trim();
+    if (code === '??' || code.includes('A')) return 'is-added';
+    if (code.includes('D')) return 'is-deleted';
+    if (code.includes('M') || code.includes('R') || code.includes('U')) return 'is-modified';
+    return '';
+  }
+
+  const selectedSyncRecordsCount = selected
+    ? syncRecords.filter(r => r.sourcePath === selected.path || r.targetPath === selected.path).length
+    : 0;
+
   return (
     <main className="worktrees-page" aria-label="Worktree 管理">
       <aside
@@ -539,15 +587,7 @@ export function WorktreesPage({
               type="button"
               title="新建或复用工作树"
               aria-label="新建工作树"
-              onClick={() => {
-                setCreateRepoPath(selected?.repoRoot ?? repoPaths[0] ?? '');
-                setCreateDeviceId(selected?.device.id ?? 'local');
-                setCreateMode('create');
-                setCreateBaseRef('');
-                setCreateBranchName('');
-                setCreateWorktreePath('');
-                setCreateOpen(true);
-              }}
+              onClick={openCreateDialog}
             >
               <Icon name="add" />
             </button>
@@ -563,35 +603,49 @@ export function WorktreesPage({
               value={search}
               onChange={event => setSearch(event.target.value)}
             />
+            {search && (
+              <button
+                type="button"
+                className="worktrees-search-clear"
+                aria-label="清空搜索"
+                onClick={() => setSearch('')}
+              >
+                <Icon name="pr-close" size={12} />
+              </button>
+            )}
           </label>
           <div className="worktrees-filter-row">
-            <select
-              aria-label="按设备筛选工作树"
-              value={deviceFilter}
-              onChange={event => setDeviceFilter(event.target.value)}
-            >
-              <option value="all">全部设备 ({devices.length || 1})</option>
-              {devices.map(dev => (
-                <option key={dev.id} value={dev.id}>
-                  {dev.mode === 'local' ? `此计算机 (${dev.platform})` : `${dev.name} (${dev.platform})`}
-                </option>
-              ))}
-            </select>
+            <div className="worktrees-select-wrap">
+              <select
+                aria-label="按设备筛选工作树"
+                value={deviceFilter}
+                onChange={event => setDeviceFilter(event.target.value)}
+              >
+                <option value="all">全部设备 ({devices.length || 1})</option>
+                {devices.map(dev => (
+                  <option key={dev.id} value={dev.id}>
+                    {dev.mode === 'local' ? `此计算机 (${dev.platform})` : `${dev.name} (${dev.platform})`}
+                  </option>
+                ))}
+              </select>
+              <Icon name="chevron-down" size={12} className="worktrees-select-chevron" />
+            </div>
           </div>
           <div className="worktrees-status-pills" role="group" aria-label="状态筛选">
             {([
-              ['all', '全部'],
-              ['dirty', '有改动'],
-              ['running', '运行中'],
-              ['retained', '已保留'],
-            ] as const).map(([key, label]) => (
+              ['all', '全部', statusCounts.all],
+              ['dirty', '有改动', statusCounts.dirty],
+              ['running', '运行中', statusCounts.running],
+              ['retained', '已保留', statusCounts.retained],
+            ] as const).map(([key, label, count]) => (
               <button
                 key={key}
                 type="button"
                 className={statusFilter === key ? 'is-active' : ''}
                 onClick={() => setStatusFilter(key)}
               >
-                {label}
+                <span>{label}</span>
+                {count > 0 && <span className="worktrees-pill-count">{count}</span>}
               </button>
             ))}
           </div>
@@ -606,10 +660,7 @@ export function WorktreesPage({
               <button
                 type="button"
                 className="wt-btn is-primary"
-                onClick={() => {
-                  setCreateRepoPath(repoPaths[0] ?? '');
-                  setCreateOpen(true);
-                }}
+                onClick={openCreateDialog}
               >
                 新建工作树
               </button>
@@ -664,122 +715,11 @@ export function WorktreesPage({
         </div>
       </aside>
 
-      <div className="resize-handle" onPointerDown={onResizeSidebar} />
+      <div className="resize-handle worktrees-resize-handle" onPointerDown={onResizeSidebar} />
 
       <section className="worktrees-main" aria-label="Worktree 详情">
-        {!selected ? (
-          <div className="worktrees-empty">
-            <Icon name="home-worktree" size={40} />
-            <h2>选择或创建一个 Worktree</h2>
-            <p>统一管理多设备 Worktree、审查改动、提交合并、派发并行 Worker 与跨平台同步验证。</p>
-            <button
-              type="button"
-              className="wt-btn is-primary"
-              onClick={() => {
-                setCreateRepoPath(repoPaths[0] ?? '');
-                setCreateOpen(true);
-              }}
-            >
-              + 新建工作树
-            </button>
-          </div>
-        ) : (
-          <>
-            <header className="worktrees-detail-header">
-              <div className="worktrees-detail-title-row">
-                <div className="worktrees-detail-title">
-                  <h1>
-                    <Icon name="home-branch" size={18} />
-                    <span>{selected.branch ?? '(detached HEAD)'}</span>
-                    {selected.isMain && <span className="wt-badge is-main">主工作区</span>}
-                    {selected.retained && <span className="wt-badge is-retained">已保留</span>}
-                    {selected.dirtyFileCount > 0 && (
-                      <span className="wt-badge is-dirty">{selected.dirtyFileCount} 处未提交改动</span>
-                    )}
-                  </h1>
-                  <div className="worktrees-detail-subtitle">
-                    <span>设备：{selected.device.name} ({selected.device.platform} · {selected.device.mode === 'local' ? '本机' : '远端'})</span>
-                    {selected.head && <span>HEAD: <code>{selected.head.slice(0, 8)}</code> {selected.headSubject ?? ''}</span>}
-                    {selected.baseRef && <span>基准：{selected.baseRef} (↑{selected.ahead} ↓{selected.behind})</span>}
-                  </div>
-                </div>
-                <div className="worktrees-action-bar">
-                  {selected.device.id === 'local' && (
-                    <button
-                      type="button"
-                      className="wt-btn is-primary"
-                      disabled={busy}
-                      onClick={() => void onReuseWorktreeInNewSession(selected)}
-                    >
-                      复用新建会话
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="wt-btn"
-                    disabled={busy}
-                    onClick={() => void handleToggleRetention()}
-                  >
-                    {selected.retained ? '取消保留' : '保留'}
-                  </button>
-                  <button
-                    type="button"
-                    className="wt-btn"
-                    disabled={busy || !selected.branch}
-                    onClick={() => setMergeOpen(true)}
-                  >
-                    合并分支…
-                  </button>
-                  <button
-                    type="button"
-                    className="wt-btn"
-                    disabled={busy}
-                    onClick={() => setTab('sync')}
-                  >
-                    跨设备同步
-                  </button>
-                  <button
-                    type="button"
-                    className="wt-btn is-danger"
-                    disabled={busy || selected.isMain}
-                    title={selected.isMain ? '主仓库工作区不可移除' : '移除此工作树'}
-                    onClick={() => setRemoveOpen(true)}
-                  >
-                    移除…
-                  </button>
-                </div>
-              </div>
-
-              <div className="worktrees-detail-path-bar">
-                <code title={selected.path}>{selected.path}</code>
-                <button
-                  type="button"
-                  className="wt-btn is-compact"
-                  onClick={() => void navigator.clipboard.writeText(selected.path)}
-                >
-                  复制路径
-                </button>
-                {selected.device.id === 'local' && (
-                  <>
-                    <button
-                      type="button"
-                      className="wt-btn is-compact"
-                      onClick={() => void window.echora.revealPath(selected.path)}
-                    >
-                      在 Finder 中显示
-                    </button>
-                    <button
-                      type="button"
-                      className="wt-btn is-compact"
-                      onClick={() => void window.echora.openInTerminal(selected.path)}
-                    >
-                      终端打开
-                    </button>
-                  </>
-                )}
-              </div>
-            </header>
-
+        <div className="worktrees-topbar">
+          {selected ? (
             <div className="worktrees-tabs" role="tablist" aria-label="Worktree 详情标签">
               <button
                 type="button"
@@ -788,7 +728,8 @@ export function WorktreesPage({
                 className={tab === 'diff' ? 'is-active' : ''}
                 onClick={() => setTab('diff')}
               >
-                变更与提交 ({selected.dirtyFileCount})
+                <span>变更与提交</span>
+                <span className="worktrees-tab-count">{selected.dirtyFileCount}</span>
               </button>
               <button
                 type="button"
@@ -797,7 +738,8 @@ export function WorktreesPage({
                 className={tab === 'tasks' ? 'is-active' : ''}
                 onClick={() => setTab('tasks')}
               >
-                关联任务与并行 Worker ({selected.sessions.length})
+                <span>关联任务与并行 Worker</span>
+                <span className="worktrees-tab-count">{selected.sessions.length}</span>
               </button>
               <button
                 type="button"
@@ -806,19 +748,193 @@ export function WorktreesPage({
                 className={tab === 'sync' ? 'is-active' : ''}
                 onClick={() => setTab('sync')}
               >
-                跨设备同步与验证 ({syncRecords.filter(r => r.sourcePath === selected.path || r.targetPath === selected.path).length})
+                <span>跨设备同步与验证</span>
+                <span className="worktrees-tab-count">{selectedSyncRecordsCount}</span>
               </button>
             </div>
+          ) : (
+            <h1 className="worktrees-topbar-title">工作树</h1>
+          )}
 
-            <div className="worktrees-tab-body">
-              {error && <div className="worktrees-error" role="alert">{error}</div>}
-              {notice && <div className="worktrees-notice" role="status">{notice}</div>}
+          <div className="worktrees-topbar-actions">
+            {!sidebarOpen && (
+              <>
+                <button
+                  type="button"
+                  className="worktrees-icon-btn"
+                  title="刷新工作树"
+                  aria-label="刷新工作树"
+                  disabled={loading}
+                  onClick={() => void loadAll()}
+                >
+                  <Icon name="settings-refresh" size={16} />
+                </button>
+                <button
+                  type="button"
+                  className="worktrees-icon-btn"
+                  title="新建或复用工作树"
+                  aria-label="新建工作树"
+                  onClick={openCreateDialog}
+                >
+                  <Icon name="add" size={16} />
+                </button>
+              </>
+            )}
+            {selected && selected.device.id === 'local' ? (
+              <button
+                type="button"
+                className="wt-btn is-primary is-topbar"
+                disabled={busy}
+                onClick={() => void onReuseWorktreeInNewSession(selected)}
+              >
+                <Icon name="sidebar-new-chat" size={14} />
+                <span>复用新建会话</span>
+              </button>
+            ) : !selected ? (
+              <button
+                type="button"
+                className="wt-btn is-primary is-topbar"
+                onClick={openCreateDialog}
+              >
+                <Icon name="add" size={14} />
+                <span>新建工作树</span>
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        {!selected ? (
+          <div className="worktrees-empty">
+            <Icon name="home-worktree" size={32} />
+            <h2>选择或创建一个 Worktree</h2>
+            <p>统一管理多设备 Worktree、审查改动、提交合并、派发并行 Worker 与跨平台同步验证。</p>
+            <button
+              type="button"
+              className="wt-btn is-primary"
+              onClick={openCreateDialog}
+            >
+              + 新建工作树
+            </button>
+          </div>
+        ) : (
+          <div className="worktrees-scroll">
+            <div className="worktrees-content">
+              <header className="worktrees-detail-header">
+                <div className="worktrees-detail-title-row">
+                  <div className="worktrees-detail-title">
+                    <h1>
+                      <Icon name="home-branch" size={18} />
+                      <span>{selected.branch ?? '(detached HEAD)'}</span>
+                      {selected.isMain && <span className="wt-badge is-main">主工作区</span>}
+                      {selected.retained && <span className="wt-badge is-retained">已保留</span>}
+                      {selected.dirtyFileCount > 0 && (
+                        <span className="wt-badge is-dirty">{selected.dirtyFileCount} 处未提交改动</span>
+                      )}
+                    </h1>
+                    <div className="worktrees-detail-subtitle">
+                      <span>设备：{selected.device.name} ({selected.device.platform} · {selected.device.mode === 'local' ? '本机' : '远端'})</span>
+                      {selected.head && <span>HEAD: <code>{selected.head.slice(0, 8)}</code> {selected.headSubject ?? ''}</span>}
+                      {selected.baseRef && <span>基准：{selected.baseRef} (↑{selected.ahead} ↓{selected.behind})</span>}
+                    </div>
+                  </div>
+                  <div className="worktrees-action-bar">
+                    <button
+                      type="button"
+                      className="wt-btn"
+                      disabled={busy}
+                      onClick={() => void handleToggleRetention()}
+                    >
+                      {selected.retained ? '取消保留' : '保留'}
+                    </button>
+                    <button
+                      type="button"
+                      className="wt-btn"
+                      disabled={busy || !selected.branch}
+                      onClick={() => setMergeOpen(true)}
+                    >
+                      <Icon name="pr-merge" size={14} />
+                      <span>合并分支…</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="wt-btn"
+                      disabled={busy}
+                      onClick={() => setTab('sync')}
+                    >
+                      <Icon name="env-cloud-sync" size={14} />
+                      <span>跨设备同步</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="wt-btn is-danger"
+                      disabled={busy || selected.isMain}
+                      title={selected.isMain ? '主仓库工作区不可移除' : '移除此工作树'}
+                      onClick={() => setRemoveOpen(true)}
+                    >
+                      移除…
+                    </button>
+                  </div>
+                </div>
+
+                <div className="worktrees-detail-path-bar">
+                  <code title={selected.path}>{selected.path}</code>
+                  <button
+                    type="button"
+                    className="wt-btn is-compact"
+                    onClick={() => {
+                      void navigator.clipboard.writeText(selected.path);
+                      setCopiedPath(true);
+                      window.setTimeout(() => setCopiedPath(false), 1800);
+                    }}
+                  >
+                    <Icon name={copiedPath ? 'check' : 'pr-copy-path'} size={13} />
+                    <span>{copiedPath ? '已复制' : '复制路径'}</span>
+                  </button>
+                  {selected.device.id === 'local' && (
+                    <>
+                      <button
+                        type="button"
+                        className="wt-btn is-compact"
+                        onClick={() => void window.echora.revealPath(selected.path)}
+                      >
+                        <Icon name="folder" size={13} />
+                        <span>在 Finder 中显示</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="wt-btn is-compact"
+                        onClick={() => void window.echora.openInTerminal(selected.path)}
+                      >
+                        <Icon name="panel-terminal" size={13} />
+                        <span>终端打开</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              </header>
+
+              {error && (
+                <div className="worktrees-error" role="alert">
+                  <span>{error}</span>
+                  <button type="button" className="worktrees-banner-dismiss" onClick={() => setError(null)}>
+                    关闭
+                  </button>
+                </div>
+              )}
+              {notice && (
+                <div className="worktrees-notice" role="status">
+                  <span>{notice}</span>
+                  <button type="button" className="worktrees-banner-dismiss" onClick={() => setNotice(null)}>
+                    关闭
+                  </button>
+                </div>
+              )}
 
               {tab === 'diff' && (
                 <>
                   <div className="worktrees-panel-card">
                     <div className="worktrees-diff-toolbar">
-                      <div className="worktrees-status-pills" role="group" aria-label="Diff 范围">
+                      <div className="worktrees-scope-tabs" role="group" aria-label="Diff 范围">
                         {([
                           ['uncommitted', '未提交'],
                           ['unstaged', '未暂存'],
@@ -841,15 +957,16 @@ export function WorktreesPage({
                         disabled={diffLoading}
                         onClick={() => void loadSelectedDetails()}
                       >
-                        {diffLoading ? '刷新中…' : '刷新 Diff'}
+                        <Icon name="settings-refresh" size={13} />
+                        <span>{diffLoading ? '刷新中…' : '刷新 Diff'}</span>
                       </button>
                     </div>
 
                     {selected.changes.length > 0 && (
                       <div className="worktrees-diff-files" aria-label="变更文件列表">
                         {selected.changes.map(entry => (
-                          <span className="worktrees-diff-file-chip" key={entry.path}>
-                            <strong>{entry.status}</strong>
+                          <span className="worktrees-diff-file-chip" key={entry.path} title={`${entry.status} ${entry.path}`}>
+                            <strong className={`worktrees-diff-status ${diffStatusClass(entry.status)}`}>{entry.status}</strong>
                             <span>{entry.path}</span>
                           </span>
                         ))}
@@ -867,9 +984,11 @@ export function WorktreesPage({
                     ) : (
                       <div className="worktrees-diff-code" aria-label="代码差异视图">
                         {parsedDiffFiles.map(file => (
-                          <div key={file.path} style={{ marginBottom: 12 }}>
-                            <div style={{ fontWeight: 600, marginBottom: 4 }}>
-                              {file.path} (+{file.additions} / -{file.deletions})
+                          <div className="worktrees-diff-file-block" key={file.path}>
+                            <div className="worktrees-diff-file-heading">
+                              <span>{file.path}</span>
+                              <span className="worktrees-diff-stat-add">+{file.additions}</span>
+                              <span className="worktrees-diff-stat-del">-{file.deletions}</span>
                             </div>
                             {file.lines.map((line, index) => (
                               <div
@@ -905,14 +1024,14 @@ export function WorktreesPage({
                         onChange={event => setCommitMessage(event.target.value)}
                       />
                     </div>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                      <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                    <div className="worktrees-card-footer">
+                      <label className="worktrees-checkbox-label">
                         <input
                           type="checkbox"
                           checked={stageAll}
                           onChange={event => setStageAll(event.target.checked)}
                         />
-                        <span>自动暂存全部改动与新文件 (`git add -A`)</span>
+                        <span>自动暂存全部改动与新文件 (<code>git add -A</code>)</span>
                       </label>
                       <button
                         type="button"
@@ -937,7 +1056,7 @@ export function WorktreesPage({
                       selected.sessions.map(link => (
                         <div className="worktrees-session-row" key={link.sessionId}>
                           <div className="worktrees-session-info">
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <div className="worktrees-session-title-row">
                               <strong>{link.title}</strong>
                               <span className="wt-badge">
                                 {link.kind === 'worker' ? '并行 Worker' : link.kind === 'side_chat' ? '侧边聊天' : '主会话'}
@@ -949,7 +1068,7 @@ export function WorktreesPage({
                               )}
                             </div>
                             {link.taskTitle && (
-                              <span style={{ fontSize: 12, color: 'var(--muted)' }}>{link.taskTitle}</span>
+                              <span className="worktrees-session-meta">{link.taskTitle}</span>
                             )}
                           </div>
                           <div className="worktrees-session-actions">
@@ -1047,7 +1166,7 @@ export function WorktreesPage({
                           />
                         </label>
                       </div>
-                      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                      <div className="worktrees-card-footer is-end">
                         <button
                           type="button"
                           className="wt-btn is-primary"
@@ -1059,12 +1178,14 @@ export function WorktreesPage({
                       </div>
 
                       {parentWorkers.length > 0 && (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
-                          <strong style={{ fontSize: 12 }}>当前主会话下全部并行 Worker ({parentWorkers.length})</strong>
+                        <div className="worktrees-workers-sublist">
+                          <span className="worktrees-workers-sublist-title">
+                            当前主会话下全部并行 Worker ({parentWorkers.length})
+                          </span>
                           {parentWorkers.map(item => (
                             <div className="worktrees-session-row" key={item.session.id}>
                               <div className="worktrees-session-info">
-                                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                <div className="worktrees-session-title-row">
                                   <strong>{item.session.title}</strong>
                                   <span className="wt-badge">{item.worktree?.branch ?? item.session.cwd}</span>
                                   <span className={`wt-badge ${item.running ? 'is-running' : item.latestTask?.status === 'completed' ? 'is-passed' : ''}`}>
@@ -1072,7 +1193,7 @@ export function WorktreesPage({
                                   </span>
                                 </div>
                                 {item.summary && (
-                                  <span style={{ fontSize: 12, color: 'var(--muted)' }}>{item.summary}</span>
+                                  <span className="worktrees-session-meta">{item.summary}</span>
                                 )}
                               </div>
                               <div className="worktrees-session-actions">
@@ -1159,7 +1280,7 @@ export function WorktreesPage({
                         />
                       </label>
                     </div>
-                    <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                    <div className="worktrees-card-footer is-end">
                       <button
                         type="button"
                         className="wt-btn is-primary"
@@ -1179,7 +1300,7 @@ export function WorktreesPage({
                       syncRecords.map(rec => (
                         <div className="worktrees-sync-record" key={rec.id}>
                           <div className="worktrees-sync-record-head">
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <div className="worktrees-sync-record-badges">
                               <strong>{rec.sourceDeviceName} ({rec.sourcePlatform}) → {rec.targetDeviceName} ({rec.targetPlatform})</strong>
                               <span className="wt-badge">{rec.strategy === 'commit' ? 'Commit' : 'Patch'}</span>
                               <span className={`wt-badge ${rec.exactCommitMatch ? 'is-passed' : ''}`}>
@@ -1191,9 +1312,9 @@ export function WorktreesPage({
                                 </span>
                               )}
                             </div>
-                            <span style={{ fontSize: 11, color: 'var(--muted)' }}>{new Date(rec.createdAt).toLocaleString()}</span>
+                            <span className="worktrees-sync-record-time">{new Date(rec.createdAt).toLocaleString()}</span>
                           </div>
-                          <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+                          <div className="worktrees-sync-record-meta">
                             目标工作树：<code>{rec.targetPath}</code>{rec.targetBranch ? ` (${rec.targetBranch})` : ''}
                             {rec.verifyCommand ? ` · 命令：${rec.verifyCommand}` : ''}
                           </div>
@@ -1209,7 +1330,7 @@ export function WorktreesPage({
                 </>
               )}
             </div>
-          </>
+          </div>
         )}
       </section>
 
@@ -1312,7 +1433,7 @@ export function WorktreesPage({
                 </>
               )}
             </div>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+            <label className="worktrees-checkbox-label">
               <input
                 type="checkbox"
                 checked={createOpenChatAfter}
@@ -1338,7 +1459,7 @@ export function WorktreesPage({
       {mergeOpen && selected && (
         <div className="worktrees-modal-overlay" onPointerDown={e => { if (e.target === e.currentTarget) setMergeOpen(false); }}>
           <div className="worktrees-modal" role="dialog" aria-modal="true" aria-label="合并 Worktree 分支">
-            <h2>合并分支 `{selected.branch}`</h2>
+            <h2>合并分支 {selected.branch}</h2>
             <div className="worktrees-form-grid">
               <label>
                 <span>目标分支</span>
@@ -1368,19 +1489,19 @@ export function WorktreesPage({
               </label>
             </div>
             {!selected.isMain && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <div className="worktrees-checkbox-stack">
+                <label className="worktrees-checkbox-label">
                   <input type="checkbox" checked={mergeRemoveAfter} onChange={e => setMergeRemoveAfter(e.target.checked)} />
                   <span>合并成功后移除该 Worktree 目录</span>
                 </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <label className="worktrees-checkbox-label">
                   <input
                     type="checkbox"
                     checked={mergeDeleteBranch}
                     disabled={!mergeRemoveAfter}
                     onChange={e => setMergeDeleteBranch(e.target.checked)}
                   />
-                  <span>同时删除源分支 `{selected.branch}`</span>
+                  <span>同时删除源分支 <code>{selected.branch}</code></span>
                 </label>
               </div>
             )}
@@ -1403,25 +1524,27 @@ export function WorktreesPage({
         <div className="worktrees-modal-overlay" onPointerDown={e => { if (e.target === e.currentTarget) setRemoveOpen(false); }}>
           <div className="worktrees-modal" role="dialog" aria-modal="true" aria-label="移除 Worktree">
             <h2>移除工作树</h2>
-            <p style={{ margin: 0, fontSize: 13 }}>
+            <p className="worktrees-modal-desc">
               确定要移除工作树 <code>{selected.path}</code>（分支 <code>{selected.branch ?? 'detached'}</code>）吗？
             </p>
             {(selected.dirtyFileCount > 0 || selected.retained) && (
               <div className="worktrees-error">
-                {selected.retained ? '此工作树已标记为“保留”。' : ''}
-                {selected.dirtyFileCount > 0 ? ` 当前仍有 ${selected.dirtyFileCount} 个未提交改动。` : ''}
-                如需强制移除，请勾选下方“强制移除”。
+                <span>
+                  {selected.retained ? '此工作树已标记为“保留”。' : ''}
+                  {selected.dirtyFileCount > 0 ? ` 当前仍有 ${selected.dirtyFileCount} 个未提交改动。` : ''}
+                  如需强制移除，请勾选下方“强制移除”。
+                </span>
               </div>
             )}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <div className="worktrees-checkbox-stack">
+              <label className="worktrees-checkbox-label">
                 <input type="checkbox" checked={removeForce} onChange={e => setRemoveForce(e.target.checked)} />
                 <span>强制移除（忽略未提交改动或保留标记）</span>
               </label>
               {selected.branch && (
-                <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <label className="worktrees-checkbox-label">
                   <input type="checkbox" checked={removeDeleteBranch} onChange={e => setRemoveDeleteBranch(e.target.checked)} />
-                  <span>同时删除分支 `{selected.branch}`</span>
+                  <span>同时删除分支 <code>{selected.branch}</code></span>
                 </label>
               )}
             </div>
