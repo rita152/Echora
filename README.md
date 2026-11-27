@@ -6,6 +6,40 @@ Echora 是基于 Electron 的本地 AI Agent 工作台，通过独立常驻的�
 
 > 当前进度：路线图 **第 1–10 阶段已全部完成**；下一阶段（第 11 阶段）规划原生接入 Codex、Claude Code 与 Antigravity CLI，详见 [完整功能路线图](docs/feature-roadmap.md)。
 
+![Echora 三栏桌面工作台（浅色主题）](docs/screenshots/workspace-light.png)
+
+## 界面预览
+
+以下截图均由当前仓库真实构建的 Electron 桌面端直接采集（`1440×900`）：
+
+### 深色主题与右侧 Git Diff 工作区
+
+![Echora 深色主题与 Git 变更视图](docs/screenshots/workspace-dark.png)
+
+### 任务面板与常驻定时任务
+
+支持 `trigger`（原会话定时唤醒）与 `new_session`（独立会话 / 隔离 Worktree）两种模式，以及自然语言、固定间隔、Cron 与时区解析：
+
+![任务面板与定时任务视图](docs/screenshots/tasks-scheduled.png)
+
+### Worktree 并行开发管理
+
+统一汇总本机与远端设备 Worktree，支持多范围 Diff 审查、提交、多策略合并与跨设备代码同步：
+
+![Worktree 并行开发管理页](docs/screenshots/worktrees.png)
+
+### Custom 页面（插件、技能、MCP 与模板）
+
+按设备及全局 / 项目作用域管理 Skills、MCP 服务器与 Pi Extensions，变更后即时生效：
+
+![Custom 技能与资源管理页](docs/screenshots/custom-skills.png)
+
+### 设置页：Token 用量统计与多维归属
+
+按客户端、日期范围、Provider + 模型、Agent 角色（`orchestrator` / `worker` / `side_chat` / `scheduled`）与执行设备统计 Token 与费用：
+
+![Token 用量统计面板](docs/screenshots/settings-usage.png)
+
 ## 核心能力
 
 - **独立常驻 Server 与多端恢复**：基于 Fastify + SQLite 的本地控制面，提供顺序任务队列、SSE 游标重放、全文搜索（FTS5）、图片输入（最多 8 张 PNG/JPEG/WebP/GIF）与重启恢复；支持 CLI 与桌面端协同接入。
