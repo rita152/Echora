@@ -2093,12 +2093,14 @@ test('desktop syncs GitHub issues and PRs via Direct API, tracks Issue-to-PR ses
     await page.locator('.workspace').getByRole('button', { name: '发送消息', exact: true }).click();
     await expect(page.getByLabel('主会话消息')).toContainText('Investigated Issue #7 and prepared fix on fix/issue-7.');
 
-    const envBar = page.getByLabel('会话环境栏', { exact: true });
-    await expect(envBar).toContainText('acme/widgets');
-    await expect(envBar).toContainText('fix/issue-7');
-    await expect(envBar).toContainText('PR #42');
-    await expect(envBar).toContainText('CI 检查中');
-    await expect(envBar).toContainText('1 运行中');
+    await page.getByRole('button', { name: '切换环境面板', exact: true }).click();
+    const envPanel = page.getByRole('dialog', { name: '会话环境面板', exact: true });
+    await expect(envPanel).toBeVisible();
+    await expect(envPanel).toContainText('acme/widgets');
+    await expect(envPanel).toContainText('fix/issue-7');
+    await expect(envPanel).toContainText('PR #42');
+    await expect(envPanel).toContainText('CI 检查中');
+    await expect(envPanel).toContainText('1 运行中');
 
     await page.getByRole('button', { name: '展开工作区', exact: true }).click();
     await addWorkspaceTool(page, 'Diff');
@@ -2111,14 +2113,11 @@ test('desktop syncs GitHub issues and PRs via Direct API, tracks Issue-to-PR ses
     checkConclusion = 'success';
     version += 1;
 
-    await expect(envBar).toContainText('可合并');
-    await expect(envBar).toContainText('1/1 通过');
+    await expect(envPanel).toContainText('可合并');
+    await expect(envPanel).toContainText('1/1 通过');
     await expect(diffTab.locator('.changes-env-banner')).toContainText('可合并');
 
-    await envBar.locator('.chat-env-pill').first().click();
-    const envPopover = page.getByRole('dialog', { name: '会话环境详情', exact: true });
-    await expect(envPopover).toBeVisible();
-    await envPopover.locator('.chat-env-item-link').filter({ hasText: 'Issue #7' }).click();
+    await envPanel.locator('.env-pr-item-btn').filter({ hasText: 'Issue #7' }).click();
 
     const linkedWork = page.locator('.cr-info-section.column .cr-linked-work');
     await expect(linkedWork).toContainText('可合并');

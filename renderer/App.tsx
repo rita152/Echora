@@ -60,7 +60,7 @@ import { SidebarTooltipLayer } from './SidebarTooltip';
 import { PullRequestsPage, type CodeReviewChatHandoff, type RequestedReviewSelection } from './PullRequestsPage';
 import { HomeContextBar, defaultHomeWorktreeDraft, type HomeWorktreeDraft } from './HomeContextBar';
 import { WorktreesPage } from './WorktreesPage';
-import { ChatEnvironmentBar, type OpenReviewTarget } from './ChatEnvironmentBar';
+import { EnvironmentPanel, type OpenReviewTarget } from './ChatEnvironmentBar';
 import { ImageViewer } from './ImageViewer';
 import {
   getActiveComposerDraftKey,
@@ -152,6 +152,10 @@ export function App() {
   const [environmentShowPullRequest, setEnvironmentShowPullRequest] = useState(
     () => localStorage.getItem('echora.environment.showPullRequest') !== 'false',
   );
+  const [environmentShowEditor, setEnvironmentShowEditor] = useState(
+    () => localStorage.getItem('echora.environment.showEditor') !== 'false',
+  );
+  const [environmentPanelOpen, setEnvironmentPanelOpen] = useState(environmentDefaultOpen);
   const [requestedReview, setRequestedReview] = useState<RequestedReviewSelection | null>(null);
   const [rightPanel, setRightPanel] = useState(environmentDefaultOpen);
   const [panelTab, setPanelTab] = useState<PanelTab>('browser');
@@ -1259,18 +1263,15 @@ export function App() {
         </div>
         {page === 'chat' && (
           <div className="titlebar-actions">
-            {selected && (
-              <button
-                aria-label="会话详情"
-                title="会话详情"
-                onClick={() => {
-                  if (rightPanel && panelTab === 'diff') setPanelOpen(false);
-                  else openPanelTab('diff');
-                }}
-              >
-                <Icon name="environment-panel" />
-              </button>
-            )}
+            <button
+              aria-label="切换环境面板"
+              aria-pressed={environmentPanelOpen}
+              aria-expanded={environmentPanelOpen}
+              title="环境面板"
+              onClick={() => setEnvironmentPanelOpen(value => !value)}
+            >
+              <Icon name="environment-panel" />
+            </button>
             <button
               aria-label={rightPanel ? '收起工作区' : '展开工作区'}
               aria-expanded={rightPanel}
@@ -1508,11 +1509,13 @@ export function App() {
             theme={theme}
             onThemeChange={setTheme}
             environmentDefaultOpen={environmentDefaultOpen}
-            onEnvironmentDefaultOpenChange={open => { setEnvironmentDefaultOpen(open); localStorage.setItem('echora.environmentDefaultOpen', String(open)); }}
+            onEnvironmentDefaultOpenChange={open => { setEnvironmentDefaultOpen(open); setEnvironmentPanelOpen(open); localStorage.setItem('echora.environmentDefaultOpen', String(open)); }}
             environmentShowRepository={environmentShowRepository}
             onEnvironmentShowRepositoryChange={value => { setEnvironmentShowRepository(value); localStorage.setItem('echora.environment.showRepository', String(value)); }}
             environmentShowPullRequest={environmentShowPullRequest}
             onEnvironmentShowPullRequestChange={value => { setEnvironmentShowPullRequest(value); localStorage.setItem('echora.environment.showPullRequest', String(value)); }}
+            environmentShowEditor={environmentShowEditor}
+            onEnvironmentShowEditorChange={value => { setEnvironmentShowEditor(value); localStorage.setItem('echora.environment.showEditor', String(value)); }}
             onOpenArchived={() => { setPage('chat'); setSidebar(true); setArchivedSidebarOpen(true); }}
             onClose={() => {
               const location = navigation.entries[navigation.index];
@@ -1598,15 +1601,6 @@ export function App() {
                   </button>
                 )}
               </div>
-              <ChatEnvironmentBar
-                session={selected}
-                showRepository={environmentShowRepository}
-                showPullRequest={environmentShowPullRequest}
-                lastGitHubUpdateId={feed.lastGitHubUpdateId}
-                lastListUpdateId={feed.lastListUpdateId}
-                onOpenReviewItem={openReviewItem}
-                onOpenCodeReview={() => setPage('pullRequests')}
-              />
             </header>
             {isDisconnected(feed) && (
               <div className="stream-error" role="alert">
@@ -1637,6 +1631,55 @@ export function App() {
               onStop={stop}
             />
           </>
+        )}
+        {!starting && page === 'chat' && (
+          <EnvironmentPanel
+            open={environmentPanelOpen}
+            session={selected}
+            cwd={currentWorkingDirectory}
+            draftWorktree={draftWorktree}
+            onDraftWorktreeChange={setDraftWorktree}
+            showRepository={environmentShowRepository}
+            showPullRequest={environmentShowPullRequest}
+            showEditor={environmentShowEditor}
+            lastGitHubUpdateId={feed.lastGitHubUpdateId}
+            lastListUpdateId={feed.lastListUpdateId}
+            onOpenSettings={() => {
+              setEnvironmentPanelOpen(false);
+              setPage('settings');
+            }}
+            onOpenChanges={() => {
+              setEnvironmentPanelOpen(false);
+              openPanelTab(selected ? 'diff' : 'files');
+            }}
+            onOpenEditorView={() => {
+              setEnvironmentPanelOpen(false);
+              openPanelTab('files');
+            }}
+            onOpenTerminal={() => {
+              setEnvironmentPanelOpen(false);
+              openPanelTab('terminal');
+            }}
+            onOpenWorktrees={() => {
+              setEnvironmentPanelOpen(false);
+              setPage('worktrees');
+            }}
+            onOpenReviewItem={target => {
+              setEnvironmentPanelOpen(false);
+              openReviewItem(target);
+            }}
+            onOpenCodeReview={() => {
+              setEnvironmentPanelOpen(false);
+              setPage('pullRequests');
+            }}
+            onOpenUrl={url => {
+              setEnvironmentPanelOpen(false);
+              openUrlInSidePanel(url);
+            }}
+            onBranchChanged={next => {
+              if (!selected) setBranchContext(next);
+            }}
+          />
         )}
       </div>
       {rightPanel && bootstrap && page === 'chat' && <>

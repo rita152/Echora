@@ -30,6 +30,8 @@ interface SettingsProps {
   onEnvironmentShowRepositoryChange?(value: boolean): void;
   environmentShowPullRequest?: boolean;
   onEnvironmentShowPullRequestChange?(value: boolean): void;
+  environmentShowEditor?: boolean;
+  onEnvironmentShowEditorChange?(value: boolean): void;
   onOpenArchived(): void;
 }
 
@@ -152,6 +154,8 @@ export function SettingsPage({
   onEnvironmentShowRepositoryChange,
   environmentShowPullRequest = true,
   onEnvironmentShowPullRequestChange,
+  environmentShowEditor = true,
+  onEnvironmentShowEditorChange,
   onOpenArchived,
 }: SettingsProps) {
   const [page, setPage] = useState('general');
@@ -444,10 +448,10 @@ export function SettingsPage({
                       },
                       {
                         label: '外部编辑器',
-                        description: '显示外部编辑器视图与打开方式选择器。',
-                        checked: false,
-                        onChange: undefined,
-                        unavailable: '外部编辑器选择器将在后续阶段接入；当前可在文件标签中查看文件',
+                        description: '显示编辑器视图与外部编辑器打开方式选择器。',
+                        checked: environmentShowEditor,
+                        onChange: onEnvironmentShowEditorChange,
+                        unavailable: undefined,
                       },
                     ].map((item) => (
                       <SettingsRow key={item.label} label={item.label} description={item.description}>

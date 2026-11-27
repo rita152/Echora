@@ -22,6 +22,11 @@ const bridge: DesktopBridge = {
   projectBranchContext: path => ipcRenderer.invoke('desktop:project-branch-context', path),
   checkoutProjectBranch: (path, branch, create) =>
     ipcRenderer.invoke('desktop:checkout-project-branch', { path, branch, create }),
+  runProjectGitAction: (path, action, message) =>
+    ipcRenderer.invoke('desktop:project-git-action', { path, action, ...(message !== undefined ? { message } : {}) }),
+  listExternalEditors: () => ipcRenderer.invoke('desktop:list-external-editors'),
+  openInEditor: (path, editorId) => ipcRenderer.invoke('desktop:open-in-editor', { path, editorId }),
+  listLocalServers: () => ipcRenderer.invoke('desktop:list-local-servers'),
   listGitHubInbox: path => ipcRenderer.invoke('desktop:github-inbox', path),
   prepareTaskWorkspace: (path, environment, baseRefOrOptions) =>
     ipcRenderer.invoke('desktop:task-workspace', typeof baseRefOrOptions === 'string' || baseRefOrOptions === undefined

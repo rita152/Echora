@@ -47,9 +47,13 @@ import { connectLocalServer } from './server-launcher.js';
 import { prepareProjectSources, prepareProjectSourcesSchema } from './project-directories.js';
 import {
   checkoutProjectBranch,
+  listExternalEditors,
+  listLocalServers,
+  openInEditor,
   projectBranchContext,
   projectRepository,
   projectRepositoryPathSchema,
+  runProjectGitAction,
 } from './project-repository.js';
 import { InteractiveTerminals } from './interactive-terminal.js';
 import { prepareTaskWorkspace } from './task-workspace.js';
@@ -589,6 +593,36 @@ function registerDesktopApi(): void {
       create: z.boolean(),
     }).strict().parse(raw);
     return checkoutProjectBranch(input.path, input.branch, input.create);
+  });
+  ipcMain.handle('desktop:project-git-action', (event, raw: unknown) => {
+    assertSender(event);
+    const input = z.object({
+      path: projectRepositoryPathSchema,
+      action: z.enum(['commit', 'pull', 'push', 'commit_and_push']),
+      message: z.string().max(20_000).optional(),
+    }).strict().parse(raw);
+    return runProjectGitAction(input.path, input.action, input.message);
+  });
+  ipcMain.handle('desktop:list-external-editors', (event) => {
+    assertSender(event);
+    return listExternalEditors();
+  });
+  ipcMain.handle('desktop:open-in-editor', async (event, raw: unknown) => {
+    assertSender(event);
+    const input = z.object({
+      path: projectRepositoryPathSchema,
+      editorId: z.string().trim().min(1).max(64),
+    }).strict().parse(raw);
+    if (input.editorId === 'finder' && process.platform !== 'darwin') {
+      const error = await shell.openPath(input.path);
+      if (error) throw new Error(error);
+      return;
+    }
+    await openInEditor(input.path, input.editorId);
+  });
+  ipcMain.handle('desktop:list-local-servers', (event) => {
+    assertSender(event);
+    return listLocalServers();
   });
   ipcMain.handle('desktop:task-workspace', async (event, raw: unknown) => {
     assertSender(event);

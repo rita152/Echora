@@ -424,6 +424,30 @@ export interface ProjectBranchContext {
   dirtyFileCount: number;
 }
 
+export interface ExternalEditorApp {
+  id: string;
+  name: string;
+  available: boolean;
+  iconDataUrl?: string | null;
+}
+
+export interface LocalServerEntry {
+  pid: number;
+  command: string;
+  host: string;
+  port: number;
+  url: string;
+}
+
+export type ProjectGitAction = 'commit' | 'pull' | 'push' | 'commit_and_push';
+
+export interface ProjectGitActionResult {
+  action: ProjectGitAction;
+  output: string;
+  branch: string | null;
+  dirtyFileCount: number;
+}
+
 export interface DesktopBridge {
   bootstrap(): Promise<DesktopBootstrap>;
   request<T>(method: RequestMethod, path: string, body?: unknown, deviceId?: string): Promise<T>;
@@ -448,6 +472,10 @@ export interface DesktopBridge {
   projectRepository(path: string): Promise<ProjectRepository | null>;
   projectBranchContext(path: string): Promise<ProjectBranchContext | null>;
   checkoutProjectBranch(path: string, branch: string, create: boolean): Promise<ProjectBranchContext>;
+  runProjectGitAction(path: string, action: ProjectGitAction, message?: string): Promise<ProjectGitActionResult>;
+  listExternalEditors(): Promise<ExternalEditorApp[]>;
+  openInEditor(path: string, editorId: string): Promise<void>;
+  listLocalServers(): Promise<LocalServerEntry[]>;
   listGitHubInbox(path: string): Promise<GitHubInboxList>;
   prepareTaskWorkspace(
     path: string,
