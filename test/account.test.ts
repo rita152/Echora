@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { OAuthAuth, OAuthCredential, Provider } from '@earendil-works/pi-ai';
+import { anthropicProvider } from '@earendil-works/pi-ai/providers/anthropic';
 import { openaiCodexProvider } from '@earendil-works/pi-ai/providers/openai-codex';
 import { Accounts, type AccountSnapshot } from '../src/account.js';
 import { HttpError } from '../src/errors.js';
@@ -127,4 +128,121 @@ test('OAuth failures preserve their reason and exclude raw token response bodies
   assert.deepEqual(retry.login, { phase: 'failed', error: 'ChatGPT 授权服务返回的信息不完整' });
   assert.ok(!JSON.stringify(retry).includes('do-not-display'));
   assert.equal(retry.identity.kind, 'signed_out');
+});
+
+test('multi-provider API key profiles support add, mask, switch, default selection, logout, and remove without leaking secrets', async t => {
+  let changedCalls = 0;
+  const root = await mkdtemp(join(tmpdir(), 'echora-account-profiles-'));
+  const agentDir = join(root, 'agent');
+  await mkdir(agentDir);
+  const accounts = new Accounts(agentDir, {
+    device: { id: 'dev-mac', name: 'Mac Studio', platform: 'darwin', mode: 'local' },
+    onCredentialsChanged: () => { changedCalls++; },
+  });
+  t.after(async () => {
+    await accounts.close();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 10 });
+  });
+
+  const firstKey = 'sk-ant-work-secret-1234567890';
+  const secondKey = 'sk-ant-personal-secret-9876543210';
+  const snap1 = await accounts.saveApiKey({
+    providerId: 'anthropic',
+    name: '工作 Key',
+    apiKey: firstKey,
+    activate: true,
+    setAsDefault: true,
+  });
+  assert.equal(snap1.device.name, 'Mac Studio');
+  assert.equal(snap1.defaultProvider, 'anthropic');
+  assert.ok(!JSON.stringify(snap1).includes(firstKey));
+  const workProfile = snap1.profiles.find(p => p.name === '工作 Key');
+  assert.ok(workProfile);
+  assert.equal(workProfile.activeForProvider, true);
+  assert.equal(workProfile.isDefaultProvider, true);
+  assert.equal(workProfile.status, 'connected');
+  assert.equal(workProfile.accountHint, 'sk-a…7890');
+
+  const snap2 = await accounts.saveApiKey({
+    providerId: 'anthropic',
+    name: '个人 Key',
+    apiKey: secondKey,
+    activate: true,
+  });
+  assert.ok(!JSON.stringify(snap2).includes(secondKey));
+  const personalProfile = snap2.profiles.find(p => p.name === '个人 Key')!;
+  assert.equal(personalProfile.activeForProvider, true);
+  assert.equal(snap2.profiles.find(p => p.id === workProfile.id)?.activeForProvider, false);
+
+  // Switch back to work profile
+  const switched = await accounts.activateProfile(workProfile.id);
+  assert.equal(switched.profiles.find(p => p.id === workProfile.id)?.activeForProvider, true);
+  assert.equal(switched.profiles.find(p => p.id === personalProfile.id)?.activeForProvider, false);
+  const authJson = JSON.parse(await readFile(join(agentDir, 'auth.json'), 'utf8')) as Record<string, { key?: string }>;
+  assert.equal(authJson.anthropic?.key, firstKey);
+
+  // Logout marks active profile signed_out and removes auth.json entry
+  const loggedOut = await accounts.logout({ providerId: 'anthropic', profileId: workProfile.id });
+  assert.equal(loggedOut.profiles.find(p => p.id === workProfile.id)?.status, 'signed_out');
+  assert.equal(loggedOut.profiles.find(p => p.id === workProfile.id)?.activeForProvider, false);
+
+  // Remove personal profile
+  const removed = await accounts.removeProfile({ profileId: personalProfile.id });
+  assert.equal(removed.profiles.some(p => p.id === personalProfile.id), false);
+  assert.ok(changedCalls >= 4);
+});
+
+test('multi-provider OAuth supports non-codex providers with device code and custom select prompts', async t => {
+  const baseAnthropic = anthropicProvider();
+  const fakeAnthropic: Provider = {
+    ...baseAnthropic,
+    auth: {
+      ...baseAnthropic.auth,
+      oauth: {
+        ...baseAnthropic.auth.oauth!,
+        login: async (interaction) => {
+          const choice = await interaction.prompt({
+            type: 'select',
+            message: 'Choose Claude workspace',
+            options: [
+              { id: 'personal', label: 'Personal Max' },
+              { id: 'team', label: 'Team Workspace' },
+            ],
+          });
+          assert.equal(choice, 'team');
+          interaction.notify({ type: 'device_code', verificationUri: 'https://claude.example.test/device', userCode: 'ABCD-1234' });
+          const token = await interaction.prompt({ type: 'text', message: 'Confirm workspace slug', placeholder: 'acme' });
+          assert.equal(token, 'acme');
+          return {
+            type: 'oauth',
+            access: `h.${Buffer.from(JSON.stringify({ email: 'claude@acme.test' })).toString('base64url')}.s`,
+            refresh: 'claude-secret-refresh',
+            expires: Date.now() + 7_200_000,
+          };
+        },
+      },
+    },
+  };
+  const { accounts } = await fixture(t, fakeAnthropic);
+  await accounts.startLogin({ providerId: 'anthropic', profileName: 'Claude 团队订阅', setAsDefault: true });
+  const selectPending = await until(accounts, s => s.login.phase === 'pending' && s.login.prompt?.kind === 'select');
+  assert.equal(selectPending.loginTarget?.providerId, 'anthropic');
+  assert(selectPending.login.phase === 'pending' && selectPending.login.prompt);
+  await accounts.respond(selectPending.login.id, selectPending.login.prompt.id, 'team');
+
+  const textPending = await until(accounts, s => s.login.phase === 'pending' && s.login.prompt?.kind === 'text');
+  assert(textPending.login.phase === 'pending' && textPending.login.prompt);
+  assert.deepEqual(textPending.login.challenge, { kind: 'device_code', url: 'https://claude.example.test/device', code: 'ABCD-1234' });
+  await accounts.respond(textPending.login.id, textPending.login.prompt.id, 'acme');
+
+  const done = await until(accounts, s => s.login.phase === 'completed');
+  assert.equal(done.defaultProvider, 'anthropic');
+  const profile = done.profiles.find(p => p.providerId === 'anthropic' && p.authType === 'oauth');
+  assert.ok(profile);
+  assert.equal(profile.name, 'Claude 团队订阅');
+  assert.equal(profile.email, 'claude@acme.test');
+  assert.equal(profile.isSubscription, true);
+  assert.equal(profile.status, 'connected');
+  assert.equal(profile.activeForProvider, true);
+  assert.ok(!JSON.stringify(done).includes('claude-secret-refresh'));
 });

@@ -51,6 +51,10 @@ export function ComposerModels({ children, ready }: { children: ReactNode; ready
   return <CatalogContext.Provider value={{ ...state, refresh }}>{children}</CatalogContext.Provider>;
 }
 
+export function useRefreshModelCatalog(): () => void {
+  return useContext(CatalogContext).refresh;
+}
+
 function sameModel(a: ModelSelection | null | undefined, b: ModelSelection | null | undefined) {
   return a?.provider === b?.provider && a?.modelId === b?.modelId;
 }

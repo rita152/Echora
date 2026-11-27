@@ -83,7 +83,10 @@ export interface EventRecord {
   createdAt: string;
 }
 
-interface UsageTotals {
+export const usageAgentRoleSchema = z.enum(['orchestrator', 'worker', 'side_chat', 'scheduled']);
+export type UsageAgentRole = z.infer<typeof usageAgentRoleSchema>;
+
+export interface UsageTotals {
   input: number;
   output: number;
   cacheRead: number;
@@ -100,6 +103,11 @@ export interface UsageRecord extends UsageTotals {
   provider: string;
   model: string;
   createdAt: string;
+  deviceId?: string;
+  deviceName?: string;
+  agentRole?: UsageAgentRole;
+  rootSessionId?: string | null;
+  scheduleId?: string | null;
 }
 
 export interface UsageQuery {
@@ -112,6 +120,161 @@ export interface UsageSummary extends UsageTotals {
   provider: string;
   model: string;
   requests: number;
+}
+
+export interface UsageReportQuery {
+  clientId?: string;
+  from?: string;
+  to?: string;
+  deviceId?: string;
+  agentRole?: UsageAgentRole;
+}
+
+export interface UsageTotalsWithRequests extends UsageTotals {
+  requests: number;
+}
+
+export interface UsageRoleBreakdown extends UsageTotalsWithRequests {
+  agentRole: UsageAgentRole;
+}
+
+export interface UsageDeviceBreakdown extends UsageTotalsWithRequests {
+  deviceId: string;
+  deviceName: string;
+}
+
+export interface UsageClientBreakdown extends UsageTotalsWithRequests {
+  clientId: string;
+  sessions: number;
+  devices: string[];
+  roles: UsageAgentRole[];
+  lastUsedAt: string | null;
+}
+
+export interface UsageSessionBreakdown extends UsageTotalsWithRequests {
+  rootSessionId: string;
+  title: string;
+  clientIds: string[];
+  devices: string[];
+  roles: UsageAgentRole[];
+  lastUsedAt: string | null;
+  crossClient: boolean;
+  multiAgent: boolean;
+}
+
+export interface UsageDeviceFetchStatus {
+  deviceId: string;
+  deviceName: string;
+  connected: boolean;
+  error: string | null;
+}
+
+export interface UsageReport {
+  totals: UsageTotalsWithRequests;
+  byModel: UsageSummary[];
+  byRole: UsageRoleBreakdown[];
+  byDevice: UsageDeviceBreakdown[];
+  byClient: UsageClientBreakdown[];
+  bySession: UsageSessionBreakdown[];
+  availableClients: string[];
+  availableDevices: Array<{ id: string; name: string }>;
+  deviceStatuses?: UsageDeviceFetchStatus[];
+}
+
+export type AccountAuthMethod = 'oauth' | 'api_key' | 'environment';
+export type AccountProfileStatus = 'connected' | 'expired' | 'signed_out' | 'environment';
+
+export interface AccountDeviceDescriptor {
+  id: string;
+  name: string;
+  platform: string;
+  mode: 'local' | 'device';
+}
+
+export interface AccountProfileSummary {
+  id: string;
+  providerId: string;
+  providerName: string;
+  name: string;
+  authType: AccountAuthMethod;
+  isSubscription: boolean;
+  deviceId: string;
+  deviceName: string;
+  status: AccountProfileStatus;
+  activeForProvider: boolean;
+  isDefaultProvider: boolean;
+  email: string | null;
+  plan: string | null;
+  accountHint: string | null;
+  expiresAt: number | null;
+  updatedAt: string | null;
+  removable: boolean;
+}
+
+export interface ProviderCatalogEntry {
+  id: string;
+  name: string;
+  supportsOAuth: boolean;
+  oauthLabel: string | null;
+  oauthIsSubscription: boolean;
+  supportsApiKey: boolean;
+  apiKeyLabel: string | null;
+  modelCount: number;
+  configured: boolean;
+  activeAuthType: AccountAuthMethod | null;
+  isDefaultProvider: boolean;
+}
+
+export interface AccountLoginTarget {
+  providerId: string;
+  providerName: string;
+  profileId: string | null;
+  profileName: string | null;
+}
+
+export interface AccountPromptOption {
+  id: string;
+  label: string;
+  description?: string;
+}
+
+export interface AccountPrompt {
+  id: string;
+  message: string;
+  placeholder: string;
+  kind?: 'manual_code' | 'text' | 'secret' | 'select';
+  options?: AccountPromptOption[];
+}
+
+export type AccountIdentity =
+  | { kind: 'signed_out' }
+  | { kind: 'provider'; name: string }
+  | { kind: 'signed_in'; email: string | null; plan: string | null; expiresAt: number };
+
+export type AccountChallenge =
+  | { kind: 'url'; url: string; instructions?: string }
+  | { kind: 'device_code'; url: string; code: string };
+
+export type AccountLogin =
+  | { phase: 'idle' | 'completed' | 'cancelled' }
+  | {
+      phase: 'pending';
+      id: string;
+      challenge: AccountChallenge | null;
+      prompt: AccountPrompt | null;
+      progress: string | null;
+    }
+  | { phase: 'failed'; error: string };
+
+export interface AccountSnapshot {
+  identity: AccountIdentity;
+  login: AccountLogin;
+  device: AccountDeviceDescriptor;
+  defaultProvider: string | null;
+  defaultModel: string | null;
+  loginTarget: AccountLoginTarget | null;
+  profiles: AccountProfileSummary[];
+  providers: ProviderCatalogEntry[];
 }
 
 export interface GitHubActor {
@@ -933,4 +1096,167 @@ export interface RemoteDeviceSummary {
   connected: boolean;
   defaultWorktreeRoot: string | null;
   repoRoots: Record<string, string>;
+}
+
+export const customResourceScopeSchema = z.enum(['global', 'project']);
+export type CustomResourceScope = z.infer<typeof customResourceScopeSchema>;
+
+export const customMcpExposureSchema = z.enum(['codemode', 'deferred', 'direct', 'hidden']);
+export type CustomMcpExposure = z.infer<typeof customMcpExposureSchema>;
+
+export const customMcpTransportSchema = z.enum(['stdio', 'http']);
+export type CustomMcpTransport = z.infer<typeof customMcpTransportSchema>;
+
+export type CustomMcpConnectionStatus =
+  | 'unknown'
+  | 'connected'
+  | 'disconnected'
+  | 'needs-auth'
+  | 'failed'
+  | 'disabled';
+
+export interface CustomDeviceDescriptor {
+  id: string;
+  name: string;
+  platform: string;
+  mode: 'local' | 'device';
+}
+
+export interface CustomSkillItem {
+  id: string;
+  name: string;
+  description: string;
+  filePath: string;
+  baseDir: string;
+  scope: CustomResourceScope;
+  origin: 'auto' | 'local' | 'git' | 'package';
+  source: string;
+  enabled: boolean;
+  active: boolean;
+  editable: boolean;
+  updatable: boolean;
+  removable: boolean;
+  disableModelInvocation: boolean;
+  updatedAt: string | null;
+}
+
+export interface CustomSkillContent {
+  filePath: string;
+  name: string;
+  scope: CustomResourceScope;
+  content: string;
+  editable: boolean;
+}
+
+export interface CustomMcpKeyValueEntry {
+  key: string;
+  value: string;
+  secret: boolean;
+  hasValue: boolean;
+}
+
+export interface CustomMcpToolInfo {
+  name: string;
+  description: string;
+  inputSchema?: Record<string, unknown>;
+}
+
+export interface CustomMcpServerItem {
+  name: string;
+  scope: CustomResourceScope;
+  hasProjectOverride: boolean;
+  transport: CustomMcpTransport;
+  enabled: boolean;
+  exposure: CustomMcpExposure;
+  description: string | null;
+  timeout: number | null;
+  command: string | null;
+  args: string[];
+  cwd: string | null;
+  env: CustomMcpKeyValueEntry[];
+  url: string | null;
+  headers: CustomMcpKeyValueEntry[];
+  configPath: string;
+  status: CustomMcpConnectionStatus;
+  lastError: string | null;
+  lastCheckedAt: string | null;
+  latencyMs: number | null;
+  serverVersion: string | null;
+  instructions: string | null;
+  hasResources: boolean;
+  tools: CustomMcpToolInfo[];
+}
+
+export interface CustomMcpTestResult {
+  name: string;
+  scope: CustomResourceScope;
+  status: Exclude<CustomMcpConnectionStatus, 'unknown' | 'disabled'>;
+  latencyMs: number;
+  serverName: string | null;
+  serverVersion: string | null;
+  instructions: string | null;
+  hasResources: boolean;
+  tools: CustomMcpToolInfo[];
+  error: string | null;
+  checkedAt: string;
+}
+
+export interface CustomExtensionToolInfo {
+  name: string;
+  label?: string;
+  description: string;
+}
+
+export interface CustomExtensionCommandInfo {
+  name: string;
+  description: string;
+}
+
+export interface CustomExtensionItem {
+  id: string;
+  name: string;
+  description: string;
+  path: string;
+  source: string;
+  kind: 'npm' | 'git' | 'local' | 'auto';
+  scope: CustomResourceScope;
+  enabled: boolean;
+  active: boolean;
+  loadError: string | null;
+  version: string | null;
+  updatable: boolean;
+  removable: boolean;
+  packageSource: string | null;
+  tools: CustomExtensionToolInfo[];
+  commands: CustomExtensionCommandInfo[];
+}
+
+export interface CustomPromptTemplateItem {
+  id: string;
+  name: string;
+  description: string;
+  filePath: string;
+  scope: CustomResourceScope;
+  enabled: boolean;
+  active: boolean;
+  editable: boolean;
+  removable: boolean;
+}
+
+export interface CustomDiagnosticItem {
+  category: 'skills' | 'mcp' | 'extensions' | 'prompts';
+  message: string;
+  path?: string;
+}
+
+export interface CustomResourcesSnapshot {
+  device: CustomDeviceDescriptor;
+  agentDir: string;
+  cwd: string | null;
+  skills: CustomSkillItem[];
+  mcpServers: CustomMcpServerItem[];
+  extensions: CustomExtensionItem[];
+  promptTemplates: CustomPromptTemplateItem[];
+  diagnostics: CustomDiagnosticItem[];
+  refreshedAt: string;
 }

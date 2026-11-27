@@ -67,7 +67,7 @@ curl -fsS "$ECHORA_URL/health"
 
 | 方法与路径 | 请求内容或查询 | 响应 |
 | --- | --- | --- |
-| `GET /health` | 无需 token | 运行状态、`apiVersion`（当前 `6`）、运行模式、`device` 信息、SDK 名称和版本 |
+| `GET /health` | 无需 token | 运行状态、`apiVersion`（当前 `8`）、运行模式、`device` 信息、SDK 名称和版本 |
 | `POST /sessions` | `{cwd, model?: {provider, modelId}, thinkingLevel?, explicitModel?, title?, kind?, parentSessionId?}` | `201`，SessionRecord |
 | `GET /sessions` | 无 | SessionRecord 数组 |
 | `GET /sessions/:id` | 无 | `{session, runtime, lastEventId}` |
@@ -413,3 +413,35 @@ server 内置 `WorktreeService`（`src/worktree.ts`、`src/worktree-worker-tool.
 | `GET /sessions/:id/workers` | 无 | 列出 `orchestrator` 会话下的全部并行 Worktree Worker 及其任务与 Worktree 状态 |
 | `POST /sessions/:id/workers` / `/workers/batch` | `{title?, prompt, clientId, worktreeMode?, baseRef?, branchName?, worktreePath?, reusePath?}` | `201`，将并行 `worker` 绑定到隔离 Worktree 并派发执行（用户直接向 `worker` 发送 prompt 仍返回 `403`） |
 | `POST /sessions/:id/workers/:workerId/stop` / `collect` | `{handoffToOrchestrator?, clientId?}` | 停止并行 Worker 或汇总其结果/改动统计并可选交接回主会话 |
+
+## 多 Provider 订阅 / API 管理与多维 Token 用量统计（`apiVersion: 7`）
+
+server 升级 `Accounts`（`src/account.ts`）与 SQLite 用量归属表结构（`user_version = 12`）：
+
+| 方法与路径 | 请求内容或查询 | 响应与说明 |
+| --- | --- | --- |
+| `GET /account` | 无 | 返回脱敏 `AccountSnapshot`，包含 `identity`、`login`、`loginTarget`、`device`、`defaultProvider`、`defaultModel`、已配置账号/凭据列表 `profiles`（含环境变量凭据）与全量 `providers` 目录 |
+| `POST /account/login` | `{providerId?, profileId?, profileName?, setAsDefault?}` | 启动指定 Provider 的 OAuth / 订阅登录（默认 `openai-codex`），支持 `auth_url`、`device_code` 及 `select`/`manual_code`/`text`/`secret` 交互提示 |
+| `POST /account/login/respond` / `cancel` | `{id, promptId, value}` / `{id}` | 提交交互输入或取消进行中的 OAuth 授权 |
+| `POST /account/api-key` | `{providerId, name?, apiKey?, env?, profileId?, activate?, setAsDefault?}` | 保存或更新指定 Provider 的命名 API Key / 环境变量配置（`0600` 持久化至 `echora-auth-profiles.json` 并按需写入 `auth.json`），返回脱敏快照 |
+| `POST /account/profiles/activate` | `{profileId, setAsDefault?}` | 切换指定 Provider 的当前生效配置并即时刷新 `ModelRuntime` |
+| `POST /account/profiles/remove` | `{profileId?, providerId?}` | 移除凭据配置；若为当前生效凭据同步从 `auth.json` 注销 |
+| `POST /account/logout` | `{providerId?, profileId?}` | 退出当前登录态并保留配置项以便重新登录（不传参默认注销 `openai-codex`） |
+| `POST /account/default` | `{providerId, modelId?}` | 更新 `<agentDir>/settings.json` 中的默认 Provider 与默认模型 |
+| `GET /usage/report` | 可选 `?clientId=&from=&to=&deviceId=&agentRole=` | 返回 `UsageReport`，包含总览、按 `provider + model`、按 `agentRole`（`orchestrator`/`worker`/`side_chat`/`scheduled`）、按 `deviceId`、按 `clientId` 及按跨端会话族 `rootSessionId` 的完整明细；桌面主进程自动汇总本机与所有已连接远端设备 |
+
+## Custom 资源管理：Skills、MCP 与 Extensions（`apiVersion: 8`）
+
+server 内置 `CustomResourceService`（`src/custom.ts`），按执行设备及 `global`（`<agentDir>`）/ `project`（`<cwd>/.pi`）作用域管理 Pi Skills、MCP 服务器、Pi Extensions 与提示词模板，校验 `deviceId` 与 `allowedRoots` 权限并在变更后回收空闲 Pi Worker 进程以即时生效：
+
+| 方法与路径 | 请求内容或查询 | 响应与说明 |
+| --- | --- | --- |
+| `GET /custom/resources` | 可选 `?cwd=&deviceId=` | 返回 `CustomResourcesSnapshot`，包含执行设备信息、`agentDir`、`cwd`、全部 Skills、MCP 服务器（含连接状态与工具）、Extensions（含注册工具与命令）、Prompt Templates 及诊断列表 |
+| `GET /custom/skills/content` / `PATCH /custom/skills/content` | `?path=&cwd=&deviceId=` / `{path, content, cwd?, deviceId?}` | 读取或保存指定技能的 `SKILL.md` 内容（只读包技能返回 `403`） |
+| `POST /custom/skills/create` / `import` | `{scope, name, description, content, ...}` / `{scope, source, sourceType?, name?, subpath?, cwd?}` | `201`，新建技能，或从本地目录/文件或 Git 仓库（支持子路径）导入技能 |
+| `POST /custom/skills/update` / `toggle` / `remove` | `{path, cwd?}` / `{path, enabled, scope?, cwd?}` | 从本地源/Git 仓库/Pi 包拉取更新，或通过 Pi `settings.json` 规则启停与移除技能 |
+| `POST /custom/mcp/servers` / `PATCH /custom/mcp/servers/:name` | `{name, scope, transport: 'stdio'\|'http', command?, args?, cwd?, env?, url?, headers?, exposure?, description?, timeout?, enabled?, projectCwd?}` | 保存全局（`0600`）或项目 `mcp.json` 配置，敏感 env/header 脱敏并支持 `keepExisting: true` 保留原值 |
+| `POST /custom/mcp/servers/:name/toggle` / `remove` | `{enabled, scope, cwd?}` / `{scope, cwd?}` | 启停（支持项目级覆盖全局服务器）或移除 MCP 服务器 |
+| `POST /custom/mcp/servers/:name/test` | `{scope?, cwd?, deviceId?}` | 在当前执行设备上通过 `@earendil-works/pi-mcp` 实测连接，返回延迟、版本、说明及可用工具列表与 Schema |
+| `POST /custom/extensions/install` / `update` / `toggle` / `remove` | `{scope, source, cwd?}` / `{id, scope?, enabled?, cwd?}` | 安装（`npm:` / Git / 本地包或模块）、更新、启停（路径规则或包 `extensions: []`）与卸载 Pi 扩展 |
+| `GET /custom/templates/content` / `PATCH` / `POST /create` / `remove` | 提示词模板读写、新建与移除 | 管理全局与项目 `.pi/prompts` 模板文件 |

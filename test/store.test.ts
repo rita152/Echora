@@ -199,9 +199,9 @@ test('refuses unknown schema versions instead of overwriting a newer database', 
   try {
     store.close();
     const db = new DatabaseSync(path);
-    db.exec('PRAGMA user_version = 12');
+    db.exec('PRAGMA user_version = 13');
     db.close();
-    assert.throws(() => new Store(path), /Unsupported database schema version: 12/);
+    assert.throws(() => new Store(path), /Unsupported database schema version: 13/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -398,4 +398,70 @@ test('upgrades v8 to v9 image_assets schema, preserves original file on update, 
       upgraded.close();
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('usageReport aggregates by client, provider+model, agent role, device, and cross-client session continuation', () => {
+  const { dir, store } = fixture();
+  try {
+    store.createSession({ ...session('orch-1'), title: '跨端并行任务' });
+    store.createSession({ ...session('worker-1'), title: 'Worker A', kind: 'worker', parentSessionId: 'orch-1' });
+    store.createSession({ ...session('side-1'), title: 'Side Chat', kind: 'side_chat', parentSessionId: 'orch-1' });
+
+    store.createTask({ ...task('t-orch-desktop', 'orch-1'), clientId: 'desktop-1' });
+    store.createTask({ ...task('t-orch-phone', 'orch-1'), clientId: 'phone-1' });
+    store.createTask({ ...task('t-worker', 'worker-1'), clientId: 'desktop-1' });
+    store.createTask({ ...task('t-side', 'side-1'), clientId: 'phone-1' });
+    store.createTask({ ...task('t-sched', 'orch-1'), clientId: 'desktop-1' }, { scheduleId: 'sched-42' });
+
+    store.insertUsage(usage('req-1', {
+      sessionId: 'orch-1', taskId: 't-orch-desktop', clientId: 'desktop-1',
+      provider: 'anthropic', model: 'claude-sonnet', input: 100, output: 40, cacheRead: 20, cacheWrite: 10, totalTokens: 170, cost: 0.02,
+      deviceId: 'local', deviceName: 'MacBook',
+    }));
+    store.insertUsage(usage('req-2', {
+      sessionId: 'orch-1', taskId: 't-orch-phone', clientId: 'phone-1',
+      provider: 'anthropic', model: 'claude-sonnet', input: 50, output: 20, cacheRead: 30, cacheWrite: 0, totalTokens: 100, cost: 0.01,
+      deviceId: 'local', deviceName: 'MacBook', createdAt: '2026-11-18T02:00:00.000Z',
+    }));
+    store.insertUsage(usage('req-3', {
+      sessionId: 'worker-1', taskId: 't-worker', clientId: 'desktop-1',
+      provider: 'openai-codex', model: 'gpt-5-codex', input: 200, output: 80, cacheRead: 50, cacheWrite: 0, totalTokens: 330, cost: 0.05,
+      deviceId: 'remote-linux', deviceName: 'Linux Builder', createdAt: '2026-11-18T03:00:00.000Z',
+    }));
+    store.insertUsage(usage('req-4', {
+      sessionId: 'side-1', taskId: 't-side', clientId: 'phone-1',
+      provider: 'deepseek', model: 'deepseek-reasoner', input: 30, output: 15, cacheRead: 5, cacheWrite: 0, totalTokens: 50, cost: 0.005,
+      deviceId: 'local', deviceName: 'MacBook', createdAt: '2026-11-18T04:00:00.000Z',
+    }));
+    store.insertUsage(usage('req-5', {
+      sessionId: 'orch-1', taskId: 't-sched', clientId: 'desktop-1',
+      provider: 'anthropic', model: 'claude-sonnet', input: 60, output: 30, cacheRead: 10, cacheWrite: 5, totalTokens: 105, cost: 0.015,
+      deviceId: 'local', deviceName: 'MacBook', createdAt: '2026-11-18T05:00:00.000Z',
+    }));
+
+    const full = store.usageReport();
+    assert.equal(full.totals.requests, 5);
+    assert.equal(full.totals.totalTokens, 755);
+    assert.equal(full.totals.cacheRead, 115);
+    assert.equal(full.totals.cacheWrite, 15);
+    assert.deepEqual(full.availableClients, ['desktop-1', 'phone-1']);
+    assert.deepEqual(full.byRole.map(r => r.agentRole).sort(), ['orchestrator', 'scheduled', 'side_chat', 'worker']);
+    assert.equal(full.byRole.find(r => r.agentRole === 'scheduled')?.totalTokens, 105);
+    assert.equal(full.byRole.find(r => r.agentRole === 'worker')?.totalTokens, 330);
+    assert.equal(full.byRole.find(r => r.agentRole === 'side_chat')?.totalTokens, 50);
+    assert.equal(full.byDevice.length, 2);
+    assert.equal(full.bySession.length, 1);
+    assert.equal(full.bySession[0]?.rootSessionId, 'orch-1');
+    assert.equal(full.bySession[0]?.crossClient, true);
+    assert.equal(full.bySession[0]?.multiAgent, true);
+    assert.deepEqual(full.bySession[0]?.clientIds, ['desktop-1', 'phone-1']);
+
+    const desktopOnly = store.usageReport({ clientId: 'desktop-1' });
+    assert.equal(desktopOnly.totals.requests, 3);
+    assert.equal(desktopOnly.totals.totalTokens, 605);
+
+    const scheduledOnly = store.usageReport({ agentRole: 'scheduled' });
+    assert.equal(scheduledOnly.totals.requests, 1);
+    assert.equal(scheduledOnly.totals.totalTokens, 105);
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });

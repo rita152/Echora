@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   createAgentSession,
+  createMcpExtension,
   DefaultResourceLoader,
   ModelRuntime,
   parseSessionEntries,
@@ -127,10 +128,13 @@ async function initialize(config: WorkerConfig): Promise<void> {
     modelsPath: join(config.agentDir, 'models.json'),
   });
   const settingsManager = SettingsManager.create(config.cwd, config.agentDir);
+  const hasMcpConfig = existsSync(join(config.agentDir, 'mcp.json'))
+    || existsSync(join(config.cwd, '.pi', 'mcp.json'));
   const resourceLoader = new DefaultResourceLoader({
     cwd: config.cwd,
     agentDir: config.agentDir,
     settingsManager,
+    ...(hasMcpConfig ? { extensionFactories: [createMcpExtension()] } : {}),
   });
   await resourceLoader.reload();
   const extensionErrors = resourceLoader.getExtensions().errors;
@@ -362,7 +366,18 @@ function snapshot(requestId: string): void {
     tools: session.getActiveToolNames(),
     skills: session.resourceLoader.getSkills(),
     promptTemplates: session.promptTemplates,
-    extensions: extensions.map((extension) => ({ path: extension.path })),
+    extensions: extensions.map((extension) => ({
+      path: extension.path,
+      tools: Array.from(extension.tools.values()).map((tool) => ({
+        name: tool.definition.name,
+        ...(tool.definition.label ? { label: tool.definition.label } : {}),
+        description: tool.definition.description ?? '',
+      })),
+      commands: Array.from(extension.commands.values()).map((command) => ({
+        name: command.name,
+        description: command.description ?? '',
+      })),
+    })),
     extensionCommands,
     stats: session.getSessionStats(),
   } });

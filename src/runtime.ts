@@ -49,16 +49,48 @@ export class Runtime {
   private readonly taskImages = new Map<string, TaskImage[]>();
   private readonly abortRequests = new Set<string>();
   private readonly deletingSessions = new Set<string>();
+  private readonly device: { id: string; name: string };
   private toolRequestHandler: RuntimeToolRequestHandler | null = null;
   private closing = false;
 
-  constructor(readonly store: Store, private readonly dataDir: string, private readonly agentDir: string) {
+  constructor(
+    readonly store: Store,
+    private readonly dataDir: string,
+    private readonly agentDir: string,
+    device: { id: string; name: string } = { id: 'local', name: 'local' },
+  ) {
+    this.device = device;
     this.events.setMaxListeners(0);
     this.globalEvents.setMaxListeners(0);
     this.modelCatalog = ModelRuntime.create({
       authPath: join(agentDir, 'auth.json'),
       modelsPath: join(agentDir, 'models.json'),
     });
+  }
+
+  async refreshModels(providerId?: string): Promise<void> {
+    const runtime = await this.modelCatalog;
+    await runtime.refresh({
+      allowNetwork: false,
+      ...(providerId ? { providers: [providerId] } : {}),
+    });
+  }
+
+  /** Gracefully recycle idle Pi worker processes so updated skills/extensions/MCP configs take effect. */
+  async recycleIdleWorkers(affectedCwd?: string): Promise<void> {
+    const closing: Promise<void>[] = [];
+    for (const [sessionId, worker] of this.readyWorkers.entries()) {
+      if (this.activeTasks.has(sessionId) || this.drains.has(sessionId)) continue;
+      if (affectedCwd) {
+        const session = this.store.getSession(sessionId);
+        if (session && session.cwd !== affectedCwd) continue;
+      }
+      this.readyWorkers.delete(sessionId);
+      if (this.processes.get(sessionId) === worker) this.processes.delete(sessionId);
+      this.workers.delete(sessionId);
+      closing.push(worker.close().catch(() => undefined));
+    }
+    await Promise.allSettled(closing);
   }
 
   setToolRequestHandler(handler: RuntimeToolRequestHandler): void {
@@ -123,9 +155,16 @@ export class Runtime {
     return session;
   }
 
-  submit(sessionId: string, clientId: string, kind: TaskKind, text: string, images: TaskImage[] = []): TaskRecord {
+  submit(
+    sessionId: string,
+    clientId: string,
+    kind: TaskKind,
+    text: string,
+    images: TaskImage[] = [],
+    meta?: { scheduleId?: string | null },
+  ): TaskRecord {
     if (this.getSession(sessionId).kind === 'worker') throw new HttpError(403, 'Worker sessions are read-only');
-    return this.enqueueTask(sessionId, clientId, kind, text, images);
+    return this.enqueueTask(sessionId, clientId, kind, text, images, meta);
   }
 
   /** Orchestrator-authorized dispatch into a parallel worker bound to an isolated worktree. */
@@ -172,14 +211,21 @@ export class Runtime {
     return results;
   }
 
-  private enqueueTask(sessionId: string, clientId: string, kind: TaskKind, text: string, images: TaskImage[] = []): TaskRecord {
+  private enqueueTask(
+    sessionId: string,
+    clientId: string,
+    kind: TaskKind,
+    text: string,
+    images: TaskImage[] = [],
+    meta?: { scheduleId?: string | null },
+  ): TaskRecord {
     if (this.closing) throw new HttpError(503, 'Server is shutting down');
     const task: TaskRecord = {
       id: randomUUID(), sessionId, clientId, kind, text, status: 'queued', error: null,
       createdAt: new Date().toISOString(), finishedAt: null,
     };
     const event = this.store.transaction(() => {
-      this.store.createTask(task);
+      this.store.createTask(task, meta);
       return this.store.appendEvent(sessionId, task.id, 'task.queued', task);
     });
     if (images.length) this.taskImages.set(task.id, images);
@@ -456,6 +502,10 @@ export class Runtime {
           const usage = event;
           const task = this.store.getTask(usage.taskId);
           if (!task || task.sessionId !== sessionId) throw new Error(`Usage references unknown task: ${usage.taskId}`);
+          const latestSession = this.store.getSession(sessionId) ?? session;
+          const scheduleId = this.store.getTaskScheduleId(task.id);
+          const agentRole = scheduleId ? 'scheduled' : latestSession.kind;
+          const rootSessionId = latestSession.parentSessionId ?? latestSession.id;
           const recorded = this.store.transaction(() => {
             this.store.insertUsage({
               requestId: `${sessionId}:${usage.requestId}`, sessionId, taskId: task.id, clientId: task.clientId,
@@ -463,6 +513,11 @@ export class Runtime {
               input: usage.usage.input, output: usage.usage.output, cacheRead: usage.usage.cacheRead,
               cacheWrite: usage.usage.cacheWrite, totalTokens: usage.usage.totalTokens,
               cost: usage.usage.cost.total, createdAt: usage.timestamp,
+              deviceId: this.device.id,
+              deviceName: this.device.name,
+              agentRole,
+              rootSessionId,
+              scheduleId,
             });
             // Also repair records committed by older versions without an event.
             if (this.store.hasUsageEvent(sessionId, usage.requestId)) return null;

@@ -5,11 +5,13 @@ import type { EventRecord } from '../src/domain.js';
 import { HttpError } from '../src/errors.js';
 import { SERVER_API_VERSION } from '../src/server-protocol.js';
 import {
+  aggregateUsageReport,
   desktopRequestSchema,
   DeviceEndpointRegistry,
   endpointSchema,
   EventStreamDecoder,
   followSession,
+  mergeUsageReports,
   requestForDevice,
   serverRequest,
 } from '../desktop/server-client.js';
@@ -32,7 +34,9 @@ test('desktop SSE decoder handles split frames, CRLF, replay duplicates and unre
 test('desktop boundary permits supported API routes and rejects alternate origins and privileged shutdown', () => {
   for (const path of ['/sessions', '/sessions/search?q=sidebar', `/sessions/${sessionId}/delete`,
     `/sessions/${sessionId}/workspace/file?path=src%2Fmain.ts`, '/account', '/account/login', '/account/login/cancel',
-    '/account/login/respond', '/account/logout', '/tasks', '/usage?clientId=desktop',
+    '/account/login/respond', '/account/logout', '/account/api-key', '/account/default',
+    '/account/profiles/activate', '/account/profiles/remove', '/tasks', '/usage?clientId=desktop',
+    '/usage/report?clientId=desktop',
     '/workspace/summary?cwd=%2Ftmp%2Fproject', `/sessions/${sessionId}/workspace/summary`,
     '/images?lookupKey=abc', '/images/asset-1', `/sessions/${sessionId}/images`,
     '/github/accounts', '/github/accounts/token', '/github/accounts/import-gh', '/github/accounts/logout',
@@ -142,5 +146,140 @@ test('desktop routes device-scoped image requests according to per-device permis
     assert.equal(seenUrls[0], '/images/asset-1?deviceId=dev-allowed');
   } finally {
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+});
+
+test('desktop aggregates usage reports across local and remote devices while recording offline devices', async () => {
+  const localReport = {
+    totals: { requests: 2, input: 100, output: 50, cacheRead: 20, cacheWrite: 10, totalTokens: 180, cost: 0.04 },
+    byModel: [{ provider: 'anthropic', model: 'claude', requests: 2, input: 100, output: 50, cacheRead: 20, cacheWrite: 10, totalTokens: 180, cost: 0.04 }],
+    byRole: [{ agentRole: 'orchestrator' as const, requests: 2, input: 100, output: 50, cacheRead: 20, cacheWrite: 10, totalTokens: 180, cost: 0.04 }],
+    byDevice: [{ deviceId: 'local', deviceName: 'MacBook', requests: 2, input: 100, output: 50, cacheRead: 20, cacheWrite: 10, totalTokens: 180, cost: 0.04 }],
+    byClient: [{ clientId: 'desktop-1', sessions: 1, requests: 2, input: 100, output: 50, cacheRead: 20, cacheWrite: 10, totalTokens: 180, cost: 0.04, devices: ['MacBook'], roles: ['orchestrator' as const], lastUsedAt: '2026-11-20T10:00:00.000Z' }],
+    bySession: [{ rootSessionId: 's-1', title: '跨设备会话', requests: 2, input: 100, output: 50, cacheRead: 20, cacheWrite: 10, totalTokens: 180, cost: 0.04, clientIds: ['desktop-1'], devices: ['MacBook'], roles: ['orchestrator' as const], lastUsedAt: '2026-11-20T10:00:00.000Z', crossClient: false, multiAgent: false }],
+    availableClients: ['desktop-1'],
+    availableDevices: [{ id: 'local', name: 'MacBook' }],
+  };
+  const remoteReport = {
+    totals: { requests: 1, input: 40, output: 20, cacheRead: 5, cacheWrite: 0, totalTokens: 65, cost: 0.02 },
+    byModel: [{ provider: 'anthropic', model: 'claude', requests: 1, input: 40, output: 20, cacheRead: 5, cacheWrite: 0, totalTokens: 65, cost: 0.02 }],
+    byRole: [{ agentRole: 'worker' as const, requests: 1, input: 40, output: 20, cacheRead: 5, cacheWrite: 0, totalTokens: 65, cost: 0.02 }],
+    byDevice: [{ deviceId: 'linux-1', deviceName: 'Linux Box', requests: 1, input: 40, output: 20, cacheRead: 5, cacheWrite: 0, totalTokens: 65, cost: 0.02 }],
+    byClient: [{ clientId: 'phone-1', sessions: 1, requests: 1, input: 40, output: 20, cacheRead: 5, cacheWrite: 0, totalTokens: 65, cost: 0.02, devices: ['Linux Box'], roles: ['worker' as const], lastUsedAt: '2026-11-20T11:00:00.000Z' }],
+    bySession: [{ rootSessionId: 's-1', title: '跨设备会话', requests: 1, input: 40, output: 20, cacheRead: 5, cacheWrite: 0, totalTokens: 65, cost: 0.02, clientIds: ['phone-1'], devices: ['Linux Box'], roles: ['worker' as const], lastUsedAt: '2026-11-20T11:00:00.000Z', crossClient: false, multiAgent: true }],
+    availableClients: ['phone-1'],
+    availableDevices: [{ id: 'linux-1', name: 'Linux Box' }],
+  };
+
+  const mergedDirect = mergeUsageReports([localReport, remoteReport]);
+  assert.equal(mergedDirect.totals.totalTokens, 245);
+  assert.equal(mergedDirect.byModel[0]?.requests, 3);
+  assert.equal(mergedDirect.bySession[0]?.crossClient, true);
+  assert.equal(mergedDirect.bySession[0]?.multiAgent, true);
+  assert.deepEqual(mergedDirect.bySession[0]?.devices, ['Linux Box', 'MacBook']);
+
+  const localSrv = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(localReport));
+  });
+  const remoteSrv = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(remoteReport));
+  });
+  await Promise.all([
+    new Promise<void>(resolve => localSrv.listen(0, '127.0.0.1', resolve)),
+    new Promise<void>(resolve => remoteSrv.listen(0, '127.0.0.1', resolve)),
+  ]);
+  const localAddr = localSrv.address();
+  const remoteAddr = remoteSrv.address();
+  assert.ok(localAddr && typeof localAddr !== 'string' && remoteAddr && typeof remoteAddr !== 'string');
+  const tok = 'y'.repeat(32);
+  const registry = new DeviceEndpointRegistry();
+  registry.set({ deviceId: 'linux-1', name: 'Linux Box', endpoint: { url: `http://127.0.0.1:${remoteAddr.port}`, token: tok, pid: 0 }, permission: 'allow' });
+  registry.set({ deviceId: 'offline-1', name: 'Offline Win', endpoint: { url: 'http://127.0.0.1:1', token: tok, pid: 0 }, permission: 'allow' });
+  try {
+    const agg = await aggregateUsageReport(
+      { url: `http://127.0.0.1:${localAddr.port}`, token: tok, pid: process.pid },
+      registry,
+      {},
+      'MacBook',
+    );
+    assert.equal(agg.totals.totalTokens, 245);
+    assert.equal(agg.deviceStatuses?.length, 3);
+    assert.equal(agg.deviceStatuses?.find(d => d.deviceId === 'offline-1')?.connected, false);
+  } finally {
+    await Promise.all([
+      new Promise<void>((resolve, reject) => localSrv.close(e => e ? reject(e) : resolve())),
+      new Promise<void>((resolve, reject) => remoteSrv.close(e => e ? reject(e) : resolve())),
+    ]);
+  }
+});
+
+test('desktop custom resource requests validate paths and route per-device with permission checks', async () => {
+  const validPaths = [
+    ['GET', '/custom/resources?cwd=%2Ftmp%2Fproj'],
+    ['GET', '/custom/skills/content?path=%2Ftmp%2FSKILL.md'],
+    ['PATCH', '/custom/skills/content'],
+    ['POST', '/custom/skills/create'],
+    ['POST', '/custom/skills/import'],
+    ['POST', '/custom/skills/update'],
+    ['POST', '/custom/skills/toggle'],
+    ['POST', '/custom/skills/remove'],
+    ['POST', '/custom/mcp/servers'],
+    ['PATCH', '/custom/mcp/servers/demo'],
+    ['POST', '/custom/mcp/servers/demo/toggle'],
+    ['POST', '/custom/mcp/servers/demo/remove'],
+    ['POST', '/custom/mcp/servers/demo/test'],
+    ['POST', '/custom/extensions/install'],
+    ['POST', '/custom/extensions/update'],
+    ['POST', '/custom/extensions/toggle'],
+    ['POST', '/custom/extensions/remove'],
+  ] as const;
+  for (const [method, path] of validPaths) {
+    assert.doesNotThrow(() => desktopRequestSchema.parse({ method, path }));
+  }
+
+  let receivedUrl = '';
+  const remoteSrv = createServer((req, res) => {
+    receivedUrl = req.url ?? '';
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, device: 'linux-dev' }));
+  });
+  await new Promise<void>(resolve => remoteSrv.listen(0, '127.0.0.1', resolve));
+  const remoteAddr = remoteSrv.address();
+  assert.ok(remoteAddr && typeof remoteAddr !== 'string');
+  const tok = 'z'.repeat(32);
+  const registry = new DeviceEndpointRegistry();
+  registry.set({
+    deviceId: 'linux-dev',
+    name: 'Linux Dev',
+    endpoint: { url: `http://127.0.0.1:${remoteAddr.port}`, token: tok, pid: 0 },
+    permission: 'allow',
+  });
+  registry.set({
+    deviceId: 'denied-dev',
+    name: 'Denied Dev',
+    endpoint: { url: `http://127.0.0.1:${remoteAddr.port}`, token: tok, pid: 0 },
+    permission: 'deny',
+  });
+  try {
+    const response = await requestForDevice<{ ok: boolean; device: string }>(
+      { url: 'http://127.0.0.1:1', token: tok, pid: process.pid },
+      registry,
+      { method: 'GET', path: '/custom/resources', deviceId: 'linux-dev' },
+    );
+    assert.equal(response.ok, true);
+    assert.equal(receivedUrl, '/custom/resources?deviceId=linux-dev');
+
+    await assert.rejects(
+      () => requestForDevice(
+        { url: 'http://127.0.0.1:1', token: tok, pid: process.pid },
+        registry,
+        { method: 'GET', path: '/custom/resources', deviceId: 'denied-dev' },
+      ),
+      /not permitted/,
+    );
+  } finally {
+    await new Promise<void>((resolve, reject) => remoteSrv.close(e => e ? reject(e) : resolve()));
   }
 });

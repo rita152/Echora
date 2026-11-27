@@ -9,6 +9,9 @@ import { z, ZodError } from 'zod';
 import { Store } from './store.js';
 import { Runtime } from './runtime.js';
 import {
+  customMcpExposureSchema,
+  customMcpTransportSchema,
+  customResourceScopeSchema,
   defaultContinuePrompt,
   imageAnnotationSchema,
   imageCommentSchema,
@@ -20,6 +23,7 @@ import {
   scheduledTaskSourceSchema,
   scheduledTaskStatusSchema,
   thinkingLevelSchema,
+  usageAgentRoleSchema,
   worktreeSyncStrategySchema,
   type EventRecord,
   type ScheduleStreamEvent,
@@ -48,6 +52,7 @@ import { GitHubCredentials } from './github-credentials.js';
 import { GitHubSyncService } from './github-sync.js';
 import { SchedulerService } from './scheduler.js';
 import { WorktreeService } from './worktree.js';
+import { CustomResourceService } from './custom.js';
 import { SERVER_API_VERSION } from './server-protocol.js';
 
 async function installedSdkVersion(): Promise<string> {
@@ -224,12 +229,23 @@ export async function createServer(options: ServerOptions) {
     await release();
     throw new Error('Server token must contain at least 32 characters');
   }
-  const runtime = new Runtime(store, dataDir, resolve(options.agentDir));
+  const runtime = new Runtime(store, dataDir, resolve(options.agentDir), {
+    id: serverDevice.id,
+    name: serverDevice.name,
+  });
   const imageAssets = new ImageAssetService(store, dataDir, serverDevice);
   const app = Fastify({ logger: options.logger ?? false, bodyLimit: 4 * 1024 * 1024, requestTimeout: 30_000 });
   const streams = new Set<() => void>();
   const terminals = new Terminals(store, event => { runtime.events.emit(event.sessionId, event); });
-  const accounts = new Accounts(resolve(options.agentDir));
+  const accounts = new Accounts(resolve(options.agentDir), {
+    device: {
+      id: serverDevice.id,
+      name: serverDevice.name,
+      platform: serverDevice.platform,
+      mode: serverDevice.mode,
+    },
+    onCredentialsChanged: (providerId) => runtime.refreshModels(providerId),
+  });
   const githubCredentials = new GitHubCredentials(dataDir);
   const githubClient = new GitHubClient(githubCredentials, {
     apiBaseUrlOverride: options.githubApiBaseUrl ?? process.env.ECHORA_GITHUB_API_URL ?? null,
@@ -253,6 +269,13 @@ export async function createServer(options: ServerOptions) {
     dataDir,
     device: serverDevice,
     worktreeService: worktrees,
+  });
+  const customResources = new CustomResourceService({
+    agentDir: resolve(options.agentDir),
+    device: serverDevice,
+    onConfigChanged: (affectedCwd) => {
+      void runtime.recycleIdleWorkers(affectedCwd);
+    },
   });
   runtime.setToolRequestHandler((context, tool, args) => {
     if (tool === 'schedule') {
@@ -311,7 +334,15 @@ export async function createServer(options: ServerOptions) {
     sdkVersion,
   }));
   app.get('/account', async () => accounts.snapshot());
-  app.post('/account/login', async () => accounts.startLogin());
+  app.post('/account/login', async request => {
+    const input = z.object({
+      providerId: identifier.optional(),
+      profileId: identifier.optional(),
+      profileName: z.string().trim().max(120).optional(),
+      setAsDefault: z.boolean().optional(),
+    }).strict().parse(request.body ?? {});
+    return accounts.startLogin(input);
+  });
   app.post('/account/login/cancel', async request => {
     const input = z.object({ id: z.uuid() }).strict().parse(request.body);
     return accounts.cancelLogin(input.id);
@@ -320,7 +351,46 @@ export async function createServer(options: ServerOptions) {
     const input = z.object({ id: z.uuid(), promptId: z.uuid(), value: z.string().trim().min(1).max(16_384) }).strict().parse(request.body);
     return accounts.respond(input.id, input.promptId, input.value);
   });
-  app.post('/account/logout', async () => accounts.logout());
+  app.post('/account/logout', async request => {
+    const input = z.object({
+      providerId: identifier.optional(),
+      profileId: identifier.optional(),
+    }).strict().parse(request.body ?? {});
+    return accounts.logout(input);
+  });
+  app.post('/account/api-key', async request => {
+    const input = z.object({
+      providerId: identifier,
+      name: z.string().trim().max(120).optional(),
+      apiKey: z.string().max(16_384).optional(),
+      env: z.record(z.string().trim().min(1).max(120), z.string().max(16_384)).optional(),
+      profileId: identifier.optional(),
+      activate: z.boolean().optional(),
+      setAsDefault: z.boolean().optional(),
+    }).strict().parse(request.body);
+    return accounts.saveApiKey(input);
+  });
+  app.post('/account/profiles/activate', async request => {
+    const input = z.object({
+      profileId: identifier,
+      setAsDefault: z.boolean().optional(),
+    }).strict().parse(request.body);
+    return accounts.activateProfile(input.profileId, { setAsDefault: input.setAsDefault });
+  });
+  app.post('/account/profiles/remove', async request => {
+    const input = z.object({
+      profileId: identifier.optional(),
+      providerId: identifier.optional(),
+    }).strict().parse(request.body);
+    return accounts.removeProfile(input);
+  });
+  app.post('/account/default', async request => {
+    const input = z.object({
+      providerId: identifier.nullable(),
+      modelId: identifier.nullable().optional(),
+    }).strict().parse(request.body);
+    return accounts.setDefaultProvider(input.providerId, input.modelId);
+  });
   app.get('/github/accounts', async request => {
     const query = z.object({ host: z.string().trim().min(1).max(253).optional() }).strict().parse(request.query);
     return githubCredentials.snapshot(query.host ? [query.host] : []);
@@ -772,6 +842,18 @@ export async function createServer(options: ServerOptions) {
     if (query.from && query.to && query.from > query.to) throw new HttpError(400, 'from must be before to');
     return store.usageSummary(query);
   });
+  app.get('/usage/report', async (request) => {
+    const date = z.iso.datetime({ offset: true }).transform((value) => new Date(value).toISOString());
+    const query = z.object({
+      clientId: identifier.optional(),
+      from: date.optional(),
+      to: date.optional(),
+      deviceId: deviceIdSchema.optional(),
+      agentRole: usageAgentRoleSchema.optional(),
+    }).strict().parse(request.query);
+    if (query.from && query.to && query.from > query.to) throw new HttpError(400, 'from must be before to');
+    return store.usageReport(query);
+  });
 
   app.get('/schedules', async (request) => {
     const query = z.object({
@@ -1143,6 +1225,287 @@ export async function createServer(options: ServerOptions) {
     return worktrees.collectWorkerResult(request.params.id, request.params.workerId, input);
   });
 
+  // Custom resources management (Skills, MCP, Extensions, Prompt Templates)
+  const customKeyValueInputSchema = z.object({
+    key: z.string().trim().min(1).max(200),
+    value: z.string().max(16_384).optional(),
+    keepExisting: z.boolean().optional(),
+  }).strict();
+  const customMcpServerBody = z.object({
+    name: z.string().trim().min(1).max(120),
+    scope: customResourceScopeSchema.default('global'),
+    transport: customMcpTransportSchema,
+    enabled: z.boolean().optional(),
+    exposure: customMcpExposureSchema.optional(),
+    description: z.string().max(2000).nullable().optional(),
+    timeout: z.number().int().min(1).max(600).nullable().optional(),
+    command: z.string().trim().min(1).max(4096).optional(),
+    args: z.array(z.string().max(4096)).max(200).optional(),
+    cwd: z.string().max(32_768).nullable().optional(),
+    env: z.array(customKeyValueInputSchema).max(200).optional(),
+    url: z.string().trim().min(1).max(4096).optional(),
+    headers: z.array(customKeyValueInputSchema).max(200).optional(),
+    projectCwd: workspaceCwdSchema.optional(),
+    deviceId: deviceIdSchema.optional(),
+  }).strict();
+
+  app.get('/custom/resources', async (request) => {
+    const query = z.object({
+      cwd: workspaceCwdSchema.optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.query);
+    return customResources.getSnapshot(query);
+  });
+
+  app.get('/custom/skills/content', async (request) => {
+    const query = z.object({
+      path: z.string().min(1).max(32_768),
+      cwd: workspaceCwdSchema.optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.query);
+    return customResources.readSkillContent({
+      filePath: query.path,
+      cwd: query.cwd,
+      deviceId: query.deviceId,
+    });
+  });
+
+  app.patch('/custom/skills/content', async (request) => {
+    const input = z.object({
+      path: z.string().min(1).max(32_768),
+      content: z.string().max(2 * 1024 * 1024),
+      cwd: workspaceCwdSchema.optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body);
+    return customResources.saveSkillContent({
+      filePath: input.path,
+      content: input.content,
+      cwd: input.cwd,
+      deviceId: input.deviceId,
+    });
+  });
+
+  app.post('/custom/skills/create', async (request, reply) => {
+    const input = z.object({
+      scope: customResourceScopeSchema.default('global'),
+      name: z.string().trim().min(1).max(120),
+      description: z.string().max(2000).default(''),
+      content: z.string().max(2 * 1024 * 1024).default(''),
+      disableModelInvocation: z.boolean().optional(),
+      cwd: workspaceCwdSchema.optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body);
+    return reply.code(201).send(await customResources.createSkill(input));
+  });
+
+  app.post('/custom/skills/import', async (request, reply) => {
+    const input = z.object({
+      scope: customResourceScopeSchema.default('global'),
+      source: z.string().trim().min(1).max(4096),
+      sourceType: z.enum(['auto', 'local', 'git']).default('auto'),
+      name: z.string().trim().min(1).max(120).optional(),
+      subpath: z.string().trim().min(1).max(1000).optional(),
+      cwd: workspaceCwdSchema.optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body);
+    return reply.code(201).send(await customResources.importSkill(input));
+  });
+
+  app.post('/custom/skills/update', async (request) => {
+    const input = z.object({
+      path: z.string().min(1).max(32_768),
+      cwd: workspaceCwdSchema.optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body);
+    return customResources.updateSkill({
+      filePath: input.path,
+      cwd: input.cwd,
+      deviceId: input.deviceId,
+    });
+  });
+
+  app.post('/custom/skills/toggle', async (request) => {
+    const input = z.object({
+      path: z.string().min(1).max(32_768),
+      enabled: z.boolean(),
+      scope: customResourceScopeSchema.optional(),
+      cwd: workspaceCwdSchema.optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body);
+    return customResources.toggleSkill({
+      filePath: input.path,
+      enabled: input.enabled,
+      scope: input.scope,
+      cwd: input.cwd,
+      deviceId: input.deviceId,
+    });
+  });
+
+  app.post('/custom/skills/remove', async (request) => {
+    const input = z.object({
+      path: z.string().min(1).max(32_768),
+      cwd: workspaceCwdSchema.optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body);
+    return customResources.removeSkill({
+      filePath: input.path,
+      cwd: input.cwd,
+      deviceId: input.deviceId,
+    });
+  });
+
+  app.post('/custom/mcp/servers', async (request, reply) => {
+    const input = customMcpServerBody.parse(request.body);
+    return reply.code(201).send(await customResources.saveMcpServer({ ...input, isUpdate: false }));
+  });
+
+  app.patch<{ Params: { name: string } }>('/custom/mcp/servers/:name', async (request) => {
+    const input = customMcpServerBody.omit({ name: true }).parse(request.body);
+    return customResources.saveMcpServer({
+      ...input,
+      name: decodeURIComponent(request.params.name),
+      isUpdate: true,
+    });
+  });
+
+  app.post<{ Params: { name: string } }>('/custom/mcp/servers/:name/toggle', async (request) => {
+    const input = z.object({
+      enabled: z.boolean(),
+      scope: customResourceScopeSchema.default('global'),
+      cwd: workspaceCwdSchema.optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body);
+    return customResources.toggleMcpServer({
+      name: decodeURIComponent(request.params.name),
+      enabled: input.enabled,
+      scope: input.scope,
+      cwd: input.cwd,
+      deviceId: input.deviceId,
+    });
+  });
+
+  app.post<{ Params: { name: string } }>('/custom/mcp/servers/:name/remove', async (request) => {
+    const input = z.object({
+      scope: customResourceScopeSchema.default('global'),
+      cwd: workspaceCwdSchema.optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body ?? {});
+    return customResources.removeMcpServer({
+      name: decodeURIComponent(request.params.name),
+      scope: input.scope,
+      cwd: input.cwd,
+      deviceId: input.deviceId,
+    });
+  });
+
+  app.post<{ Params: { name: string } }>('/custom/mcp/servers/:name/test', async (request) => {
+    const input = z.object({
+      scope: customResourceScopeSchema.optional(),
+      cwd: workspaceCwdSchema.optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body ?? {});
+    return customResources.testMcpServer({
+      name: decodeURIComponent(request.params.name),
+      scope: input.scope,
+      cwd: input.cwd,
+      deviceId: input.deviceId,
+    });
+  });
+
+  app.post('/custom/extensions/install', async (request, reply) => {
+    const input = z.object({
+      scope: customResourceScopeSchema.default('global'),
+      source: z.string().trim().min(1).max(4096),
+      cwd: workspaceCwdSchema.optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body);
+    return reply.code(201).send(await customResources.installExtension(input));
+  });
+
+  app.post('/custom/extensions/update', async (request) => {
+    const input = z.object({
+      id: z.string().min(1).max(32_768),
+      scope: customResourceScopeSchema.optional(),
+      cwd: workspaceCwdSchema.optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body);
+    return customResources.updateExtension(input);
+  });
+
+  app.post('/custom/extensions/toggle', async (request) => {
+    const input = z.object({
+      id: z.string().min(1).max(32_768),
+      enabled: z.boolean(),
+      scope: customResourceScopeSchema.optional(),
+      cwd: workspaceCwdSchema.optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body);
+    return customResources.toggleExtension(input);
+  });
+
+  app.post('/custom/extensions/remove', async (request) => {
+    const input = z.object({
+      id: z.string().min(1).max(32_768),
+      scope: customResourceScopeSchema.optional(),
+      cwd: workspaceCwdSchema.optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body);
+    return customResources.removeExtension(input);
+  });
+
+  app.get('/custom/templates/content', async (request) => {
+    const query = z.object({
+      path: z.string().min(1).max(32_768),
+      cwd: workspaceCwdSchema.optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.query);
+    return customResources.readPromptTemplateContent({
+      filePath: query.path,
+      cwd: query.cwd,
+      deviceId: query.deviceId,
+    });
+  });
+
+  app.patch('/custom/templates/content', async (request) => {
+    const input = z.object({
+      path: z.string().min(1).max(32_768),
+      content: z.string().max(2 * 1024 * 1024),
+      cwd: workspaceCwdSchema.optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body);
+    return customResources.savePromptTemplateContent({
+      filePath: input.path,
+      content: input.content,
+      cwd: input.cwd,
+      deviceId: input.deviceId,
+    });
+  });
+
+  app.post('/custom/templates/create', async (request, reply) => {
+    const input = z.object({
+      scope: customResourceScopeSchema.default('global'),
+      name: z.string().trim().min(1).max(120),
+      description: z.string().max(2000).optional(),
+      content: z.string().max(2 * 1024 * 1024).default(''),
+      cwd: workspaceCwdSchema.optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body);
+    return reply.code(201).send(await customResources.createPromptTemplate(input));
+  });
+
+  app.post('/custom/templates/remove', async (request) => {
+    const input = z.object({
+      path: z.string().min(1).max(32_768),
+      cwd: workspaceCwdSchema.optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body);
+    return customResources.removePromptTemplate({
+      filePath: input.path,
+      cwd: input.cwd,
+      deviceId: input.deviceId,
+    });
+  });
+
   app.addHook('preClose', async () => {
     for (const close of streams) close();
     await Promise.all([scheduler.close(), accounts.close(), terminals.close(), runtime.close(), githubSync.close()]);
@@ -1154,5 +1517,5 @@ export async function createServer(options: ServerOptions) {
   runtime.start();
   githubSync.start();
   scheduler.start();
-  return { app, store, runtime, scheduler, worktrees, token, githubCredentials, githubClient, githubSync };
+  return { app, store, runtime, scheduler, worktrees, customResources, token, githubCredentials, githubClient, githubSync };
 }

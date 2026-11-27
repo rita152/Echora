@@ -2384,3 +2384,329 @@ test('built-in browser standalone workspace, inline model URLs, fullscreen jump,
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('settings page manages multi-provider API profiles and renders real token usage analytics', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'echora-settings-e2e-'));
+  const cwd = join(root, 'workspace');
+  const dataDir = join(root, 'data');
+  const agentDir = join(root, 'agent');
+  await mkdir(cwd);
+  await mkdir(dataDir);
+  await mkdir(agentDir);
+  const model = await startLocalModel();
+  let desktop: ElectronApplication | undefined;
+  try {
+    const configuration = modelConfiguration(model.baseUrl);
+    configuration.providers['echora-test'].models[0]!.cost.cacheWrite = 3;
+    await writeFile(join(agentDir, 'models.json'), JSON.stringify(configuration));
+    await writeFile(join(agentDir, 'settings.json'), JSON.stringify({
+      defaultProvider: 'echora-test',
+      defaultModel: 'test',
+      compaction: { enabled: false },
+      retry: { enabled: false },
+    }));
+
+    const app = await _electron.launch({
+      args: [resolve('.')],
+      env: isolatedEnvironment({
+        ECHORA_DATA_DIR: dataDir,
+        ECHORA_AGENT_DIR: agentDir,
+        ECHORA_USER_DATA_DIR: join(root, 'desktop'),
+      }),
+    });
+    desktop = app;
+    const page = await app.firstWindow();
+    const pageErrors: string[] = [];
+    page.on('pageerror', error => pageErrors.push(error.message));
+    page.on('console', message => {
+      if (/same key|unique.*key|duplicate key|Minified React error/i.test(message.text())) pageErrors.push(message.text());
+    });
+    await expect.poll(async () => page.evaluate(() => typeof window.echora)).toBe('object');
+    await page.getByRole('button', { name: '新建会话', exact: true }).waitFor();
+
+    // Seed project & send one real prompt to record verified Pi token usage
+    await page.evaluate(preferences => {
+      localStorage.setItem('echora.sidebar.v1', JSON.stringify(preferences));
+    }, addSidebarProject(defaultSidebarPreferences(), cwd, 'UsageLab'));
+    await page.reload();
+    await page.locator('.home-page').waitFor();
+    await page.getByRole('button', { name: 'UsageLab', exact: true }).click();
+
+    model.enqueue({
+      type: 'text',
+      text: 'Verified usage response.',
+      usage: { promptTokens: 120, completionTokens: 45, cacheRead: 30, cacheWrite: 15 },
+    });
+    await page.locator('.home-page').getByLabel('消息输入', { exact: true }).fill('Compute token usage');
+    await page.locator('.home-page').getByRole('button', { name: '发送消息', exact: true }).click();
+    await expect(page.getByLabel('主会话消息')).toContainText('Verified usage response.', { timeout: 20_000 });
+
+    // Open Settings -> 配置 (Provider Accounts Manager)
+    await page.getByRole('button', { name: '设置', exact: true }).click();
+    await expect(page.locator('.reference-settings-shell')).toBeVisible();
+    await page.locator('.reference-settings-navigation').getByRole('button', { name: '配置', exact: true }).click();
+    await expect(page.getByLabel('订阅与 API 管理')).toBeVisible();
+
+    // Add first DeepSeek API Key profile
+    await page.getByRole('button', { name: '添加订阅 / API Key', exact: true }).click();
+    await page.getByLabel('选择模型 Provider', { exact: true }).selectOption('deepseek');
+    await page.getByLabel('账号或配置名称', { exact: true }).fill('主力 DeepSeek');
+    await page.getByLabel('Provider API Key', { exact: true }).fill('sk-deepseek-e2e-secret-99887766');
+    await page.getByRole('button', { name: '保存并启用', exact: true }).click();
+
+    const list = page.getByRole('list', { name: '已配置账号与 API 凭据' });
+    await expect(list).toContainText('主力 DeepSeek');
+    await expect(list).toContainText('sk-d…7766');
+    await expect(list).toContainText('已连接');
+    await expect(list).toContainText('当前选用');
+    expect(await list.textContent()).not.toContain('sk-deepseek-e2e-secret-99887766');
+
+    // Add a second profile, switch back, logout, and remove
+    await page.getByRole('button', { name: '添加订阅 / API Key', exact: true }).click();
+    await page.getByLabel('选择模型 Provider', { exact: true }).selectOption('deepseek');
+    await page.getByLabel('账号或配置名称', { exact: true }).fill('备用 DeepSeek');
+    await page.getByLabel('Provider API Key', { exact: true }).fill('sk-deepseek-backup-11223344');
+    await page.getByRole('button', { name: '保存并启用', exact: true }).click();
+    await expect(list).toContainText('备用 DeepSeek');
+
+    const primaryRow = list.getByRole('listitem').filter({ hasText: '主力 DeepSeek' });
+    await primaryRow.getByRole('button', { name: '切换启用', exact: true }).click();
+    await expect(primaryRow).toContainText('当前选用');
+    await primaryRow.getByRole('button', { name: '退出', exact: true }).click();
+    await expect(primaryRow).toContainText('已退出');
+    await primaryRow.getByRole('button', { name: '移除', exact: true }).click();
+    await expect(list).not.toContainText('主力 DeepSeek');
+
+    // Switch to 用量统计 (Token Usage Statistics View)
+    await page.locator('.reference-settings-navigation').getByRole('button', { name: '用量统计', exact: true }).click();
+    const usagePanel = page.getByLabel('Token 用量统计');
+    await expect(usagePanel).toBeVisible();
+    const modelTable = usagePanel.getByRole('table', { name: 'Provider 与模型 Token 明细' });
+    await expect(modelTable).toContainText('echora-test');
+    await expect(modelTable).toContainText('test');
+    await expect(modelTable).toContainText('165'); // totalTokens = (120-30-15) + 45 + 30 + 15 = 165
+
+    // Check time range and attribution breakdown tabs
+    await usagePanel.getByRole('radio', { name: '今日', exact: true }).click();
+    await expect(modelTable).toContainText('echora-test');
+    await usagePanel.getByRole('tab', { name: 'Agent 角色', exact: true }).click();
+    await expect(usagePanel).toContainText('主会话 (Orchestrator)');
+    await usagePanel.getByRole('tab', { name: '执行设备', exact: true }).click();
+    await expect(usagePanel).toContainText('此计算机');
+    await usagePanel.getByRole('tab', { name: '来源客户端', exact: true }).click();
+    await expect(usagePanel).toContainText('当前客户端');
+    await usagePanel.getByRole('tab', { name: '跨端会话', exact: true }).click();
+    await expect(usagePanel).toContainText('165');
+
+    expect(pageErrors).toEqual([]);
+  } finally {
+    await desktop?.close().catch(() => undefined);
+    try {
+      const serverJson = JSON.parse(await readFile(join(dataDir, 'server.json'), 'utf8')) as { url: string; token: string };
+      await fetch(`${serverJson.url}/shutdown`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${serverJson.token}` },
+        signal: AbortSignal.timeout(3_000),
+      });
+    } catch {
+      // Ignore already closed server.
+    }
+    await model.close().catch(() => undefined);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('custom page manages skills import/edit/toggle/remove, MCP add/test/tools, and extensions install/tools/toggle/uninstall', async () => {
+  test.setTimeout(120_000);
+  const root = await mkdtemp(join(tmpdir(), 'echora-custom-e2e-'));
+  const dataDir = join(root, 'data');
+  const agentDir = join(root, 'agent');
+  const cwd = join(root, 'project');
+  const localSkillSrc = join(root, 'external-skill');
+  const extFile = join(root, 'demo-ext.ts');
+  const mcpScript = join(root, 'demo-mcp.mjs');
+  let desktop: ElectronApplication | undefined;
+
+  try {
+    await Promise.all([
+      mkdir(dataDir, { recursive: true }),
+      mkdir(agentDir, { recursive: true }),
+      mkdir(cwd, { recursive: true }),
+      mkdir(localSkillSrc, { recursive: true }),
+    ]);
+    await writeFile(
+      join(localSkillSrc, 'SKILL.md'),
+      '---\nname: e2e-skill\ndescription: "E2E imported skill"\n---\n\nOriginal E2E skill body.\n',
+      'utf8',
+    );
+    await writeFile(
+      extFile,
+      `export default function (pi: any) {
+  pi.registerTool({
+    name: 'e2e_custom_tool',
+    description: 'Tool registered by E2E extension',
+    parameters: { type: 'object', properties: {} },
+    async execute() { return { content: [{ type: 'text', text: 'ok' }] }; },
+  });
+  pi.registerCommand('e2e-cmd', {
+    description: 'Command registered by E2E extension',
+    async handler() {},
+  });
+}
+`,
+      'utf8',
+    );
+    await writeFile(
+      mcpScript,
+      `import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        protocolVersion: '2025-03-26',
+        capabilities: { tools: {} },
+        serverInfo: { name: 'e2e-mcp', version: '1.0.0' },
+      }
+    }) + '\\n');
+  } else if (msg.method === 'tools/list') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        tools: [{ name: 'e2e_mcp_echo', description: 'Echo tool from E2E MCP server', inputSchema: { type: 'object', properties: {} } }]
+      }
+    }) + '\\n');
+  }
+});
+`,
+      'utf8',
+    );
+
+    const app = await _electron.launch({
+      args: [resolve('.')],
+      env: isolatedEnvironment({
+        ECHORA_DATA_DIR: dataDir,
+        ECHORA_AGENT_DIR: agentDir,
+        ECHORA_USER_DATA_DIR: join(root, 'desktop'),
+      }),
+    });
+    desktop = app;
+    const page = await app.firstWindow();
+    const pageErrors: string[] = [];
+    page.on('pageerror', error => pageErrors.push(error.message));
+    page.on('console', message => {
+      if (/same key|unique.*key|duplicate key|Minified React error/i.test(message.text())) pageErrors.push(message.text());
+    });
+    await expect.poll(async () => page.evaluate(() => typeof window.echora)).toBe('object');
+    await page.getByRole('button', { name: '新建会话', exact: true }).waitFor();
+
+    await page.evaluate(preferences => {
+      localStorage.setItem('echora.sidebar.v1', JSON.stringify(preferences));
+    }, addSidebarProject(defaultSidebarPreferences(), cwd, 'CustomLab'));
+    await page.reload();
+    await page.locator('.home-page').waitFor();
+
+    // Open Custom page
+    await page.getByRole('button', { name: '插件', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Custom', exact: true })).toBeVisible();
+    await expect(page.getByLabel('执行设备与作用范围')).toBeVisible();
+    await page.getByLabel('选择项目目录', { exact: true }).selectOption(cwd);
+
+    // 1. Extensions: install local extension, verify tool & command, toggle, uninstall
+    await page.getByRole('button', { name: '安装扩展', exact: true }).click();
+    await page.locator('#custom-ext-scope').selectOption('project');
+    await page.locator('#custom-ext-source').fill(extFile);
+    await page.getByRole('button', { name: '确认安装', exact: true }).click();
+
+    const extList = page.getByLabel('扩展列表');
+    await expect(extList).toContainText('demo-ext');
+    await expect(extList).toContainText('已生效');
+    await expect(extList).toContainText('1 工具 · 1 命令');
+    await extList.getByRole('button', { name: '工具与命令', exact: true }).click();
+    await expect(extList).toContainText('e2e_custom_tool');
+    await expect(extList).toContainText('/e2e-cmd');
+
+    const extSwitch = page.getByRole('switch', { name: '启用扩展 demo-ext', exact: true });
+    await extSwitch.click();
+    await expect(extList).toContainText('已停用');
+    await extSwitch.click();
+    await expect(extList).toContainText('已生效');
+
+    await extList.getByRole('button', { name: '卸载', exact: true }).click();
+    await extList.getByRole('button', { name: '确认卸载', exact: true }).click();
+    await expect(extList).not.toContainText('demo-ext');
+
+    // 2. Skills: import from local dir, edit content, toggle, remove
+    await page.locator('.custom-page-sidebar').getByRole('button', { name: '技能', exact: true }).click();
+    await page.getByRole('button', { name: '导入技能', exact: true }).click();
+    await page.locator('#custom-skill-scope').selectOption('project');
+    await page.locator('#custom-skill-source').fill(localSkillSrc);
+    await page.getByRole('button', { name: '确认导入', exact: true }).click();
+
+    const skillList = page.getByLabel('技能列表');
+    await expect(skillList).toContainText('e2e-skill');
+    await expect(skillList).toContainText('已生效');
+
+    await skillList.getByRole('button', { name: '编辑', exact: true }).click();
+    const editorDialog = page.getByRole('dialog', { name: '编辑技能 e2e-skill', exact: true });
+    await expect(editorDialog).toBeVisible();
+    const editorTextarea = editorDialog.getByLabel('资源文件内容', { exact: true });
+    await expect(editorTextarea).toHaveValue(/Original E2E skill body/);
+    await editorTextarea.fill('---\nname: e2e-skill\ndescription: "E2E edited skill"\n---\n\nEdited E2E skill body.\n');
+    await editorDialog.getByRole('button', { name: '保存更改', exact: true }).click();
+    await expect(editorDialog).toBeHidden();
+    await expect(skillList).toContainText('E2E edited skill');
+
+    const skillSwitch = page.getByRole('switch', { name: '启用技能 e2e-skill', exact: true });
+    await skillSwitch.click();
+    await expect(skillList).toContainText('已停用');
+    await skillSwitch.click();
+    await expect(skillList).toContainText('已生效');
+
+    await skillList.getByRole('button', { name: '移除', exact: true }).click();
+    await skillList.getByRole('button', { name: '确认移除', exact: true }).click();
+    await expect(skillList).not.toContainText('e2e-skill');
+
+    // 3. MCP: add local stdio server, test connection, inspect tools, toggle, and verify in embedded settings view
+    await page.locator('.custom-page-sidebar').getByRole('button', { name: 'MCP', exact: true }).click();
+    await page.getByRole('button', { name: '添加 MCP', exact: true }).click();
+    await page.locator('#custom-mcp-name').fill('e2e-local-mcp');
+    await page.locator('#custom-mcp-scope').selectOption('global');
+    await page.locator('#custom-mcp-command').fill(process.execPath);
+    await page.locator('#custom-mcp-args').fill(mcpScript);
+    await page.getByRole('button', { name: '保存配置', exact: true }).click();
+
+    const mcpList = page.getByLabel('MCP 服务器列表');
+    await expect(mcpList).toContainText('e2e-local-mcp');
+    await mcpList.getByRole('button', { name: '测试连接', exact: true }).click();
+    await expect(mcpList).toContainText('已连接 · 1 工具', { timeout: 15_000 });
+    await expect(mcpList).toContainText('e2e_mcp_echo');
+
+    // Verify embedded Custom page inside Settings -> 插件
+    await page.getByRole('button', { name: '设置', exact: true }).click();
+    await page.locator('.reference-settings-navigation').getByRole('button', { name: '插件', exact: true }).click();
+    await page.locator('.reference-embedded-tabs').getByRole('button', { name: /MCP/ }).click();
+    await expect(page.getByLabel('MCP 服务器列表')).toContainText('e2e-local-mcp');
+    await expect(page.getByLabel('MCP 服务器列表')).toContainText('已连接 · 1 工具');
+
+    expect(pageErrors).toEqual([]);
+  } finally {
+    await desktop?.close().catch(() => undefined);
+    try {
+      const serverJson = JSON.parse(await readFile(join(dataDir, 'server.json'), 'utf8')) as { url: string; token: string };
+      await fetch(`${serverJson.url}/shutdown`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${serverJson.token}` },
+        signal: AbortSignal.timeout(3_000),
+      });
+    } catch {
+      // Ignore already closed server.
+    }
+    await rm(root, { recursive: true, force: true });
+  }
+});

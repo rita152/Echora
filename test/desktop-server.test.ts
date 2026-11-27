@@ -13,6 +13,7 @@ import type {
   SessionRecord,
   TerminalRecord,
 } from '../src/domain.js';
+import { SERVER_API_VERSION } from '../src/server-protocol.js';
 import { createServer } from '../src/server.js';
 import { Store } from '../src/store.js';
 import { modelConfiguration, startLocalModel } from './fixtures/local-model.js';
@@ -335,7 +336,7 @@ test('persists non-destructive image assets, enforces device/worker boundaries, 
   const health = await app.inject({ method: 'GET', url: '/health' });
   assert.equal(health.statusCode, 200);
   const healthJson = health.json<{ apiVersion: number; device: { id: string } }>();
-  assert.equal(healthJson.apiVersion, 6);
+  assert.equal(healthJson.apiVersion, SERVER_API_VERSION);
   const deviceId = healthJson.device.id;
 
   const createdRes = await app.inject({
@@ -427,4 +428,77 @@ test('persists non-destructive image assets, enforces device/worker boundaries, 
   assert.equal(deleteRes.statusCode, 200);
   await assert.rejects(access(assetDir));
   assert.equal(store.getImageAssetRow(created.id), undefined);
+});
+
+test('multi-provider account API and usage/report HTTP endpoints manage credentials and multi-agent attribution', async t => {
+  const { app, runtime, store, cwd } = await fixture(t);
+
+  // Save API key profile via HTTP API
+  const savedRes = await app.inject({
+    method: 'POST',
+    url: '/account/api-key',
+    headers,
+    payload: {
+      providerId: 'deepseek',
+      name: 'DeepSeek 主力',
+      apiKey: 'sk-deepseek-secret-abcdef123456',
+      activate: true,
+      setAsDefault: true,
+    },
+  });
+  assert.equal(savedRes.statusCode, 200, savedRes.body);
+  const snap = savedRes.json<{
+    defaultProvider: string | null;
+    profiles: Array<{ id: string; providerId: string; name: string; status: string; activeForProvider: boolean }>;
+  }>();
+  assert.equal(snap.defaultProvider, 'deepseek');
+  assert.ok(!savedRes.body.includes('sk-deepseek-secret-abcdef123456'));
+  const profile = snap.profiles.find(p => p.providerId === 'deepseek' && p.name === 'DeepSeek 主力');
+  assert.ok(profile);
+  assert.equal(profile.activeForProvider, true);
+
+  // Logout & remove via HTTP
+  const logoutRes = await app.inject({
+    method: 'POST',
+    url: '/account/logout',
+    headers,
+    payload: { providerId: 'deepseek', profileId: profile.id },
+  });
+  assert.equal(logoutRes.statusCode, 200, logoutRes.body);
+  const removedRes = await app.inject({
+    method: 'POST',
+    url: '/account/profiles/remove',
+    headers,
+    payload: { profileId: profile.id },
+  });
+  assert.equal(removedRes.statusCode, 200, removedRes.body);
+
+  // Multi-agent & cross-client usage report via HTTP
+  const orch = await runtime.createSession(cwd, null, { title: '主会话', kind: 'orchestrator', parentSessionId: null });
+  const side = await runtime.createSession(cwd, null, { title: '讨论', kind: 'side_chat', parentSessionId: orch.id });
+  const worker = await runtime.createSession(cwd, null, { title: '并行Worker', kind: 'worker', parentSessionId: orch.id });
+  store.createTask({ id: 'tk-1', sessionId: orch.id, clientId: 'desktop-a', kind: 'prompt', text: 'hi', status: 'completed', error: null, createdAt: '2026-11-20T10:00:00.000Z', finishedAt: '2026-11-20T10:01:00.000Z' });
+  store.createTask({ id: 'tk-2', sessionId: side.id, clientId: 'mobile-b', kind: 'prompt', text: 'side', status: 'completed', error: null, createdAt: '2026-11-20T10:02:00.000Z', finishedAt: '2026-11-20T10:03:00.000Z' });
+  store.createTask({ id: 'tk-3', sessionId: worker.id, clientId: 'desktop-a', kind: 'prompt', text: 'work', status: 'completed', error: null, createdAt: '2026-11-20T10:04:00.000Z', finishedAt: '2026-11-20T10:05:00.000Z' });
+  store.insertUsage({ requestId: 'r1', sessionId: orch.id, taskId: 'tk-1', clientId: 'desktop-a', provider: 'anthropic', model: 'claude', input: 10, output: 5, cacheRead: 2, cacheWrite: 1, totalTokens: 18, cost: 0.01, createdAt: '2026-11-20T10:00:30.000Z' });
+  store.insertUsage({ requestId: 'r2', sessionId: side.id, taskId: 'tk-2', clientId: 'mobile-b', provider: 'anthropic', model: 'claude', input: 20, output: 10, cacheRead: 4, cacheWrite: 2, totalTokens: 36, cost: 0.02, createdAt: '2026-11-20T10:02:30.000Z' });
+  store.insertUsage({ requestId: 'r3', sessionId: worker.id, taskId: 'tk-3', clientId: 'desktop-a', provider: 'openai-codex', model: 'codex', input: 30, output: 15, cacheRead: 0, cacheWrite: 0, totalTokens: 45, cost: 0.03, createdAt: '2026-11-20T10:04:30.000Z' });
+
+  const reportRes = await app.inject({ method: 'GET', url: '/usage/report', headers });
+  assert.equal(reportRes.statusCode, 200, reportRes.body);
+  const report = reportRes.json<{
+    totals: { requests: number; totalTokens: number };
+    byRole: Array<{ agentRole: string; totalTokens: number }>;
+    bySession: Array<{ rootSessionId: string; crossClient: boolean; multiAgent: boolean }>;
+  }>();
+  assert.equal(report.totals.requests, 3);
+  assert.equal(report.totals.totalTokens, 99);
+  assert.equal(report.byRole.length, 3);
+  assert.equal(report.bySession[0]?.rootSessionId, orch.id);
+  assert.equal(report.bySession[0]?.crossClient, true);
+  assert.equal(report.bySession[0]?.multiAgent, true);
+
+  const filteredRes = await app.inject({ method: 'GET', url: '/usage/report?clientId=desktop-a&agentRole=worker', headers });
+  assert.equal(filteredRes.statusCode, 200, filteredRes.body);
+  assert.equal(filteredRes.json<{ totals: { totalTokens: number } }>().totals.totalTokens, 45);
 });

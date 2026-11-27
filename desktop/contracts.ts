@@ -1,4 +1,32 @@
 import type {
+  AccountAuthMethod,
+  AccountChallenge,
+  AccountDeviceDescriptor,
+  AccountIdentity,
+  AccountLogin,
+  AccountLoginTarget,
+  AccountProfileStatus,
+  AccountProfileSummary,
+  AccountPrompt,
+  AccountPromptOption,
+  AccountSnapshot,
+  CustomDeviceDescriptor,
+  CustomDiagnosticItem,
+  CustomExtensionCommandInfo,
+  CustomExtensionItem,
+  CustomExtensionToolInfo,
+  CustomMcpConnectionStatus,
+  CustomMcpExposure,
+  CustomMcpKeyValueEntry,
+  CustomMcpServerItem,
+  CustomMcpTestResult,
+  CustomMcpToolInfo,
+  CustomMcpTransport,
+  CustomPromptTemplateItem,
+  CustomResourceScope,
+  CustomResourcesSnapshot,
+  CustomSkillContent,
+  CustomSkillItem,
   EventRecord,
   GitHubAccountsSnapshot,
   GitHubActor,
@@ -78,11 +106,51 @@ import type {
   WorktreeSyncStrategy,
   WorktreeVerificationResult,
   ParallelWorkerSummary,
+  ProviderCatalogEntry,
   RemoteDeviceSummary,
+  UsageAgentRole,
+  UsageClientBreakdown,
+  UsageDeviceBreakdown,
+  UsageDeviceFetchStatus,
+  UsageReport,
+  UsageReportQuery,
+  UsageRoleBreakdown,
+  UsageSessionBreakdown,
+  UsageSummary,
+  UsageTotals,
+  UsageTotalsWithRequests,
 } from '../src/domain.js';
 import type { ConversationHistory } from '../src/conversation.js';
 
 export type {
+  AccountAuthMethod,
+  AccountChallenge,
+  AccountDeviceDescriptor,
+  AccountIdentity,
+  AccountLogin,
+  AccountLoginTarget,
+  AccountProfileStatus,
+  AccountProfileSummary,
+  AccountPrompt,
+  AccountPromptOption,
+  AccountSnapshot,
+  CustomDeviceDescriptor,
+  CustomDiagnosticItem,
+  CustomExtensionCommandInfo,
+  CustomExtensionItem,
+  CustomExtensionToolInfo,
+  CustomMcpConnectionStatus,
+  CustomMcpExposure,
+  CustomMcpKeyValueEntry,
+  CustomMcpServerItem,
+  CustomMcpTestResult,
+  CustomMcpToolInfo,
+  CustomMcpTransport,
+  CustomPromptTemplateItem,
+  CustomResourceScope,
+  CustomResourcesSnapshot,
+  CustomSkillContent,
+  CustomSkillItem,
   GitHubAccountsSnapshot,
   GitHubActor,
   GitHubChangedFile,
@@ -161,8 +229,30 @@ export type {
   WorktreeSyncStrategy,
   WorktreeVerificationResult,
   ParallelWorkerSummary,
+  ProviderCatalogEntry,
   RemoteDeviceSummary,
+  UsageAgentRole,
+  UsageClientBreakdown,
+  UsageDeviceBreakdown,
+  UsageDeviceFetchStatus,
+  UsageReport,
+  UsageReportQuery,
+  UsageRoleBreakdown,
+  UsageSessionBreakdown,
+  UsageSummary,
+  UsageTotals,
+  UsageTotalsWithRequests,
 };
+
+export interface DeviceAccountSnapshotResult {
+  deviceId: string;
+  deviceName: string;
+  platform: string;
+  mode: 'local' | 'device';
+  connected: boolean;
+  error: string | null;
+  snapshot: AccountSnapshot | null;
+}
 
 export interface DesktopBootstrap {
   clientId: string;
@@ -353,6 +443,7 @@ export interface DesktopBridge {
   copyImage(input: ImageExportPayload): Promise<void>;
   chooseDirectory(): Promise<string | null>;
   chooseDirectories(): Promise<string[]>;
+  chooseLocalPath?(options?: { title?: string; kind?: 'file' | 'directory' | 'any' }): Promise<string | null>;
   prepareProjectSources(input: PrepareProjectSourcesInput): Promise<PreparedProjectSources>;
   projectRepository(path: string): Promise<ProjectRepository | null>;
   projectBranchContext(path: string): Promise<ProjectBranchContext | null>;
@@ -366,6 +457,8 @@ export interface DesktopBridge {
   listDevices(): Promise<RemoteDeviceSummary[]>;
   registerDevice(input: RegisterRemoteDeviceInput): Promise<RemoteDeviceSummary>;
   removeDevice(deviceId: string): Promise<void>;
+  listAllAccounts(): Promise<DeviceAccountSnapshotResult[]>;
+  getUsageReport(query?: UsageReportQuery): Promise<UsageReport>;
   listAllWorktrees(repoPaths?: string[]): Promise<WorktreeSummary[]>;
   syncWorktree(input: CrossDeviceWorktreeSyncInput): Promise<WorktreeSyncRecord>;
   getPullRequest(path: string, number: number): Promise<PullRequestDetail>;

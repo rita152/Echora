@@ -1,386 +1,20 @@
 import {
   useEffect,
   useState,
-  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
-import { z } from 'zod';
 import type { SessionRecord } from '../src/domain.js';
 import type { DesktopBootstrap } from '../desktop/contracts.js';
 import { fontSizeRanges, readFontSize, type ThemeMode } from './theme';
+import { CustomPage, type CustomPageProjectOption } from './CustomPage';
 import { GitHubAccountPanel } from './GitHubAccountPanel';
+import { ProviderAccountsPanel } from './ProviderAccountsPanel';
+import { TokenUsagePanel } from './TokenUsagePanel';
 import { WorktreeSettingsPanel } from './WorktreeSettingsPanel';
 import { Icon } from './Icon';
-import { notifyCommandCatalogInvalidated } from './composer-commands';
 import './pages.css';
 
-const resourcesSchema = z.object({
-  runtime: z.object({
-    skills: z.object({
-      skills: z.array(
-        z.object({
-          name: z.string(),
-          description: z.string(),
-          filePath: z.string(),
-        }),
-      ),
-      diagnostics: z.array(z.object({ message: z.string() }).passthrough()),
-    }),
-    promptTemplates: z.array(
-      z.object({
-        name: z.string(),
-        description: z.string(),
-        filePath: z.string().optional(),
-      }),
-    ),
-    extensions: z.array(z.object({ path: z.string() })),
-  }),
-});
-type Resources = z.infer<typeof resourcesSchema>['runtime'];
-type ResourceTab = 'extensions' | 'skills' | 'mcp' | 'templates';
-
-export function CustomPage({
-  session,
-  embedded = false,
-  sidebarOpen = true,
-  onResizeSidebar,
-}: {
-  session: SessionRecord | null;
-  embedded?: boolean;
-  sidebarOpen?: boolean;
-  onResizeSidebar?(event: ReactPointerEvent<HTMLDivElement>): void;
-}) {
-  const [tab, setTab] = useState<ResourceTab>('extensions');
-  const [resources, setResources] = useState<Resources | null>(null);
-  const [query, setQuery] = useState('');
-  const [scope, setScope] = useState<'all' | 'installed'>('all');
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [generation, setGeneration] = useState(0);
-  useEffect(() => {
-    let disposed = false;
-    setResources(null);
-    setError(null);
-    setLoading(session !== null);
-    if (!session) return;
-    void window.echora
-      .request('GET', `/sessions/${session.id}`)
-      .then((raw) => {
-        const loaded = resourcesSchema.parse(raw).runtime;
-        if (!disposed) setResources(loaded);
-      })
-      .catch((cause) => {
-        if (!disposed) setError(String(cause));
-      })
-      .finally(() => {
-        if (!disposed) setLoading(false);
-      });
-    return () => {
-      disposed = true;
-    };
-  }, [session?.id, generation]);
-  const items = resources
-    ? tab === 'skills'
-      ? resources.skills.skills.map((skill) => ({
-          name: skill.name,
-          description: skill.description,
-          path: skill.filePath,
-        }))
-      : tab === 'templates'
-        ? resources.promptTemplates.map((template) => ({
-            name: template.name,
-            description: template.description,
-            path: template.filePath ?? '',
-          }))
-        : tab === 'extensions'
-          ? resources.extensions.map((extension) => ({
-              name: extension.path.split(/[\\/]/).at(-1)!,
-              description: extension.path,
-              path: extension.path,
-            }))
-          : []
-    : [];
-  const visible = items.filter((item) =>
-    `${item.name} ${item.description} ${item.path}`.toLowerCase().includes(query.toLowerCase()),
-  );
-  const title =
-    tab === 'skills' ? '技能' : tab === 'mcp' ? 'MCP' : tab === 'templates' ? '提示词模板' : '插件';
-  const searchPlaceholder =
-    tab === 'skills'
-      ? '搜索技能'
-      : tab === 'mcp'
-        ? '搜索 MCP 服务器'
-        : tab === 'templates'
-          ? '搜索提示词模板'
-          : '搜索插件';
-  const directoryMainContent = (
-    <>
-      {!embedded && (
-        <header className="reference-directory-toolbar">
-          <span className="reference-toolbar-spacer" />
-          {!sidebarOpen && (
-            <button
-              className="reference-directory-refresh"
-              aria-label="读取项目资源"
-              title="刷新"
-              disabled={!session || loading}
-              onClick={() => {
-                notifyCommandCatalogInvalidated();
-                setGeneration((value) => value + 1);
-              }}
-            >
-              <Icon name="settings-refresh" />
-            </button>
-          )}
-          {tab === 'extensions' && (
-            <button
-              className="reference-directory-add"
-              disabled
-              title="插件安装将在 Custom 管理功能中提供"
-            >
-              添加
-            </button>
-          )}
-        </header>
-      )}
-      <div className="reference-directory-scroll">
-        <div className="reference-directory-content">
-          <div className="reference-directory-heading">
-            <h1 aria-label="Custom">{embedded ? '插件' : title}</h1>
-            <p>
-              {embedded
-                ? '管理插件、技能和 MCP'
-                : tab === 'skills'
-                  ? '管理 coding agent 可用的技能'
-                  : tab === 'extensions'
-                    ? '连接插件，让 agent 在你的各类工具中协同工作'
-                    : tab === 'mcp'
-                      ? '管理 coding agent 可用的 MCP 服务器'
-                      : '管理当前项目中的提示词模板'}
-            </p>
-          </div>
-          {embedded && (
-            <div className="reference-embedded-tabs">
-              {(
-                [
-                  { id: 'extensions', name: '插件' },
-                  { id: 'skills', name: '技能' },
-                  { id: 'mcp', name: 'MCP' },
-                  { id: 'templates', name: 'Prompts' },
-                ] as const
-              ).map((item) => (
-                <button
-                  key={item.id}
-                  aria-pressed={tab === item.id}
-                  className={tab === item.id ? 'selected' : ''}
-                  onClick={() => setTab(item.id)}
-                >
-                  {item.name}
-                  {item.id === 'skills' && ` ${resources?.skills.skills.length ?? 0}`}
-                </button>
-              ))}
-            </div>
-          )}
-          <div className="reference-directory-controls">
-            <label className="reference-directory-search">
-              <Icon name="search" />
-              <input
-                aria-label="搜索资源"
-                placeholder={searchPlaceholder}
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-              />
-            </label>
-            {tab === 'extensions' && !embedded && (
-              <div className="reference-directory-scopes" role="group" aria-label="插件筛选">
-                <button
-                  type="button"
-                  className={scope === 'all' ? 'selected' : ''}
-                  aria-pressed={scope === 'all'}
-                  onClick={() => setScope('all')}
-                >
-                  <span className="reference-directory-scope-label">全部</span>
-                </button>
-                <button
-                  type="button"
-                  className={scope === 'installed' ? 'selected' : ''}
-                  aria-pressed={scope === 'installed'}
-                  onClick={() => setScope('installed')}
-                >
-                  <span className="reference-directory-scope-label">已安装</span>
-                </button>
-              </div>
-            )}
-          </div>
-          {error && (
-            <div className="reference-state-card reference-page-error" role="alert">
-              {error}
-              <button onClick={() => setGeneration((value) => value + 1)}>重试</button>
-            </div>
-          )}
-          {resources?.skills.diagnostics.map((item, index) => (
-            <div className="reference-state-card reference-page-error" key={index}>
-              {item.message}
-            </div>
-          ))}
-          {!session ? (
-            <div className="reference-state-card">
-              请先打开一个会话，再查看项目插件与技能。
-            </div>
-          ) : loading ? (
-            <div className="reference-state-card">
-              {tab === 'skills'
-                ? '正在读取技能…'
-                : tab === 'templates'
-                  ? '正在读取提示词模板…'
-                  : '正在读取插件目录…'}
-            </div>
-          ) : tab === 'mcp' ? (
-            <div className="reference-state-card">
-              当前尚未配置 MCP 服务器。MCP 的连接与管理将在 Custom 功能阶段接入。
-            </div>
-          ) : (
-            <div
-              className={`reference-resource-list ${tab === 'skills' ? 'reference-skills-list' : ''}`}
-            >
-              {visible.map((item) => (
-                <article
-                  className="reference-resource-row"
-                  key={item.path || item.name}
-                  title={item.path}
-                >
-                  <div className="reference-resource-art">
-                    <Icon name={tab === 'skills' ? 'skill-cube' : 'plugins'} size={40} />
-                  </div>
-                  <div className="reference-resource-text">
-                    <h2>{item.name}</h2>
-                    <p>{item.description}</p>
-                  </div>
-                  <span className="reference-resource-scope">
-                    {item.path.includes('/.pi/') ? '个人' : '项目'}
-                  </span>
-                  <span className="reference-resource-loaded">已加载</span>
-                </article>
-              ))}
-              {!visible.length && !error && (query || embedded || tab === 'templates' || scope === 'installed') && (
-                <div className="reference-state-card">
-                  {query
-                    ? tab === 'skills'
-                      ? '没有匹配的技能'
-                      : tab === 'templates'
-                        ? '没有匹配的提示词模板'
-                        : '没有匹配的插件'
-                    : tab === 'skills'
-                      ? '还没有可管理的技能'
-                      : tab === 'templates'
-                        ? '还没有可用的提示词模板'
-                        : '还没有已安装的插件'}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-    </>
-  );
-  if (embedded) {
-    return (
-      <main className="reference-directory embedded-directory">
-        {directoryMainContent}
-      </main>
-    );
-  }
-  return (
-    <main className="reference-directory custom-page">
-      <aside
-        className="custom-page-sidebar"
-        aria-label="插件与技能导航"
-        aria-hidden={!sidebarOpen}
-        inert={!sidebarOpen}
-      >
-        <div className="sidebar-brand custom-page-sidebar-header">
-          <div className="sidebar-brand-mode" title="插件">
-            <strong>插件</strong>
-          </div>
-          <div className="sidebar-brand-actions">
-            <button
-              type="button"
-              title="刷新"
-              aria-label="刷新项目资源"
-              disabled={!session || loading}
-              onClick={() => {
-                notifyCommandCatalogInvalidated();
-                setGeneration((value) => value + 1);
-              }}
-            >
-              <Icon name="settings-refresh" />
-            </button>
-          </div>
-        </div>
-        <div className="custom-sidebar-scroll">
-          <section className="custom-sidebar-section" aria-label="资源分类">
-            <div className="custom-sidebar-heading">
-              <span>分类</span>
-            </div>
-            <div className="custom-sidebar-list">
-              {(
-                [
-                  {
-                    id: 'extensions',
-                    name: '插件',
-                    icon: 'navigation-plugins',
-                    count: resources ? resources.extensions.length : null,
-                  },
-                  {
-                    id: 'skills',
-                    name: '技能',
-                    icon: 'skill-cube',
-                    count: resources ? resources.skills.skills.length : null,
-                  },
-                  {
-                    id: 'mcp',
-                    name: 'MCP',
-                    icon: 'settings-agent',
-                    count: null,
-                  },
-                  {
-                    id: 'templates',
-                    name: '提示词模板',
-                    icon: 'sidebar-new-chat',
-                    count: resources ? resources.promptTemplates.length : null,
-                  },
-                ] as const
-              ).map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={`custom-sidebar-item ${tab === item.id ? 'active' : ''}`}
-                  onClick={() => {
-                    setTab(item.id);
-                    setQuery('');
-                  }}
-                >
-                  <Icon name={item.icon} size={16} />
-                  <span className="truncate">{item.name}</span>
-                  {item.count !== null && (
-                    <span className="custom-sidebar-count">{item.count}</span>
-                  )}
-                </button>
-              ))}
-            </div>
-          </section>
-        </div>
-      </aside>
-      <div
-        className="resize-handle custom-page-resize-handle"
-        onPointerDown={onResizeSidebar}
-      />
-      <section className="custom-page-main" aria-label="插件与技能详情">
-        {directoryMainContent}
-      </section>
-    </main>
-  );
-}
+export { CustomPage, type CustomPageProjectOption };
 
 interface SettingsProps {
   bootstrap: DesktopBootstrap;
@@ -388,6 +22,8 @@ interface SettingsProps {
   onThemeChange(theme: ThemeMode): void;
   onClose(): void;
   session: SessionRecord | null;
+  projects?: ReadonlyArray<CustomPageProjectOption>;
+  activeCwd?: string | null;
   environmentDefaultOpen: boolean;
   onEnvironmentDefaultOpenChange(value: boolean): void;
   environmentShowRepository?: boolean;
@@ -429,9 +65,16 @@ const settingsNavigation: ReadonlyArray<{
       {
         id: 'agent',
         label: '配置',
-        description: '查看本机 Pi 模型配置、登录命令与设备数据信息',
+        description: '管理多 Provider 订阅 OAuth 登录、API Key 配置与执行设备信息',
         icon: 'settings-agent',
-        keywords: 'agent pi 模型 认证 登录 设备 数据目录 客户端 版本',
+        keywords: 'agent pi provider 订阅 oauth api key 模型 认证 登录 切换 设备 数据目录 客户端 版本',
+      },
+      {
+        id: 'usage',
+        label: '用量统计',
+        description: '按客户端、Provider 与模型、执行设备及多 Agent 角色统计 Token 消耗',
+        icon: 'project-marker-bar-chart',
+        keywords: 'usage token 用量 统计 消耗 费用 缓存 模型 客户端 多设备 orchestrator worker side chat 定时任务 跨端',
       },
       {
         id: 'personalization',
@@ -501,6 +144,8 @@ export function SettingsPage({
   onThemeChange,
   onClose,
   session,
+  projects = [],
+  activeCwd = null,
   environmentDefaultOpen,
   onEnvironmentDefaultOpenChange,
   environmentShowRepository = true,
@@ -822,23 +467,10 @@ export function SettingsPage({
                 </section>
               </>
             ) : page === 'plugins' ? (
-              <CustomPage session={session} embedded />
+              <CustomPage session={session} projects={projects} activeCwd={activeCwd} embedded />
             ) : page === 'agent' ? (
               <>
-                <section className="reference-settings-section">
-                  <h2>模型与认证</h2>
-                  <div className="reference-settings-card">
-                    <SettingsRow
-                      label="Pi 配置"
-                      description="创建会话时可指定 provider 与模型 ID，留空则沿用本机 Pi 默认配置。"
-                    >
-                      <span className="reference-setting-badge">本机</span>
-                    </SettingsRow>
-                    <SettingsRow label="订阅登录" description="在终端启动 Pi 后输入 /login 完成登录认证。">
-                      <code>npx --no-install pi</code>
-                    </SettingsRow>
-                  </div>
-                </section>
+                <ProviderAccountsPanel localDeviceName={bootstrap.device.name} />
                 <section className="reference-settings-section">
                   <h2>设备与数据</h2>
                   <div className="reference-settings-card">
@@ -851,12 +483,17 @@ export function SettingsPage({
                     <SettingsRow label="桌面客户端 ID">
                       <code>{bootstrap.clientId}</code>
                     </SettingsRow>
+                    <SettingsRow label="Pi CLI 同步登录" description="也可在终端通过 Pi CLI 执行 /login，凭据会自动同步至此界面。">
+                      <code>npx --no-install pi</code>
+                    </SettingsRow>
                     <SettingsRow label="版本">
                       <span className="reference-setting-badge">Echora {bootstrap.version}</span>
                     </SettingsRow>
                   </div>
                 </section>
               </>
+            ) : page === 'usage' ? (
+              <TokenUsagePanel currentClientId={bootstrap.clientId} />
             ) : page === 'git' ? (
               <>
                 <GitHubAccountPanel />

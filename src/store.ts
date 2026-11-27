@@ -29,9 +29,17 @@ import type {
   TaskStatus,
   TaskSummary,
   TerminalRecord,
+  UsageAgentRole,
+  UsageClientBreakdown,
+  UsageDeviceBreakdown,
   UsageQuery,
   UsageRecord,
+  UsageReport,
+  UsageReportQuery,
+  UsageRoleBreakdown,
+  UsageSessionBreakdown,
   UsageSummary,
+  UsageTotalsWithRequests,
   WorktreeRecord,
   WorktreeRecordStatus,
   WorktreeSyncRecord,
@@ -414,7 +422,7 @@ export class Store {
       this.db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()!.user_version);
       if (version === 0) this.createSchema();
-      else if (version < 1 || version > 11) {
+      else if (version < 1 || version > 12) {
         throw new Error(`Unsupported database schema version: ${version}`);
       }
       if (version < 2) this.migrateDesktopSchema();
@@ -427,12 +435,69 @@ export class Store {
       if (version < 9) this.migrateImageAssets();
       if (version < 10) this.migrateScheduledTasks();
       if (version < 11) this.migrateWorktrees();
+      if (version < 12) this.migrateUsageAttribution();
       this.db.function('has_visible_text', { deterministic: true },
         value => typeof value === 'string' && /\S/.test(value) ? 1 : 0);
     } catch (error) {
       this.db.close();
       throw error;
     }
+  }
+
+  private migrateUsageAttribution(): void {
+    this.transaction(() => {
+      const hasTasks = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tasks'").get() !== undefined;
+      if (hasTasks) {
+        const taskCols = new Set(
+          (this.db.prepare('PRAGMA table_info(tasks)').all() as Array<{ name: string }>).map(col => col.name),
+        );
+        if (!taskCols.has('schedule_id')) {
+          this.db.exec('ALTER TABLE tasks ADD COLUMN schedule_id TEXT');
+        }
+      }
+      const hasUsage = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'usage'").get() !== undefined;
+      if (hasUsage) {
+        const usageCols = new Set(
+          (this.db.prepare('PRAGMA table_info(usage)').all() as Array<{ name: string }>).map(col => col.name),
+        );
+        if (!usageCols.has('device_id')) {
+          this.db.exec("ALTER TABLE usage ADD COLUMN device_id TEXT NOT NULL DEFAULT 'local'");
+        }
+        if (!usageCols.has('device_name')) {
+          this.db.exec("ALTER TABLE usage ADD COLUMN device_name TEXT NOT NULL DEFAULT 'local'");
+        }
+        if (!usageCols.has('agent_role')) {
+          this.db.exec("ALTER TABLE usage ADD COLUMN agent_role TEXT NOT NULL DEFAULT 'orchestrator' CHECK(agent_role IN ('orchestrator', 'worker', 'side_chat', 'scheduled'))");
+        }
+        if (!usageCols.has('root_session_id')) {
+          this.db.exec('ALTER TABLE usage ADD COLUMN root_session_id TEXT');
+        }
+        if (!usageCols.has('schedule_id')) {
+          this.db.exec('ALTER TABLE usage ADD COLUMN schedule_id TEXT');
+        }
+        this.db.exec(`
+          UPDATE usage
+          SET
+            root_session_id = COALESCE(
+              (SELECT COALESCE(s.parent_session_id, s.id) FROM sessions s WHERE s.id = usage.session_id),
+              usage.session_id
+            ),
+            schedule_id = COALESCE(
+              usage.schedule_id,
+              (SELECT r.schedule_id FROM scheduled_task_runs r WHERE r.task_id = usage.task_id ORDER BY r.started_at DESC LIMIT 1)
+            ),
+            agent_role = CASE
+              WHEN EXISTS (SELECT 1 FROM scheduled_task_runs r WHERE r.task_id = usage.task_id) THEN 'scheduled'
+              ELSE COALESCE((SELECT s.kind FROM sessions s WHERE s.id = usage.session_id), 'orchestrator')
+            END;
+          CREATE INDEX IF NOT EXISTS usage_created_at ON usage(created_at);
+          CREATE INDEX IF NOT EXISTS usage_device_time ON usage(device_id, created_at);
+          CREATE INDEX IF NOT EXISTS usage_role_time ON usage(agent_role, created_at);
+          CREATE INDEX IF NOT EXISTS usage_root_session ON usage(root_session_id, created_at);
+        `);
+      }
+      this.db.exec('PRAGMA user_version = 12');
+    });
   }
 
   private migrateWorktrees(): void {
@@ -1007,15 +1072,23 @@ export class Store {
     if (result.changes !== 1) throw new Error(`Session does not exist: ${id}`);
   }
 
-  createTask(record: TaskRecord): TaskRecord {
+  createTask(record: TaskRecord, meta?: { scheduleId?: string | null }): TaskRecord {
     this.db.prepare(`INSERT INTO tasks
-      (id, session_id, client_id, kind, text, title, status, error, created_at, finished_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      (id, session_id, client_id, kind, text, title, status, error, created_at, finished_at, schedule_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(record.id, record.sessionId, record.clientId, record.kind, record.text, taskTitle(record.text),
-        record.status, record.error, record.createdAt, record.finishedAt);
+        record.status, record.error, record.createdAt, record.finishedAt, meta?.scheduleId ?? null);
     this.indexSearchDocument(record.sessionId, 'task', record.id, record.text);
     this.db.prepare('UPDATE sessions SET updated_at = ? WHERE id = ?').run(record.createdAt, record.sessionId);
     return record;
+  }
+
+  getTaskScheduleId(taskId: string): string | null {
+    const row = this.db.prepare('SELECT schedule_id FROM tasks WHERE id = ?').get(taskId) as { schedule_id?: string | null } | undefined;
+    if (row?.schedule_id) return row.schedule_id;
+    const run = this.db.prepare('SELECT schedule_id FROM scheduled_task_runs WHERE task_id = ? ORDER BY started_at DESC LIMIT 1')
+      .get(taskId) as { schedule_id?: string | null } | undefined;
+    return run?.schedule_id ?? null;
   }
 
   getTask(id: string): TaskRecord | undefined {
@@ -1206,12 +1279,43 @@ export class Store {
   }
 
   insertUsage(record: UsageRecord): boolean {
+    const session = this.getSession(record.sessionId);
+    const scheduleId = record.scheduleId !== undefined
+      ? record.scheduleId
+      : this.getTaskScheduleId(record.taskId);
+    const agentRole: UsageAgentRole = record.agentRole
+      ?? (scheduleId ? 'scheduled' : (session?.kind ?? 'orchestrator'));
+    const rootSessionId = record.rootSessionId !== undefined
+      ? record.rootSessionId
+      : (session?.parentSessionId ?? record.sessionId);
+    const deviceId = record.deviceId?.trim() || 'local';
+    const deviceName = record.deviceName?.trim() || deviceId;
+
     const result = this.db.prepare(`INSERT INTO usage
       (request_id, session_id, task_id, client_id, provider, model, input, output,
-       cache_read, cache_write, total_tokens, cost, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING`)
-      .run(record.requestId, record.sessionId, record.taskId, record.clientId, record.provider, record.model,
-        record.input, record.output, record.cacheRead, record.cacheWrite, record.totalTokens, record.cost, record.createdAt);
+       cache_read, cache_write, total_tokens, cost, created_at,
+       device_id, device_name, agent_role, root_session_id, schedule_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING`)
+      .run(
+        record.requestId,
+        record.sessionId,
+        record.taskId,
+        record.clientId,
+        record.provider,
+        record.model,
+        record.input,
+        record.output,
+        record.cacheRead,
+        record.cacheWrite,
+        record.totalTokens,
+        record.cost,
+        record.createdAt,
+        deviceId,
+        deviceName,
+        agentRole,
+        rootSessionId,
+        scheduleId,
+      );
     return result.changes === 1;
   }
 
@@ -1235,6 +1339,170 @@ export class Store {
         totalTokens: row.totalTokens as number,
         cost: row.cost as number,
       }));
+  }
+
+  usageReport(query: UsageReportQuery = {}): UsageReport {
+    const conditions: string[] = [];
+    const params: SQLInputValue[] = [];
+    if (query.clientId !== undefined) { conditions.push('u.client_id = ?'); params.push(query.clientId); }
+    if (query.from !== undefined) { conditions.push('u.created_at >= ?'); params.push(query.from); }
+    if (query.to !== undefined) { conditions.push('u.created_at <= ?'); params.push(query.to); }
+    if (query.deviceId !== undefined) { conditions.push('u.device_id = ?'); params.push(query.deviceId); }
+    if (query.agentRole !== undefined) { conditions.push('u.agent_role = ?'); params.push(query.agentRole); }
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+
+    const totalsRow = this.db.prepare(`SELECT COUNT(*) AS requests,
+      COALESCE(SUM(u.input), 0) AS input,
+      COALESCE(SUM(u.output), 0) AS output,
+      COALESCE(SUM(u.cache_read), 0) AS cacheRead,
+      COALESCE(SUM(u.cache_write), 0) AS cacheWrite,
+      COALESCE(SUM(u.total_tokens), 0) AS totalTokens,
+      COALESCE(SUM(u.cost), 0) AS cost
+      FROM usage u ${whereClause}`).get(...params)!;
+
+    const totals: UsageTotalsWithRequests = {
+      requests: Number(totalsRow.requests ?? 0),
+      input: Number(totalsRow.input ?? 0),
+      output: Number(totalsRow.output ?? 0),
+      cacheRead: Number(totalsRow.cacheRead ?? 0),
+      cacheWrite: Number(totalsRow.cacheWrite ?? 0),
+      totalTokens: Number(totalsRow.totalTokens ?? 0),
+      cost: Number(totalsRow.cost ?? 0),
+    };
+
+    const byModel: UsageSummary[] = this.db.prepare(`SELECT u.provider, u.model, COUNT(*) AS requests,
+      SUM(u.input) AS input, SUM(u.output) AS output, SUM(u.cache_read) AS cacheRead,
+      SUM(u.cache_write) AS cacheWrite, SUM(u.total_tokens) AS totalTokens, SUM(u.cost) AS cost
+      FROM usage u ${whereClause}
+      GROUP BY u.provider, u.model
+      ORDER BY totalTokens DESC, u.provider, u.model`).all(...params).map((row) => ({
+      provider: row.provider as string,
+      model: row.model as string,
+      requests: Number(row.requests),
+      input: Number(row.input),
+      output: Number(row.output),
+      cacheRead: Number(row.cacheRead),
+      cacheWrite: Number(row.cacheWrite),
+      totalTokens: Number(row.totalTokens),
+      cost: Number(row.cost),
+    }));
+
+    const byRole: UsageRoleBreakdown[] = this.db.prepare(`SELECT u.agent_role AS agentRole, COUNT(*) AS requests,
+      SUM(u.input) AS input, SUM(u.output) AS output, SUM(u.cache_read) AS cacheRead,
+      SUM(u.cache_write) AS cacheWrite, SUM(u.total_tokens) AS totalTokens, SUM(u.cost) AS cost
+      FROM usage u ${whereClause}
+      GROUP BY u.agent_role
+      ORDER BY totalTokens DESC, u.agent_role`).all(...params).map((row) => ({
+      agentRole: row.agentRole as UsageAgentRole,
+      requests: Number(row.requests),
+      input: Number(row.input),
+      output: Number(row.output),
+      cacheRead: Number(row.cacheRead),
+      cacheWrite: Number(row.cacheWrite),
+      totalTokens: Number(row.totalTokens),
+      cost: Number(row.cost),
+    }));
+
+    const byDevice: UsageDeviceBreakdown[] = this.db.prepare(`SELECT u.device_id AS deviceId,
+      MAX(u.device_name) AS deviceName, COUNT(*) AS requests,
+      SUM(u.input) AS input, SUM(u.output) AS output, SUM(u.cache_read) AS cacheRead,
+      SUM(u.cache_write) AS cacheWrite, SUM(u.total_tokens) AS totalTokens, SUM(u.cost) AS cost
+      FROM usage u ${whereClause}
+      GROUP BY u.device_id
+      ORDER BY totalTokens DESC, u.device_id`).all(...params).map((row) => ({
+      deviceId: row.deviceId as string,
+      deviceName: (row.deviceName as string | null) ?? (row.deviceId as string),
+      requests: Number(row.requests),
+      input: Number(row.input),
+      output: Number(row.output),
+      cacheRead: Number(row.cacheRead),
+      cacheWrite: Number(row.cacheWrite),
+      totalTokens: Number(row.totalTokens),
+      cost: Number(row.cost),
+    }));
+
+    const clientRows = this.db.prepare(`SELECT u.client_id AS clientId,
+      COUNT(*) AS requests,
+      COUNT(DISTINCT COALESCE(u.root_session_id, u.session_id)) AS sessions,
+      SUM(u.input) AS input, SUM(u.output) AS output, SUM(u.cache_read) AS cacheRead,
+      SUM(u.cache_write) AS cacheWrite, SUM(u.total_tokens) AS totalTokens, SUM(u.cost) AS cost,
+      MAX(u.created_at) AS lastUsedAt,
+      GROUP_CONCAT(DISTINCT u.device_name) AS deviceNames,
+      GROUP_CONCAT(DISTINCT u.agent_role) AS roles
+      FROM usage u ${whereClause}
+      GROUP BY u.client_id
+      ORDER BY totalTokens DESC, u.client_id`).all(...params);
+
+    const byClient: UsageClientBreakdown[] = clientRows.map((row) => ({
+      clientId: row.clientId as string,
+      sessions: Number(row.sessions ?? 0),
+      requests: Number(row.requests),
+      input: Number(row.input),
+      output: Number(row.output),
+      cacheRead: Number(row.cacheRead),
+      cacheWrite: Number(row.cacheWrite),
+      totalTokens: Number(row.totalTokens),
+      cost: Number(row.cost),
+      lastUsedAt: (row.lastUsedAt as string | null) ?? null,
+      devices: typeof row.deviceNames === 'string' && row.deviceNames ? row.deviceNames.split(',').filter(Boolean).sort() : [],
+      roles: typeof row.roles === 'string' && row.roles ? (row.roles.split(',').filter(Boolean).sort() as UsageAgentRole[]) : [],
+    }));
+
+    const sessionRows = this.db.prepare(`SELECT COALESCE(u.root_session_id, u.session_id) AS rootSessionId,
+      COALESCE(rs.title, s.title, '未命名会话') AS title,
+      COUNT(*) AS requests,
+      SUM(u.input) AS input, SUM(u.output) AS output, SUM(u.cache_read) AS cacheRead,
+      SUM(u.cache_write) AS cacheWrite, SUM(u.total_tokens) AS totalTokens, SUM(u.cost) AS cost,
+      MAX(u.created_at) AS lastUsedAt,
+      GROUP_CONCAT(DISTINCT u.client_id) AS clientIds,
+      GROUP_CONCAT(DISTINCT u.device_name) AS deviceNames,
+      GROUP_CONCAT(DISTINCT u.agent_role) AS roles
+      FROM usage u
+      LEFT JOIN sessions rs ON rs.id = COALESCE(u.root_session_id, u.session_id)
+      LEFT JOIN sessions s ON s.id = u.session_id
+      ${whereClause}
+      GROUP BY COALESCE(u.root_session_id, u.session_id)
+      ORDER BY lastUsedAt DESC, totalTokens DESC
+      LIMIT 30`).all(...params);
+
+    const bySession: UsageSessionBreakdown[] = sessionRows.map((row) => {
+      const clientIds = typeof row.clientIds === 'string' && row.clientIds ? row.clientIds.split(',').filter(Boolean).sort() : [];
+      const devices = typeof row.deviceNames === 'string' && row.deviceNames ? row.deviceNames.split(',').filter(Boolean).sort() : [];
+      const roles = typeof row.roles === 'string' && row.roles ? (row.roles.split(',').filter(Boolean).sort() as UsageAgentRole[]) : [];
+      return {
+        rootSessionId: row.rootSessionId as string,
+        title: (row.title as string | null) ?? '未命名会话',
+        requests: Number(row.requests),
+        input: Number(row.input),
+        output: Number(row.output),
+        cacheRead: Number(row.cacheRead),
+        cacheWrite: Number(row.cacheWrite),
+        totalTokens: Number(row.totalTokens),
+        cost: Number(row.cost),
+        lastUsedAt: (row.lastUsedAt as string | null) ?? null,
+        clientIds,
+        devices,
+        roles,
+        crossClient: clientIds.length > 1,
+        multiAgent: roles.length > 1 || roles.some(r => r !== 'orchestrator'),
+      };
+    });
+
+    const availableClients = (this.db.prepare('SELECT DISTINCT client_id FROM usage ORDER BY client_id').all() as Array<{ client_id: string }>)
+      .map(r => r.client_id);
+    const availableDevices = (this.db.prepare('SELECT device_id, MAX(device_name) AS device_name FROM usage GROUP BY device_id ORDER BY device_id').all() as Array<{ device_id: string; device_name: string }>)
+      .map(r => ({ id: r.device_id, name: r.device_name || r.device_id }));
+
+    return {
+      totals,
+      byModel,
+      byRole,
+      byDevice,
+      byClient,
+      bySession,
+      availableClients,
+      availableDevices,
+    };
   }
 
   listLatestTasksBySession(): Map<string, TaskSummary> {

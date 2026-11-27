@@ -29,10 +29,12 @@ import type {
   WorktreeSummary,
 } from './contracts.js';
 import {
+  aggregateUsageReport,
   desktopRequestSchema,
   DeviceEndpointRegistry,
   followSchedules,
   followSession,
+  listAllDeviceAccounts,
   loadConversation,
   orchestrateCrossDeviceSync,
   remoteEndpointSchema,
@@ -550,6 +552,23 @@ function registerDesktopApi(): void {
     });
     return result.canceled ? [] : result.filePaths;
   });
+  ipcMain.handle('desktop:local-path', async (event, raw: unknown) => {
+    const owner = assertSender(event);
+    const input = z.object({
+      title: z.string().max(200).optional(),
+      kind: z.enum(['file', 'directory', 'any']).default('any'),
+    }).strict().parse(raw ?? {});
+    const properties: Array<'openFile' | 'openDirectory'> = input.kind === 'file'
+      ? ['openFile']
+      : input.kind === 'directory'
+        ? ['openDirectory']
+        : ['openFile', 'openDirectory'];
+    const result = await dialog.showOpenDialog(owner, {
+      title: input.title ?? '选择本地路径',
+      properties,
+    });
+    return result.canceled ? null : result.filePaths[0]!;
+  });
   ipcMain.handle('desktop:project-sources', async (event, raw: unknown) => {
     assertSender(event);
     return prepareProjectSources(prepareProjectSourcesSchema.parse(raw), join(app.getPath('documents'), 'Echora'));
@@ -692,6 +711,24 @@ function registerDesktopApi(): void {
     if (deviceId === 'local') throw new Error('Cannot remove the local device');
     deviceRegistry.delete(deviceId);
     await savePersistedRemoteDevices();
+  });
+  ipcMain.handle('desktop:accounts:list-all', async (event) => {
+    assertSender(event);
+    const local = await connectedServer();
+    return listAllDeviceAccounts(local, deviceRegistry, { name: hostname(), platform: process.platform });
+  });
+  ipcMain.handle('desktop:usage:report', async (event, raw: unknown) => {
+    assertSender(event);
+    const date = z.iso.datetime({ offset: true }).transform(value => new Date(value).toISOString());
+    const input = z.object({
+      clientId: z.string().min(1).max(200).optional(),
+      from: date.optional(),
+      to: date.optional(),
+      deviceId: z.string().min(1).max(200).optional(),
+      agentRole: z.enum(['orchestrator', 'worker', 'side_chat', 'scheduled']).optional(),
+    }).strict().parse(raw ?? {});
+    const local = await connectedServer();
+    return aggregateUsageReport(local, deviceRegistry, input, hostname());
   });
   ipcMain.handle('desktop:worktree:list-all', async (event, raw: unknown) => {
     assertSender(event);

@@ -1494,6 +1494,8 @@ export function App() {
         ) : page === 'custom' ? (
           <CustomPage
             session={selected}
+            projects={orderedProjects.filter(p => p.hasSources).map(p => ({ id: p.id, name: p.name, path: p.path }))}
+            activeCwd={currentWorkingDirectory || null}
             sidebarOpen={sidebarOpen}
             onResizeSidebar={(event) => resize(event, 'left')}
           />
@@ -1501,6 +1503,8 @@ export function App() {
           <SettingsPage
             bootstrap={bootstrap}
             session={selected}
+            projects={orderedProjects.filter(p => p.hasSources).map(p => ({ id: p.id, name: p.name, path: p.path }))}
+            activeCwd={currentWorkingDirectory || null}
             theme={theme}
             onThemeChange={setTheme}
             environmentDefaultOpen={environmentDefaultOpen}

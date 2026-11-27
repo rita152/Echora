@@ -1,15 +1,25 @@
 import { z } from 'zod';
 import type {
+  AccountSnapshot,
   EventRecord,
   ScheduleStreamEvent,
+  UsageAgentRole,
+  UsageClientBreakdown,
+  UsageDeviceBreakdown,
+  UsageDeviceFetchStatus,
+  UsageReport,
+  UsageReportQuery,
+  UsageRoleBreakdown,
+  UsageSessionBreakdown,
+  UsageSummary,
   WorktreeSyncExportPayload,
   WorktreeSyncImportResult,
   WorktreeSyncRecord,
   WorktreeVerificationResult,
 } from '../src/domain.js';
 import type { ConversationHistory } from '../src/conversation.js';
-import { HttpError } from '../src/errors.js';
-import type { CrossDeviceWorktreeSyncInput, RequestMethod } from './contracts.js';
+import { HttpError, errorMessage } from '../src/errors.js';
+import type { CrossDeviceWorktreeSyncInput, DeviceAccountSnapshotResult, RequestMethod } from './contracts.js';
 
 export const endpointSchema = z.object({
   url: z.url().refine(value => {
@@ -38,7 +48,7 @@ export const desktopRequestSchema = z.object({
   path: z.string().max(40_000).refine(path => {
     if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\') || path.includes('#')) return false;
     const url = new URL(path, 'http://localhost');
-    return /^\/(sessions(?:\/[^/]+(?:\/(?:tasks|prompts|continue|compact|handoff|delete|model|commands|environment|images|workers(?:\/(?:batch|[^/]+\/(?:stop|collect)))?|github\/links(?:\/[^/]+\/unlink)?|terminal(?:\/[^/]+\/stop)?|events|workspace\/(?:tree|summary|file|search|diff|worktrees)))?)?|workspace\/(?:tree|summary|file|search|worktrees|commands)|worktrees(?:\/(?:config|refs|list|inspect|diff|commit|merge|retention|remove|sync\/(?:export|import|verify|records)))?|images(?:\/[^/]+)?|tasks(?:\/[^/]+(?:\/abort)?)?|schedules(?:\/(?:parse|notifications(?:\/(?:read-all|[^/]+\/read))?|[^/]+(?:\/(?:pause|resume|delete|run|runs(?:\/[^/]+)?))?))?|account(?:\/(?:login(?:\/(?:cancel|respond))?|logout))?|github\/(?:accounts(?:\/(?:token|import-gh|logout))?|preferences|inbox|pull-request(?:\/(?:diff|action))?|issue|comment|review\/(?:submit|reply|thread|request)|links)|models|usage|health)$/.test(url.pathname);
+    return /^\/(sessions(?:\/[^/]+(?:\/(?:tasks|prompts|continue|compact|handoff|delete|model|commands|environment|images|workers(?:\/(?:batch|[^/]+\/(?:stop|collect)))?|github\/links(?:\/[^/]+\/unlink)?|terminal(?:\/[^/]+\/stop)?|events|workspace\/(?:tree|summary|file|search|diff|worktrees)))?)?|workspace\/(?:tree|summary|file|search|worktrees|commands)|worktrees(?:\/(?:config|refs|list|inspect|diff|commit|merge|retention|remove|sync\/(?:export|import|verify|records)))?|custom\/(?:resources|skills\/(?:content|create|import|update|toggle|remove)|mcp\/servers(?:\/[^/]+(?:\/(?:toggle|remove|test))?)?|extensions\/(?:install|update|toggle|remove)|templates\/(?:content|create|remove))|images(?:\/[^/]+)?|tasks(?:\/[^/]+(?:\/abort)?)?|schedules(?:\/(?:parse|notifications(?:\/(?:read-all|[^/]+\/read))?|[^/]+(?:\/(?:pause|resume|delete|run|runs(?:\/[^/]+)?))?))?|account(?:\/(?:login(?:\/(?:cancel|respond))?|logout|api-key|default|profiles\/(?:activate|remove)))?|github\/(?:accounts(?:\/(?:token|import-gh|logout))?|preferences|inbox|pull-request(?:\/(?:diff|action))?|issue|comment|review\/(?:submit|reply|thread|request)|links)|models|usage(?:\/report)?|health)$/.test(url.pathname);
   }, 'Unsupported desktop API path'),
   body: z.unknown().optional(),
   deviceId: z.string().min(1).max(200).optional(),
@@ -74,7 +84,7 @@ export class DeviceEndpointRegistry {
   }
 }
 
-const deviceScopedPathPattern = /^\/(?:workspace\/(?:tree|summary|file|search|worktrees|commands)|worktrees(?:\/(?:config|refs|list|inspect|diff|commit|merge|retention|remove|sync\/(?:export|import|verify)))?|sessions(?:\/[^/]+\/(?:commands|workers(?:\/(?:batch|[^/]+\/(?:stop|collect)))?|workspace\/(?:tree|summary|file|search|worktrees)))?|images(?:\/[^/]+)?|sessions\/[^/]+\/images)$/;
+const deviceScopedPathPattern = /^\/(?:workspace\/(?:tree|summary|file|search|worktrees|commands)|worktrees(?:\/(?:config|refs|list|inspect|diff|commit|merge|retention|remove|sync\/(?:export|import|verify)))?|custom\/(?:resources|skills\/(?:content|create|import|update|toggle|remove)|mcp\/servers(?:\/[^/]+(?:\/(?:toggle|remove|test))?)?|extensions\/(?:install|update|toggle|remove)|templates\/(?:content|create|remove))|sessions(?:\/[^/]+\/(?:commands|workers(?:\/(?:batch|[^/]+\/(?:stop|collect)))?|workspace\/(?:tree|summary|file|search|worktrees)))?|images(?:\/[^/]+)?|sessions\/[^/]+\/images)$/;
 
 export function resolveDeviceEndpoint(
   localEndpoint: ServerEndpoint,
@@ -184,6 +194,303 @@ export async function orchestrateCrossDeviceSync(
       finishedAt,
     },
   );
+}
+
+export function mergeUsageReports(
+  reports: ReadonlyArray<UsageReport>,
+  deviceStatuses: UsageDeviceFetchStatus[] = [],
+): UsageReport {
+  const totals = { requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: 0 };
+  const modelMap = new Map<string, UsageSummary>();
+  const roleMap = new Map<UsageAgentRole, UsageRoleBreakdown>();
+  const deviceMap = new Map<string, UsageDeviceBreakdown>();
+  const clientMap = new Map<string, UsageClientBreakdown>();
+  const sessionMap = new Map<string, UsageSessionBreakdown>();
+  const availableClients = new Set<string>();
+  const availableDevices = new Map<string, string>();
+
+  for (const report of reports) {
+    totals.requests += report.totals.requests;
+    totals.input += report.totals.input;
+    totals.output += report.totals.output;
+    totals.cacheRead += report.totals.cacheRead;
+    totals.cacheWrite += report.totals.cacheWrite;
+    totals.totalTokens += report.totals.totalTokens;
+    totals.cost += report.totals.cost;
+
+    for (const row of report.byModel) {
+      const key = `${row.provider}\0${row.model}`;
+      const existing = modelMap.get(key);
+      if (existing) {
+        existing.requests += row.requests;
+        existing.input += row.input;
+        existing.output += row.output;
+        existing.cacheRead += row.cacheRead;
+        existing.cacheWrite += row.cacheWrite;
+        existing.totalTokens += row.totalTokens;
+        existing.cost += row.cost;
+      } else {
+        modelMap.set(key, { ...row });
+      }
+    }
+
+    for (const row of report.byRole) {
+      const existing = roleMap.get(row.agentRole);
+      if (existing) {
+        existing.requests += row.requests;
+        existing.input += row.input;
+        existing.output += row.output;
+        existing.cacheRead += row.cacheRead;
+        existing.cacheWrite += row.cacheWrite;
+        existing.totalTokens += row.totalTokens;
+        existing.cost += row.cost;
+      } else {
+        roleMap.set(row.agentRole, { ...row });
+      }
+    }
+
+    for (const row of report.byDevice) {
+      const existing = deviceMap.get(row.deviceId);
+      if (existing) {
+        existing.requests += row.requests;
+        existing.input += row.input;
+        existing.output += row.output;
+        existing.cacheRead += row.cacheRead;
+        existing.cacheWrite += row.cacheWrite;
+        existing.totalTokens += row.totalTokens;
+        existing.cost += row.cost;
+      } else {
+        deviceMap.set(row.deviceId, { ...row });
+      }
+    }
+
+    for (const row of report.byClient) {
+      const existing = clientMap.get(row.clientId);
+      if (existing) {
+        existing.sessions += row.sessions;
+        existing.requests += row.requests;
+        existing.input += row.input;
+        existing.output += row.output;
+        existing.cacheRead += row.cacheRead;
+        existing.cacheWrite += row.cacheWrite;
+        existing.totalTokens += row.totalTokens;
+        existing.cost += row.cost;
+        existing.devices = [...new Set([...existing.devices, ...row.devices])].sort();
+        existing.roles = [...new Set([...existing.roles, ...row.roles])].sort() as UsageAgentRole[];
+        if (row.lastUsedAt && (!existing.lastUsedAt || row.lastUsedAt > existing.lastUsedAt)) {
+          existing.lastUsedAt = row.lastUsedAt;
+        }
+      } else {
+        clientMap.set(row.clientId, { ...row, devices: [...row.devices], roles: [...row.roles] });
+      }
+    }
+
+    for (const row of report.bySession) {
+      const existing = sessionMap.get(row.rootSessionId);
+      if (existing) {
+        existing.requests += row.requests;
+        existing.input += row.input;
+        existing.output += row.output;
+        existing.cacheRead += row.cacheRead;
+        existing.cacheWrite += row.cacheWrite;
+        existing.totalTokens += row.totalTokens;
+        existing.cost += row.cost;
+        existing.clientIds = [...new Set([...existing.clientIds, ...row.clientIds])].sort();
+        existing.devices = [...new Set([...existing.devices, ...row.devices])].sort();
+        existing.roles = [...new Set([...existing.roles, ...row.roles])].sort() as UsageAgentRole[];
+        existing.crossClient = existing.clientIds.length > 1;
+        existing.multiAgent = existing.roles.length > 1 || existing.roles.some(r => r !== 'orchestrator');
+        if (row.lastUsedAt && (!existing.lastUsedAt || row.lastUsedAt > existing.lastUsedAt)) {
+          existing.lastUsedAt = row.lastUsedAt;
+        }
+      } else {
+        sessionMap.set(row.rootSessionId, {
+          ...row,
+          clientIds: [...row.clientIds],
+          devices: [...row.devices],
+          roles: [...row.roles],
+        });
+      }
+    }
+
+    for (const clientId of report.availableClients) availableClients.add(clientId);
+    for (const device of report.availableDevices) availableDevices.set(device.id, device.name);
+  }
+
+  return {
+    totals,
+    byModel: [...modelMap.values()].sort((a, b) =>
+      b.totalTokens - a.totalTokens || a.provider.localeCompare(b.provider) || a.model.localeCompare(b.model)),
+    byRole: [...roleMap.values()].sort((a, b) =>
+      b.totalTokens - a.totalTokens || a.agentRole.localeCompare(b.agentRole)),
+    byDevice: [...deviceMap.values()].sort((a, b) =>
+      b.totalTokens - a.totalTokens || a.deviceId.localeCompare(b.deviceId)),
+    byClient: [...clientMap.values()].sort((a, b) =>
+      b.totalTokens - a.totalTokens || a.clientId.localeCompare(b.clientId)),
+    bySession: [...sessionMap.values()]
+      .sort((a, b) => (b.lastUsedAt ?? '').localeCompare(a.lastUsedAt ?? '') || b.totalTokens - a.totalTokens)
+      .slice(0, 50),
+    availableClients: [...availableClients].sort(),
+    availableDevices: [...availableDevices.entries()]
+      .map(([id, name]) => ({ id, name }))
+      .sort((a, b) => (a.id === 'local' ? -1 : b.id === 'local' ? 1 : a.name.localeCompare(b.name))),
+    ...(deviceStatuses.length > 0 ? { deviceStatuses } : {}),
+  };
+}
+
+function usageReportQueryPath(query: UsageReportQuery, includeDeviceId: boolean): string {
+  const params = new URLSearchParams();
+  if (query.clientId) params.set('clientId', query.clientId);
+  if (query.from) params.set('from', query.from);
+  if (query.to) params.set('to', query.to);
+  if (includeDeviceId && query.deviceId) params.set('deviceId', query.deviceId);
+  if (query.agentRole) params.set('agentRole', query.agentRole);
+  const qs = params.toString();
+  return qs ? `/usage/report?${qs}` : '/usage/report';
+}
+
+export async function aggregateUsageReport(
+  localEndpoint: ServerEndpoint,
+  registry: DeviceEndpointRegistry | null,
+  query: UsageReportQuery = {},
+  localDeviceName = 'local',
+): Promise<UsageReport> {
+  if (query.deviceId && query.deviceId !== 'all') {
+    if (query.deviceId === 'local') {
+      const report = await serverRequest<UsageReport>(
+        localEndpoint,
+        'GET',
+        usageReportQueryPath(query, false),
+      );
+      return {
+        ...report,
+        deviceStatuses: [{ deviceId: 'local', deviceName: localDeviceName, connected: true, error: null }],
+      };
+    }
+    const remote = registry?.get(query.deviceId);
+    const endpoint = resolveDeviceEndpoint(localEndpoint, registry, query.deviceId);
+    const report = await serverRequest<UsageReport>(
+      endpoint,
+      'GET',
+      usageReportQueryPath(query, false),
+      undefined,
+      AbortSignal.timeout(10_000),
+    );
+    return {
+      ...report,
+      deviceStatuses: [{
+        deviceId: query.deviceId,
+        deviceName: remote?.name ?? query.deviceId,
+        connected: true,
+        error: null,
+      }],
+    };
+  }
+
+  const path = usageReportQueryPath(query, false);
+  const localReport = await serverRequest<UsageReport>(localEndpoint, 'GET', path);
+  const statuses: UsageDeviceFetchStatus[] = [
+    { deviceId: 'local', deviceName: localDeviceName, connected: true, error: null },
+  ];
+  const reports: UsageReport[] = [localReport];
+
+  const remotes = (registry?.list() ?? []).filter(entry => entry.permission === 'allow');
+  const remoteResults = await Promise.all(remotes.map(async (entry) => {
+    try {
+      const report = await serverRequest<UsageReport>(
+        entry.endpoint,
+        'GET',
+        path,
+        undefined,
+        AbortSignal.timeout(8_000),
+      );
+      return {
+        status: { deviceId: entry.deviceId, deviceName: entry.name ?? entry.deviceId, connected: true, error: null },
+        report,
+      };
+    } catch (cause) {
+      return {
+        status: {
+          deviceId: entry.deviceId,
+          deviceName: entry.name ?? entry.deviceId,
+          connected: false,
+          error: errorMessage(cause),
+        },
+        report: null,
+      };
+    }
+  }));
+
+  for (const item of remoteResults) {
+    statuses.push(item.status);
+    if (item.report) reports.push(item.report);
+  }
+
+  return mergeUsageReports(reports, statuses);
+}
+
+export async function listAllDeviceAccounts(
+  localEndpoint: ServerEndpoint,
+  registry: DeviceEndpointRegistry | null,
+  localDevice: { name: string; platform: string },
+): Promise<DeviceAccountSnapshotResult[]> {
+  const results: DeviceAccountSnapshotResult[] = [];
+  try {
+    const snapshot = await serverRequest<AccountSnapshot>(localEndpoint, 'GET', '/account');
+    results.push({
+      deviceId: snapshot.device?.id ?? 'local',
+      deviceName: snapshot.device?.name ?? localDevice.name,
+      platform: snapshot.device?.platform ?? localDevice.platform,
+      mode: 'local',
+      connected: true,
+      error: null,
+      snapshot,
+    });
+  } catch (cause) {
+    results.push({
+      deviceId: 'local',
+      deviceName: localDevice.name,
+      platform: localDevice.platform,
+      mode: 'local',
+      connected: false,
+      error: errorMessage(cause),
+      snapshot: null,
+    });
+  }
+
+  const remotes = (registry?.list() ?? []).filter(entry => entry.permission === 'allow');
+  const remoteResults = await Promise.all(remotes.map(async (entry): Promise<DeviceAccountSnapshotResult> => {
+    try {
+      const snapshot = await serverRequest<AccountSnapshot>(
+        entry.endpoint,
+        'GET',
+        '/account',
+        undefined,
+        AbortSignal.timeout(8_000),
+      );
+      return {
+        deviceId: entry.deviceId,
+        deviceName: snapshot.device?.name ?? entry.name ?? entry.deviceId,
+        platform: snapshot.device?.platform ?? entry.platform ?? 'unknown',
+        mode: 'device',
+        connected: true,
+        error: null,
+        snapshot,
+      };
+    } catch (cause) {
+      return {
+        deviceId: entry.deviceId,
+        deviceName: entry.name ?? entry.deviceId,
+        platform: entry.platform ?? 'unknown',
+        mode: 'device',
+        connected: false,
+        error: errorMessage(cause),
+        snapshot: null,
+      };
+    }
+  }));
+
+  return [...results, ...remoteResults];
 }
 
 export async function requestForDevice<T>(

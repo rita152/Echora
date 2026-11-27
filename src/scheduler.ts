@@ -893,6 +893,8 @@ export class SchedulerService {
           schedule.clientId,
           'prompt',
           triggerPrompt,
+          [],
+          { scheduleId: schedule.id },
         );
         logs.push(logEntry(`Queued wake-up prompt task ${submittedTask.id} on session ${targetSession.id}.`));
 
@@ -980,6 +982,8 @@ export class SchedulerService {
           schedule.clientId,
           'prompt',
           initialPrompt,
+          [],
+          { scheduleId: schedule.id },
         );
         logs.push(logEntry(`Submitted initial prompt task ${submittedTask.id} to session ${createdSession.id}.`));
 

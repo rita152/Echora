@@ -16,8 +16,8 @@
 | 6 | Composer：Slash Command 与 @ 引用 | 已完成 | 内置 `/` 命令（含 `/model` 模型切换）、Skills（`/skill:` 与 `$`）、提示词模板与扩展命令动态发现，`@` 文件/目录/图片/行范围/代码片段引用与 worktree/设备范围支持，交互与视觉对齐 ChatGPT App |
 | 7 | 任务面板与定时任务 | 已完成 | Tasks 列表/四列看板/定时任务视图与新建弹窗；内置角色受限 `schedule` 工具、`trigger`/`new_session` 模式、自然语言与 Cron/时区解析、常驻调度器、运行历史/日志与跨端通知 |
 | 8 | Worktree 并行开发 | 已完成 | 多设备 Worktree 创建/复用与默认根目录配置、并行 Worker 隔离工作树协同、跨设备 Commit/Patch 同步与同版本跨平台验证及统一 Worktree 管理界面 |
-| 9 | 设置页：订阅 / API 管理与 Token 统计 | 部分实现 | 服务端 `clientId` 用量去重统计与 `openai-codex` OAuth 接口；待补全设置页多 provider 管理与用量视图 |
-| 10 | Custom 页面 | 部分实现 | 只读读取当前会话 Skills、提示词模板与扩展并支持搜索；待实现安装编辑启停与 MCP 连接管理 |
+| 9 | 设置页：订阅 / API 管理与 Token 统计 | 已完成 | 多 Provider 订阅 OAuth 与 API Key 配置库管理、多设备同步切换、设置页 Token 明细统计及多设备/多 Agent/跨端接续归属视图 |
+| 10 | Custom 页面 | 已完成 | 按设备及全局 / 项目作用范围管理 Skills（导入/创建/编辑/更新/启停/移除）、MCP（本地 stdio 与远程 HTTP 连接配置/测试/可用工具查看）与 Pi Extensions（安装/更新/启停/卸载及工具与命令展示），并实时生效于 Pi 会话 |
 | 11 | Sandbox / Permission | 未实现 | 文件与网络隔离、按需审批与命令授权规则 |
 | 12 | Pi CLI 扩展 UI 的 GUI 适配 | 未实现 | 自定义 `ExtensionUIContext`、TUI 兼容渲染与对话框映射 |
 | 13 | Bash 后台执行 | 未实现 | 长命令后台转入、事件唤醒与实时日志查看 |
@@ -154,35 +154,27 @@
 
 ## 9. 设置页：订阅 / API 管理与 Token 统计
 
-部分实现。
+已完成。服务端多 Provider 凭据管理与多维用量聚合协议见 [本地 Server 协议](local-server.md)。
 
 **已实现**
 
 - 桌面与 CLI 安装实例均生成并持久化独立 `clientId`，提交任务时随请求携带来源 `clientId`。
-- 服务端 SQLite 按唯一请求 ID 去重持久化 Pi 归一化用量，并提供 `GET /usage` 按 `provider + model` 分组及时间范围查询，重连与恢复重放保持一致。
-- 服务端已实现 `openai-codex` OAuth 登录流程控制与凭据快照接口；设置页“配置”展示执行设备、数据目录、桌面客户端 ID、版本及 Pi CLI `/login` 操作说明。
-
-**待实现**
-
-- 在设置页中接入多 provider 订阅 OAuth 登录与 API key 管理界面，统一展示已配置 provider、登录方式、账号/配置名称、所属设备、登录状态及当前选用配置，支持添加、切换、重新登录、退出和移除。
-- 在设置页中增加 Token 用量统计视图，按当前客户端 `clientId` 及 `provider + model` 展示输入、输出、缓存读取、缓存写入明细，支持累计与时间范围筛选。
-- 扩展多设备与多 agent（orchestrator、worker、side chat、定时任务）场景下的跨端接续用量归属与统计。
+- 服务端 SQLite（`user_version = 12`）按唯一请求 ID 去重持久化 Pi 归一化用量，扩展记录 `device_id`、`device_name`、`agent_role`（`orchestrator` / `worker` / `side_chat` / `scheduled`）、`root_session_id` 与 `schedule_id`，保留 `GET /usage` 兼容接口并新增 `GET /usage/report` 多维汇总接口，重连与恢复重放保持一致。
+- 服务端 `Accounts` 支持全部 Pi 内置及自定义 Provider 的订阅 OAuth 登录（覆盖 `auth_url`、`device_code`、`select`、`manual_code`、`text`、`secret` 交互提示）与 API Key / Provider 环境变量配置库（`echora-auth-profiles.json`，`0600` 权限，响应严格脱敏且不执行 `!command` 凭据），与 `auth.json`、`settings.json` 双向同步并在变更后即时刷新 `ModelRuntime` 可用模型目录。
+- 设置页「配置」接入多 Provider 订阅与 API 凭据管理界面（`ProviderAccountsPanel`），支持按设备查看并统一展示已配置 Provider、登录方式（订阅 OAuth / OAuth / API Key / 环境变量）、账号/配置名称、所属设备、登录状态与当前选用/默认配置，支持添加、切换启用、设为默认、重新登录/更新 Key、退出登录与移除。
+- 设置页新增「用量统计」视图（`TokenUsagePanel`），支持按当前客户端 `clientId`、全部客户端或指定客户端、累计/今日/近 7 天/近 30 天/自定义日期范围、执行设备及 Agent 角色筛选，展示输入、输出、缓存读取、缓存写入、总 Token、缓存命中率与估算费用，并提供按 `provider + model`、Agent 角色（`orchestrator` / `worker` / `side_chat` / `scheduled`）、执行设备（本机与已连接远端设备自动聚合）、来源客户端与跨端接续会话族的归属统计。
 
 ## 10. Custom 页面
 
-部分实现。
+已完成。服务端 Custom 资源管理、MCP 连接探测与扩展生命周期协议见 [本地 Server 协议](local-server.md)。
 
 **已实现**
 
-- 在左侧图标栏（“插件”）和设置页集成视图提供资源管理页，分为插件（Extensions）、技能（Skills）、MCP 与提示词模板（Prompt Templates）分类，通过当前会话 `GET /sessions/:id` 读取 Pi 运行时快照。
-- 支持按名称、描述和路径搜索、手动刷新、显示个人（`/.pi/`）与项目来源标记、已加载状态及 Skill 加载诊断信息。
-
-**待实现**
-
-- **Skills**：支持从本地目录或仓库导入，查看和编辑内容，以及更新、启停与移除。
-- **MCP**：支持添加本地或远程 MCP server，管理连接配置，测试连接并查看可用工具。
-- **Extensions**：支持安装、更新、启停和卸载 Pi 扩展，并展示扩展提供的工具与命令。
-- 配置按设备及全局 / 项目作用范围保存，展示实际执行设备上的安装、连接和生效状态。
+- 在左侧图标栏（“插件”）和设置页「集成 → 插件」提供统一的 Custom 资源管理界面，覆盖插件（Extensions）、技能（Skills）、MCP 与提示词模板（Prompt Templates）四个分类，支持搜索、作用范围筛选（全部 / 全局 / 项目）、手动刷新及加载诊断展示。
+- **Skills**：支持从本地目录/文件或 Git 仓库（含子路径）导入技能、新建技能、应用内查看与编辑 `SKILL.md` 内容、从上游本地源目录 / Git 仓库 / Pi 包拉取更新、基于 Pi `settings.json` 规则启停与移除，并在变更后自动刷新 Composer `/` 与 `$` 候选目录。
+- **MCP**：支持添加与编辑本地 `stdio`（命令、参数、工作目录、环境变量）及远程 `Streamable HTTP`（URL、Headers）MCP 服务器，敏感环境变量与认证 Header 响应严格脱敏并在编辑时支持保留原值；支持按全局（`<agentDir>/mcp.json`）与项目（`<cwd>/.pi/mcp.json`，含项目级覆盖）保存、启停、移除，直接通过 `@earendil-works/pi-mcp` 在实际执行设备上测试连接并展示延迟、版本、服务端说明与全部可用工具及参数 Schema；Pi Worker 在存在 MCP 配置时自动挂载内置 `createMcpExtension()` 使配置在会话中生效。
+- **Extensions**：支持从 `npm:` 包、Git 仓库、本地 Pi 包目录或单个 `.ts/.js` 模块安装到全局或项目作用域，支持更新、启停（本地路径覆盖或 Pi 包 `extensions: []` 过滤）与卸载，通过 Pi `DefaultResourceLoader` 实时解析并展示各扩展注册的工具（`tools`）与 Slash 命令（`commands`）及加载错误。
+- **按设备与作用域管理及实时生效**：支持在 Custom 页面切换本机与已连接远端执行设备及项目目录，服务端校验设备归属与 `allowedRoots` 权限边界，展示实际执行设备上的配置目录、安装、连接与生效状态，并在资源变更后自动回收空闲 Pi Worker 进程使改动即时生效。
 
 ## 11. Sandbox / Permission
 
