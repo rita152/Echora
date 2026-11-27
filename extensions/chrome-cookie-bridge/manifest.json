@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "Echora Chrome Cookie Bridge",
+  "version": "0.1.0",
+  "description": "Export or push Chrome cookies into Echora's built-in browser.",
+  "permissions": [
+    "cookies",
+    "tabs",
+    "storage"
+  ],
+  "host_permissions": [
+    "<all_urls>",
+    "http://127.0.0.1/*"
+  ],
+  "action": {
+    "default_title": "Echora Cookie Bridge",
+    "default_popup": "popup.html"
+  }
+}

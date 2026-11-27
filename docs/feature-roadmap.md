@@ -12,7 +12,7 @@
 | 2 | Electron 桌面布局 | 已完成 | 三栏工作台、导航栏、首页项目上下文栏、工作区多标签及验证体系 |
 | 3 | GitHub Issue / PR 面板 | 已完成 | 直连 GitHub API 与独立凭据、ETag 后台自动同步、`Issue → Session → PR` 生命周期绑定及会话环境栏（协议已支持跨端同步，远端设备与手机客户端界面见第 17/18 节） |
 | 4 | 图片应用内预览与标注 | 已完成 | 统一查看器、缩放平移、矢量标注、图钉评论与导出、`@` 图片引用与内置浏览器截图直开预览、直接加入输入区与清空全部标注、原图与可编辑矢量图层/评论非破坏持久化、按设备权限校验及设备/worktree/路径元数据保留 |
-| 5 | 内置 Browser | 部分实现 | `WebContentsView` 多标签浏览、下载与清理；待实现 Chrome Cookie 导入与 Agent CDP 控制 |
+| 5 | 内置 Browser | 已完成 | 独立 Browser 功能区与右侧面板多标签浏览、模型输出网址内联预览与全屏跳转、下载与清理、Chrome Cookie 文件/扩展导入及 Agent CDP 控制 |
 | 6 | Composer：Slash Command 与 @ 引用 | 部分实现 | 内置 `/` 命令、`@` 本地文件/目录搜索与图片文本附件；待扩展 Skills/模板/扩展命令与行范围引用 |
 | 7 | 任务面板与定时任务 | 部分实现 | Tasks 列表/四列看板与新建任务弹窗；待实现 `trigger`/`new_session` 定时调度与常驻调度器 |
 | 8 | Worktree 并行开发 | 部分实现 | 首页分支切换/新建与工作树开关、Tasks Worktree 模式；待实现复用、管理界面与跨设备同步 |
@@ -100,18 +100,17 @@
 
 ## 5. 内置 Browser
 
-部分实现。
+已完成。
 
 **已实现**
 
 - 使用 Electron `WebContentsView` 与持久化 `Session`，为每个标签保存独立网页和导航历史，共享本机登录状态。
-- 支持多标签、前进/后退、刷新、地址输入与搜索、页面内查找、缩放、打印、网页截图到剪贴板及清除 Cookies、缓存与下载记录。
+- 左侧导航栏提供独立「浏览器」功能区（对齐独立「文件」页的可折叠/可调宽侧栏、多标签列表、模型输出网址列表与常用站点），右侧工作区与独立浏览器页共享实时 `WebContentsView` 实例。
+- 侧边栏浏览器自动内联模型输出的新网址并在对话中点击 HTTP/HTTPS 链接直接于侧栏浏览器打开，支持快捷切换模型输出的多个网址；侧边栏浏览器提供「全屏预览」按钮，可无重载跳转至独立浏览器功能区继续查看与操作，并支持返回原会话。
+- 支持多标签、前进/后退、刷新、地址输入与搜索、页面内查找、缩放、打印、在系统浏览器中打开、网页截图到应用内查看器与剪贴板，以及清除 Cookies、缓存与下载记录。
 - 提供下载列表（支持打开、定位或移除记录）、新标签页工具入口与常用站点记录，标签可双击重命名。
-
-**待实现**
-
-- 通过 Chrome 桥接扩展或 cookie 导出文件导入 Chrome cookies，写入 Electron cookie 存储，保留域名、路径、有效期等属性。
-- agent 通过 CDP 获取 DOM、无障碍树和截图，执行打开页面、点击、输入、滚动与标签页切换；用户可在右侧查看和操作同一页面。
+- 支持 macOS 本机一键直读 Chrome（及 Edge/Brave/Arc 等 Chromium 浏览器多配置文件）加密 Cookie 数据库（自动兼容 Chrome 130+ `v24` 主机哈希前缀，支持按当前站点或全部站点一键导入并在导入后自动刷新当前页面），同时兼容 Chrome 桥接扩展（内置 `extensions/chrome-cookie-bridge` Manifest V3 扩展与本机回环鉴权桥接服务）与 Cookie 导出文件 / 文本（JSON 数组与 Netscape `cookies.txt`，支持 `#HttpOnly_`），写入 Electron `persist:echora-browser` Cookie 存储并保留域名、路径、HttpOnly、Secure、SameSite 与有效期等属性。
+- 为 Pi Agent 注册内置 `browser` 工具，通过 Electron `webContents.debugger`（CDP 1.3）与本机回环鉴权桥接执行打开页面、获取 DOM、获取无障碍树、截取截图（直接返回图像内容）、点击（支持 CSS 选择器、`backendNodeId` 与坐标）、输入文本、按键、滚动及标签页列举/新建/切换/关闭；Agent 操控的标签页实时同步到右侧工作区与独立浏览器功能区，用户可同步查看和操作同一页面。
 
 ## 6. Composer：Slash Command 与 @ 引用
 

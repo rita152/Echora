@@ -8,7 +8,7 @@ import {
   Plus,
   X,
 } from 'lucide-react';
-import type { DesktopBootstrap, ProjectBranchContext } from '../desktop/contracts.js';
+import type { BrowserAgentEvent, DesktopBootstrap, ProjectBranchContext } from '../desktop/contracts.js';
 import type { SessionRecord, TaskRecord, TaskSummary } from '../src/domain.js';
 import { Composer } from './Composer';
 import { ComposerModels, type ComposerModelPreference } from './composer-model';
@@ -29,6 +29,13 @@ import { CustomPage, SettingsPage } from './Pages';
 import { TasksPage, type CreateTaskInput, type CreateTaskResult } from './TasksPage';
 import { SidePanel, type PanelTab } from './SidePanel';
 import { FilePanel } from './WorkspaceFiles';
+import {
+  BrowserWorkspacePage,
+  loadStandaloneBrowserState,
+  saveStandaloneBrowserState,
+  type StandaloneBrowserTab,
+} from './BrowserWorkspace';
+import { extractModelUrls, extractUrlsFromText } from './browser-urls';
 import { isDisconnected, runningTaskId, streamErrorMessage, useSession } from './use-session';
 import { Icon } from './Icon';
 import type { ThemeMode } from './theme';
@@ -50,10 +57,10 @@ import {
 } from './image-viewer-context';
 import { assignSidebarSession, deriveSidebar, defaultSidebarPreferences, loadSidebarPreferences, moveSidebarItem, orderSidebarProjects, reconcileSidebarProjects, saveSidebarPreferences, sidebarProjectForPath, sidebarProjectName, SIDEBAR_STORAGE_KEY, type SidebarPreferences, type SidebarProject } from './sidebar-state';
 
-type Page = 'chat' | 'tasks' | 'custom' | 'files' | 'pullRequests' | 'settings';
+type Page = 'chat' | 'tasks' | 'custom' | 'files' | 'browser' | 'pullRequests' | 'settings';
 type NavigationLocation = { page: 'chat'; sessionId: string }
   | { page: 'chat'; sessionId: null; projectId: string | null; sectionId: string | null; cwd: string }
-  | { page: 'tasks' | 'custom' | 'files' | 'pullRequests' };
+  | { page: 'tasks' | 'custom' | 'files' | 'browser' | 'pullRequests' };
 
 function sameNavigationLocation(left: NavigationLocation | undefined, right: NavigationLocation): boolean {
   if (!left || left.page !== right.page) return false;
@@ -125,6 +132,10 @@ export function App() {
   const [rightPanel, setRightPanel] = useState(environmentDefaultOpen);
   const [panelTab, setPanelTab] = useState<PanelTab>('browser');
   const [panelTabRequest, setPanelTabRequest] = useState<{ tab: PanelTab; id: number } | null>(null);
+  const [panelBrowserUrlRequest, setPanelBrowserUrlRequest] = useState<{ url: string; requestId: number } | null>(null);
+  const [panelBrowserAgentEvent, setPanelBrowserAgentEvent] = useState<(BrowserAgentEvent & { eventId: number }) | null>(null);
+  const [standaloneBrowser, setStandaloneBrowser] = useState<{ tabs: StandaloneBrowserTab[]; activeId: string }>(loadStandaloneBrowserState);
+  const [browserReturnToChat, setBrowserReturnToChat] = useState(false);
   const [imageViewerResource, setImageViewerResource] = useState<ImageViewerResource | null>(null);
   const [panelImageRequest, setPanelImageRequest] = useState<{
     resource: ImageViewerResource;
@@ -132,6 +143,9 @@ export function App() {
   } | null>(null);
   const imageRequestSequence = useRef(0);
   const panelRequestSequence = useRef(0);
+  const browserUrlRequestSequence = useRef(0);
+  const browserAgentEventSequence = useRef(0);
+  const seenModelUrlsBySession = useRef(new Map<string, Set<string>>());
   const reviewRequestSequence = useRef(0);
   const pendingHomeHandoffs = useRef<Map<string, CodeReviewChatHandoff>>(new Map());
   const latestDraftProjectPath = useRef<string | null>(null);
@@ -218,6 +232,7 @@ export function App() {
     .filter(session => session.kind === 'orchestrator' && !sidebarPreferences.pinned.includes(session.id) && !sidebarPreferences.archived.includes(session.id))
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))], [sidebarView.pinned, sessions, sidebarPreferences]);
   const feed = useSession(selectedId);
+  const sessionModelUrls = useMemo(() => extractModelUrls(feed.entries), [feed.entries]);
   const busy = feed.tasks.some(isPending);
   const previousTaskStatuses = useRef(new Map<string, TaskSummary['status']>());
   useEffect(() => {
@@ -576,6 +591,162 @@ export function App() {
     setRightPanel(open);
     localStorage.setItem(`echora.panel-open.${selectedId ?? 'draft'}`, String(open));
   }
+  const updateStandaloneBrowser = useCallback(
+    (updater: (current: { tabs: StandaloneBrowserTab[]; activeId: string }) => { tabs: StandaloneBrowserTab[]; activeId: string }) => {
+      setStandaloneBrowser(current => {
+        const next = updater(current);
+        saveStandaloneBrowserState(next.tabs, next.activeId);
+        return next;
+      });
+    },
+    [],
+  );
+  const openUrlInSidePanel = useCallback((url: string) => {
+    setPanelTab('browser');
+    setPanelBrowserUrlRequest({ url, requestId: ++browserUrlRequestSequence.current });
+    setRightPanel(true);
+    localStorage.setItem(`echora.panel-open.${selectedId ?? 'draft'}`, 'true');
+  }, [selectedId]);
+  const openBrowserFullscreen = useCallback((tab: { tabId: string; url: string | null; title: string }) => {
+    updateStandaloneBrowser(current => {
+      const existing = current.tabs.find(entry => entry.id === tab.tabId);
+      const tabs = existing
+        ? current.tabs.map(entry =>
+            entry.id === tab.tabId
+              ? { ...entry, title: tab.title || entry.title, url: tab.url ?? entry.url, sessionId: selectedId ?? entry.sessionId ?? null }
+              : entry,
+          )
+        : [
+            ...current.tabs,
+            {
+              id: tab.tabId,
+              title: tab.title || tab.url || '新标签页',
+              url: tab.url,
+              sessionId: selectedId ?? null,
+            },
+          ];
+      return { tabs, activeId: tab.tabId };
+    });
+    setBrowserReturnToChat(true);
+    setPage('browser');
+  }, [selectedId, updateStandaloneBrowser]);
+  const handleBrowserTabClosedFromSide = useCallback((tabId: string) => {
+    updateStandaloneBrowser(current => {
+      if (!current.tabs.some(entry => entry.id === tabId)) return current;
+      const remaining = current.tabs.filter(entry => entry.id !== tabId);
+      if (!remaining.length) {
+        const fallback: StandaloneBrowserTab = { id: crypto.randomUUID(), title: '新标签页', url: null };
+        return { tabs: [fallback], activeId: fallback.id };
+      }
+      return {
+        tabs: remaining,
+        activeId: current.activeId === tabId ? remaining[0]!.id : current.activeId,
+      };
+    });
+  }, [updateStandaloneBrowser]);
+  const handleStandaloneNewTab = useCallback((url?: string) => {
+    updateStandaloneBrowser(current => {
+      if (url) {
+        const existing = current.tabs.find(entry => entry.url === url);
+        if (existing) return { ...current, activeId: existing.id };
+      }
+      const created: StandaloneBrowserTab = {
+        id: crypto.randomUUID(),
+        title: url ?? '新标签页',
+        url: url ?? null,
+        sessionId: selectedId ?? null,
+      };
+      return { tabs: [...current.tabs, created], activeId: created.id };
+    });
+  }, [selectedId, updateStandaloneBrowser]);
+  const handleStandaloneCloseTab = useCallback((tabId: string) => {
+    void window.echora.browserClose(tabId).catch(cause => setError(String(cause)));
+    updateStandaloneBrowser(current => {
+      const index = current.tabs.findIndex(entry => entry.id === tabId);
+      const remaining = current.tabs.filter(entry => entry.id !== tabId);
+      if (!remaining.length) {
+        const fallback: StandaloneBrowserTab = { id: crypto.randomUUID(), title: '新标签页', url: null };
+        return { tabs: [fallback], activeId: fallback.id };
+      }
+      return {
+        tabs: remaining,
+        activeId: current.activeId === tabId ? remaining[Math.min(index, remaining.length - 1)]!.id : current.activeId,
+      };
+    });
+  }, [updateStandaloneBrowser]);
+  useEffect(() => {
+    if (!selectedId || feed.loading || feed.id !== selectedId) return;
+    let seen = seenModelUrlsBySession.current.get(selectedId);
+    if (!seen) {
+      seen = new Set(sessionModelUrls.map(item => item.url));
+      seenModelUrlsBySession.current.set(selectedId, seen);
+      return;
+    }
+    let newestUrl: string | null = null;
+    for (const entry of feed.entries) {
+      if (entry.kind !== 'assistant' || entry.streaming || !entry.text) continue;
+      for (const item of extractUrlsFromText(entry.text)) {
+        if (!seen.has(item.url)) {
+          seen.add(item.url);
+          newestUrl = item.url;
+        }
+      }
+    }
+    if (newestUrl && page === 'chat') {
+      openUrlInSidePanel(newestUrl);
+    }
+  }, [selectedId, feed.id, feed.loading, feed.entries, sessionModelUrls, page, openUrlInSidePanel]);
+  useEffect(() => {
+    if (!window.echora?.onBrowserAgentEvent) return;
+    return window.echora.onBrowserAgentEvent(event => {
+      updateStandaloneBrowser(current => {
+        if (event.kind === 'close') {
+          if (!current.tabs.some(entry => entry.id === event.tabId)) return current;
+          const remaining = current.tabs.filter(entry => entry.id !== event.tabId);
+          if (!remaining.length) {
+            const fallback: StandaloneBrowserTab = { id: crypto.randomUUID(), title: '新标签页', url: null };
+            return { tabs: [fallback], activeId: fallback.id };
+          }
+          return {
+            tabs: remaining,
+            activeId: current.activeId === event.tabId ? remaining[0]!.id : current.activeId,
+          };
+        }
+        const existing = current.tabs.find(entry => entry.id === event.tabId);
+        const tabs = existing
+          ? current.tabs.map(entry =>
+              entry.id === event.tabId
+                ? {
+                    ...entry,
+                    title: event.title || entry.title,
+                    url: event.url ?? entry.url,
+                    sessionId: event.sessionId,
+                    agentControlled: true,
+                  }
+                : entry,
+            )
+          : [
+              ...current.tabs,
+              {
+                id: event.tabId,
+                title: event.title || event.url || '新标签页',
+                url: event.url ?? null,
+                sessionId: event.sessionId,
+                agentControlled: true,
+              },
+            ];
+        return { tabs, activeId: event.tabId };
+      });
+      if (!selectedId || event.sessionId === selectedId) {
+        setPanelBrowserAgentEvent({ ...event, eventId: ++browserAgentEventSequence.current });
+        if (event.kind !== 'close') {
+          setPanelTab('browser');
+          setRightPanel(true);
+          localStorage.setItem(`echora.panel-open.${selectedId ?? 'draft'}`, 'true');
+        }
+      }
+    });
+  }, [selectedId, updateStandaloneBrowser]);
   function openImageInPanel(resource: ImageViewerResource) {
     registerImageViewerResource(resource);
     setImageViewerResource(null);
@@ -712,13 +883,15 @@ export function App() {
     const draggingSidebar = side === 'left';
     const sidebarSelector = page === 'files'
       ? '.file-page-sidebar'
-      : page === 'pullRequests'
-        ? '.cr-list-pane'
-        : page === 'tasks'
-          ? '.tasks-page-sidebar'
-          : page === 'custom'
-            ? '.custom-page-sidebar'
-            : '.sidebar';
+      : page === 'browser'
+        ? '.browser-page-sidebar'
+        : page === 'pullRequests'
+          ? '.cr-list-pane'
+          : page === 'tasks'
+            ? '.tasks-page-sidebar'
+            : page === 'custom'
+              ? '.custom-page-sidebar'
+              : '.sidebar';
     const sidebarElement = app.querySelector(sidebarSelector);
     const sidebarWidth = sidebarVisible && sidebarElement ? sidebarElement.getBoundingClientRect().width : 0;
     const initialWidth = draggingSidebar ? sidebarWidth : app.querySelector('.side-panel')!.getBoundingClientRect().width;
@@ -928,6 +1101,7 @@ export function App() {
         onPlugins={() => setPage('custom')}
         onPullRequests={() => setPage('pullRequests')}
         onFiles={() => setPage('files')}
+        onBrowser={() => { setBrowserReturnToChat(false); setPage('browser'); }}
         onSettings={() => setPage('settings')}
       />
         <>
@@ -1014,6 +1188,41 @@ export function App() {
               setFilesPath(path);
               localStorage.setItem(`echora.files.path.${filesCwd}`, path);
             }}
+          />
+        ) : page === 'browser' ? (
+          <BrowserWorkspacePage
+            tabs={standaloneBrowser.tabs}
+            activeTabId={standaloneBrowser.activeId}
+            sessionId={selected?.id ?? 'standalone'}
+            sessionCwd={currentWorkingDirectory}
+            sidebarOpen={sidebarOpen}
+            browserVisible={!newSession && !searchOpen && !sidebarOverlayOpen && !imageViewerResource}
+            modelUrls={sessionModelUrls}
+            canReturnToChat={browserReturnToChat}
+            onResizeSidebar={(event) => resize(event, 'left')}
+            onReturnToChat={() => {
+              setBrowserReturnToChat(false);
+              setPage('chat');
+            }}
+            onSelectTab={tabId => updateStandaloneBrowser(current => ({ ...current, activeId: tabId }))}
+            onNewTab={handleStandaloneNewTab}
+            onCloseTab={handleStandaloneCloseTab}
+            onRenameTab={(tabId, title) =>
+              updateStandaloneBrowser(current => ({
+                ...current,
+                tabs: current.tabs.map(entry => entry.id === tabId ? { ...entry, title } : entry),
+              }))
+            }
+            onUpdateTab={(tabId, title, url) =>
+              updateStandaloneBrowser(current => ({
+                ...current,
+                tabs: current.tabs.map(entry =>
+                  entry.id === tabId
+                    ? { ...entry, title: title || entry.title, url: /^https?:\/\//.test(url) ? url : entry.url }
+                    : entry,
+                ),
+              }))
+            }
           />
         ) : page === 'pullRequests' ? (
           <PullRequestsPage projects={sidebarPreferences.projects} sessions={sessions} clientId={bootstrap?.clientId ?? ''} selectedProjectId={draftProjectId}
@@ -1183,6 +1392,7 @@ export function App() {
               sessionId={selected.id}
               sessionCwd={selected.cwd}
               readOnly={selected.kind === 'worker'}
+              onOpenUrl={openUrlInSidePanel}
             />
             <Composer
               key={`composer:${selected.id}`}
@@ -1212,6 +1422,18 @@ export function App() {
           showPullRequest={environmentShowPullRequest}
           lastGitHubUpdateId={feed.lastGitHubUpdateId}
           onOpenReviewItem={openReviewItem}
+          modelUrls={sessionModelUrls}
+          browserUrlRequest={panelBrowserUrlRequest}
+          onBrowserUrlRequestHandled={requestId =>
+            setPanelBrowserUrlRequest(current => current?.requestId === requestId ? null : current)
+          }
+          browserAgentEvent={panelBrowserAgentEvent}
+          onBrowserAgentEventHandled={eventId =>
+            setPanelBrowserAgentEvent(current => current?.eventId === eventId ? null : current)
+          }
+          onOpenBrowserFullscreen={openBrowserFullscreen}
+          onBrowserTabClosed={handleBrowserTabClosedFromSide}
+          onOpenUrl={openUrlInSidePanel}
           onClose={() => setPanelOpen(false)} refreshSessions={refreshSessions} />
       </>}
       {newSession && (

@@ -338,6 +338,7 @@ export class Runtime {
       const worker = new WorkerClient({
         sessionId, cwd: session.cwd, sessionDir, sessionFile: session.sessionFile,
         agentDir: this.agentDir,
+        browserBridgePath: join(this.dataDir, 'browser-bridge.json'),
         model: pendingModel ? null : session.model,
         thinkingLevel: pendingModel ? undefined : session.thinkingLevel ?? undefined,
         hasHistory: this.store.hasSessionHistory(sessionId),

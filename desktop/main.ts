@@ -10,7 +10,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import originalFs from 'original-fs';
 import { z } from 'zod';
 import { readInstalledBrandFont } from './brand-font.js';
-import type { BrowserBounds, BrowserCaptureResult, BrowserState, BrowserDownload, DesktopBootstrap, StreamStatus } from './contracts.js';
+import { BrowserAgentBridge, BrowserCdpController, type ManagedBrowserEntry } from './browser-cdp.js';
+import { BrowserCookieBridge, importCookiesText } from './browser-cookies.js';
+import { importFromLocalChrome, listLocalChromeProfiles } from './chrome-local-cookies.js';
+import type { BrowserAgentEvent, BrowserBounds, BrowserCaptureResult, BrowserState, BrowserDownload, DesktopBootstrap, StreamStatus } from './contracts.js';
 import {
   desktopRequestSchema,
   DeviceEndpointRegistry,
@@ -77,7 +80,19 @@ let window: BrowserWindow | null = null;
 const browserDownloads = new Map<string, BrowserDownload>();
 const removedDownloads = new Set<string>();
 let browserSessionInitialized = false;
-const browsers = new Map<string, { view: WebContentsView; attached: boolean; sessionId: string | null; lastBounds: BrowserBounds | null }>();
+const browsers = new Map<string, ManagedBrowserEntry>();
+const activeBrowserTabBySession = new Map<string, string>();
+let lastActiveBrowserTabId: string | null = null;
+const chromeCookieExtensionDir = join(root, 'extensions', 'chrome-cookie-bridge');
+const browserCookieBridge = new BrowserCookieBridge(
+  () => session.fromPartition('persist:echora-browser').cookies,
+  chromeCookieExtensionDir,
+  record => {
+    if (window && !window.isDestroyed()) window.webContents.send('desktop:browser:cookie-import', record);
+  },
+);
+let browserCdpController: BrowserCdpController | null = null;
+let browserAgentBridge: BrowserAgentBridge | null = null;
 const deviceRegistry = new DeviceEndpointRegistry();
 const interactiveTerminals = new InteractiveTerminals(event => {
   if (window && !window.isDestroyed()) window.webContents.send('desktop:terminal:data', event);
@@ -151,9 +166,12 @@ function publishBrowserState(tabId: string, error?: string): void {
   }
 }
 
-function ensureBrowser(tabId: string): WebContentsView {
+function ensureBrowser(tabId: string, sessionId: string | null = null): WebContentsView {
   const existing = browsers.get(tabId);
-  if (existing) return existing.view;
+  if (existing) {
+    if (sessionId && !existing.sessionId) existing.sessionId = sessionId;
+    return existing.view;
+  }
   const browserSession = session.fromPartition('persist:echora-browser');
   browserSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   browserSession.setPermissionCheckHandler(() => false);
@@ -191,8 +209,22 @@ function ensureBrowser(tabId: string): WebContentsView {
   contents.on('did-fail-load', (_event, code, description, _url, mainFrame) => {
     if (mainFrame && code !== -3) publishBrowserState(tabId, `Browser load failed: ${description} (${code})`);
   });
-  browsers.set(tabId, { view, attached: false, sessionId: null, lastBounds: null });
+  browsers.set(tabId, { view, attached: false, sessionId, lastBounds: null });
   return view;
+}
+
+function setActiveBrowserTab(tabId: string, sessionId: string | null = null): void {
+  lastActiveBrowserTabId = tabId;
+  if (sessionId) activeBrowserTabBySession.set(sessionId, tabId);
+}
+
+function getActiveBrowserTab(sessionId: string | null = null): string | null {
+  if (sessionId) {
+    const candidate = activeBrowserTabBySession.get(sessionId);
+    if (candidate && browsers.has(candidate)) return candidate;
+  }
+  if (lastActiveBrowserTabId && browsers.has(lastActiveBrowserTabId)) return lastActiveBrowserTabId;
+  return null;
 }
 
 function setBrowserBounds(owner: BrowserWindow, tabId: string, bounds: BrowserBounds | null, sessionId: string | null = null): void {
@@ -202,9 +234,10 @@ function setBrowserBounds(owner: BrowserWindow, tabId: string, bounds: BrowserBo
     if (browser) browser.attached = false;
     return;
   }
-  const view = ensureBrowser(tabId);
+  const view = ensureBrowser(tabId, sessionId);
   const entry = browsers.get(tabId)!;
   if (sessionId) entry.sessionId = sessionId;
+  setActiveBrowserTab(tabId, sessionId ?? entry.sessionId);
   const { width, height } = owner.getContentBounds();
   if (bounds.x >= width || bounds.y >= height) throw new Error('Browser bounds are outside the application window');
   if (!entry.attached) {
@@ -224,9 +257,38 @@ function closeBrowser(tabId: string): void {
   const browser = browsers.get(tabId);
   if (!browser) return;
   if (browser.attached && window && !window.isDestroyed()) window.contentView.removeChildView(browser.view);
-  if (!browser.view.webContents.isDestroyed())
+  if (!browser.view.webContents.isDestroyed()) {
+    if (browser.view.webContents.debugger.isAttached()) {
+      try { browser.view.webContents.debugger.detach(); } catch {}
+    }
     browser.view.webContents.close({ waitForBeforeUnload: false });
+  }
   browsers.delete(tabId);
+  if (lastActiveBrowserTabId === tabId) lastActiveBrowserTabId = null;
+  for (const [sessionKey, activeId] of activeBrowserTabBySession.entries()) {
+    if (activeId === tabId) activeBrowserTabBySession.delete(sessionKey);
+  }
+}
+
+function emitBrowserAgentEvent(event: BrowserAgentEvent): void {
+  if (window && !window.isDestroyed()) {
+    window.webContents.send('desktop:browser:agent-event', event);
+  }
+}
+
+function ensureBrowserCdpController(): BrowserCdpController {
+  if (!browserCdpController) {
+    browserCdpController = new BrowserCdpController({
+      browsers,
+      ensureBrowser,
+      closeBrowser,
+      publishBrowserState,
+      emitAgentEvent: emitBrowserAgentEvent,
+      getActiveTabId: getActiveBrowserTab,
+      setActiveTabId: setActiveBrowserTab,
+    });
+  }
+  return browserCdpController;
 }
 
 function closeSessionResources(sessionId: string): void {
@@ -630,6 +692,64 @@ function registerDesktopApi(): void {
     const browser = browsers.get(tabId);
     return browser ? browserState(tabId, browser.view) : null;
   });
+  ipcMain.handle('desktop:browser:list-tabs', event => {
+    assertSender(event);
+    return ensureBrowserCdpController().listTabs();
+  });
+  ipcMain.handle('desktop:browser:chrome-profiles', async event => {
+    assertSender(event);
+    const profiles = await listLocalChromeProfiles();
+    return profiles.map(({ id, browser, name, email, profileDir }) => ({
+      id,
+      browser,
+      name,
+      ...(email ? { email } : {}),
+      profileDir,
+    }));
+  });
+  ipcMain.handle('desktop:browser:import-chrome-direct', async (event, raw: unknown) => {
+    assertSender(event);
+    const input = z.object({
+      profileId: z.string().min(1).max(200).optional(),
+      domainFilter: z.string().max(255).optional(),
+    }).strict().parse(raw ?? {});
+    const result = await importFromLocalChrome(
+      session.fromPartition('persist:echora-browser').cookies,
+      input,
+    );
+    const label = `${result.profile.browser} · ${result.profile.name}`;
+    return browserCookieBridge.recordImport('chrome-local', result, label);
+  });
+  ipcMain.handle('desktop:browser:import-cookies-file', async event => {
+    const owner = assertSender(event);
+    const selection = await dialog.showOpenDialog(owner, {
+      title: '导入 Chrome Cookie 文件',
+      buttonLabel: '导入',
+      properties: ['openFile'],
+      filters: [
+        { name: 'Cookie 导出文件 (JSON / Netscape TXT)', extensions: ['json', 'txt'] },
+        { name: '所有文件', extensions: ['*'] },
+      ],
+    });
+    if (selection.canceled || !selection.filePaths[0]) return null;
+    const rawText = await readFile(selection.filePaths[0], 'utf8');
+    const result = await importCookiesText(session.fromPartition('persist:echora-browser').cookies, rawText);
+    return browserCookieBridge.recordImport('file', result);
+  });
+  ipcMain.handle('desktop:browser:import-cookies-text', async (event, raw: unknown) => {
+    assertSender(event);
+    const text = z.string().min(1).max(8 * 1024 * 1024).parse(raw);
+    const result = await importCookiesText(session.fromPartition('persist:echora-browser').cookies, text);
+    return browserCookieBridge.recordImport('text', result);
+  });
+  ipcMain.handle('desktop:browser:cookie-bridge', async event => {
+    assertSender(event);
+    return browserCookieBridge.ensureStarted();
+  });
+  ipcMain.handle('desktop:browser:reveal-cookie-extension', event => {
+    assertSender(event);
+    shell.showItemInFolder(join(chromeCookieExtensionDir, 'manifest.json'));
+  });
   ipcMain.handle('desktop:theme', (event, raw: unknown) => {
     const owner = assertSender(event);
     nativeTheme.themeSource = z.enum(['light', 'dark', 'system']).parse(raw);
@@ -821,6 +941,10 @@ else {
     window?.focus();
   });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+  app.on('before-quit', () => {
+    void browserAgentBridge?.close();
+    void browserCookieBridge.close();
+  });
   app.on('activate', () => { if (!window) createWindow(); });
   void app.whenReady().then(() => {
     // Start both operations while the window loads. bootstrap() consumes the initial
@@ -828,6 +952,13 @@ else {
     startupConnection = connectDesktopServer();
     void startupConnection.catch(() => {});
     void desktopIdentity().catch(() => {});
+    browserAgentBridge = new BrowserAgentBridge(
+      ensureBrowserCdpController(),
+      join(dataDir, 'browser-bridge.json'),
+    );
+    void browserAgentBridge.start().catch(error => {
+      console.warn('Failed to start browser CDP bridge:', error);
+    });
     registerDesktopApi();
     createWindow();
   }).catch((error: Error) => { dialog.showErrorBox('Echora 启动失败', error.message); app.quit(); });

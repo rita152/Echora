@@ -115,6 +115,53 @@ export interface BrowserDownload {
   state: 'progressing' | 'completed' | 'cancelled' | 'interrupted'; receivedBytes: number; totalBytes: number;
 }
 
+export interface BrowserTabSummary {
+  tabId: string;
+  sessionId: string | null;
+  url: string;
+  title: string;
+  active: boolean;
+  agentControlled?: boolean;
+}
+
+export interface BrowserAgentEvent {
+  kind: 'open' | 'navigate' | 'switch' | 'close';
+  sessionId: string;
+  tabId: string;
+  url?: string;
+  title?: string;
+}
+
+export interface CookieImportResult {
+  imported: number;
+  skipped: number;
+  failed: number;
+  domains: string[];
+  errors: string[];
+}
+
+export interface CookieImportRecord extends CookieImportResult {
+  source: 'chrome-local' | 'file' | 'text' | 'chrome-extension';
+  importedAt: string;
+  profileLabel?: string;
+}
+
+export interface ChromeProfileSummary {
+  id: string;
+  browser: string;
+  name: string;
+  email?: string;
+  profileDir: string;
+}
+
+export interface CookieBridgeStatus {
+  running: boolean;
+  url: string | null;
+  token: string | null;
+  extensionPath: string;
+  lastImport: CookieImportRecord | null;
+}
+
 export interface ImageExportPayload {
   dataUrl: string;
   fileName: string;
@@ -237,10 +284,19 @@ export interface DesktopBridge {
   browserRemoveDownload(id: string): Promise<void>;
   onBrowserDownloads(callback: (downloads: BrowserDownload[]) => void): () => void;
   browserGetState(tabId: string): Promise<BrowserState | null>;
+  browserListTabs(): Promise<BrowserTabSummary[]>;
+  browserListChromeProfiles(): Promise<ChromeProfileSummary[]>;
+  browserImportChromeDirect(input?: { profileId?: string; domainFilter?: string }): Promise<CookieImportRecord>;
+  browserImportCookiesFile(): Promise<CookieImportRecord | null>;
+  browserImportCookiesText(text: string): Promise<CookieImportRecord>;
+  browserCookieBridgeInfo(): Promise<CookieBridgeStatus>;
+  browserRevealCookieExtension(): Promise<void>;
   browserClose(tabId: string): Promise<void>;
   browserFind(tabId: string, text: string, forward: boolean, findNext: boolean): Promise<{ matches: number; activeMatch: number }>;
   browserStopFind(tabId: string): Promise<void>;
   onBrowserState(callback: (state: BrowserState) => void): () => void;
+  onBrowserAgentEvent(callback: (event: BrowserAgentEvent) => void): () => void;
+  onBrowserCookieImport(callback: (record: CookieImportRecord) => void): () => void;
   terminalOpen(input: { id: string; sessionId: string; cwd: string; cols: number; rows: number }): Promise<TerminalSnapshot>;
   terminalWrite(id: string, data: string): Promise<void>;
   terminalResize(id: string, cols: number, rows: number): Promise<void>;

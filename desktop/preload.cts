@@ -81,6 +81,13 @@ const bridge: DesktopBridge = {
     return () => { ipcRenderer.removeListener('desktop:browser:downloads', listener); };
   },
   browserGetState: tabId => ipcRenderer.invoke('desktop:browser:get-state', tabId),
+  browserListTabs: () => ipcRenderer.invoke('desktop:browser:list-tabs'),
+  browserListChromeProfiles: () => ipcRenderer.invoke('desktop:browser:chrome-profiles'),
+  browserImportChromeDirect: input => ipcRenderer.invoke('desktop:browser:import-chrome-direct', input ?? {}),
+  browserImportCookiesFile: () => ipcRenderer.invoke('desktop:browser:import-cookies-file'),
+  browserImportCookiesText: text => ipcRenderer.invoke('desktop:browser:import-cookies-text', text),
+  browserCookieBridgeInfo: () => ipcRenderer.invoke('desktop:browser:cookie-bridge'),
+  browserRevealCookieExtension: () => ipcRenderer.invoke('desktop:browser:reveal-cookie-extension'),
   browserClose: tabId => ipcRenderer.invoke('desktop:browser:close', tabId),
   browserFind: (tabId, text, forward, findNext) => ipcRenderer.invoke('desktop:browser:find', { tabId, text, forward, findNext }),
   browserStopFind: tabId => ipcRenderer.invoke('desktop:browser:stop-find', tabId),
@@ -88,6 +95,16 @@ const bridge: DesktopBridge = {
     const listener = (_event: Electron.IpcRendererEvent, update: Parameters<typeof callback>[0]) => callback(update);
     ipcRenderer.on('desktop:browser:state', listener);
     return () => { ipcRenderer.removeListener('desktop:browser:state', listener); };
+  },
+  onBrowserAgentEvent(callback) {
+    const listener = (_event: Electron.IpcRendererEvent, update: Parameters<typeof callback>[0]) => callback(update);
+    ipcRenderer.on('desktop:browser:agent-event', listener);
+    return () => { ipcRenderer.removeListener('desktop:browser:agent-event', listener); };
+  },
+  onBrowserCookieImport(callback) {
+    const listener = (_event: Electron.IpcRendererEvent, record: Parameters<typeof callback>[0]) => callback(record);
+    ipcRenderer.on('desktop:browser:cookie-import', listener);
+    return () => { ipcRenderer.removeListener('desktop:browser:cookie-import', listener); };
   },
   terminalOpen: input => ipcRenderer.invoke('desktop:terminal:open', input),
   terminalWrite: (id, data) => ipcRenderer.invoke('desktop:terminal:write', { id, data }),

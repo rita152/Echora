@@ -68,6 +68,7 @@ export interface WorkerConfig {
   sessionDir: string;
   sessionFile: string | null;
   agentDir: string;
+  browserBridgePath?: string;
   model: ModelSelection | null;
   thinkingLevel?: PiThinkingLevel;
 }

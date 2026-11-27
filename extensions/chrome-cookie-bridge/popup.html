@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Echora Cookie Bridge</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 14px;
+      width: 320px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 13px;
+      color: #18181b;
+      background: #fff;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 15px;
+      font-weight: 600;
+    }
+    p {
+      margin: 0 0 12px;
+      color: #52525b;
+      line-height: 1.45;
+    }
+    label {
+      display: block;
+      margin-bottom: 10px;
+      font-weight: 500;
+    }
+    input {
+      display: block;
+      width: 100%;
+      box-sizing: border-box;
+      margin-top: 4px;
+      padding: 7px 9px;
+      border: 1px solid #d4d4d8;
+      border-radius: 8px;
+      font: inherit;
+    }
+    .actions {
+      display: flex;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    button {
+      flex: 1;
+      height: 34px;
+      border: 0;
+      border-radius: 8px;
+      cursor: pointer;
+      font: inherit;
+      font-weight: 500;
+    }
+    .primary {
+      background: #18181b;
+      color: #fff;
+    }
+    .secondary {
+      background: #f4f4f5;
+      color: #18181b;
+    }
+    #status {
+      margin-top: 10px;
+      font-size: 12px;
+      color: #3f3f46;
+      white-space: pre-wrap;
+    }
+    #status.error {
+      color: #dc2626;
+    }
+  </style>
+</head>
+<body>
+  <h1>Echora Chrome Cookie Bridge</h1>
+  <p>将当前标签页域名或全部 Chrome Cookies 安全同步到本地 Echora 内置浏览器。</p>
+  <label>
+    Echora 桥接地址
+    <input id="bridgeUrl" placeholder="http://127.0.0.1:xxxxx" />
+  </label>
+  <label>
+    配对令牌
+    <input id="bridgeToken" type="password" placeholder="从 Echora 导入窗口复制令牌" />
+  </label>
+  <label>
+    域名筛选（留空同步当前标签页，填 * 同步全部）
+    <input id="domainFilter" placeholder="例如 github.com 或 *" />
+  </label>
+  <div class="actions">
+    <button id="syncBtn" class="primary" type="button">同步到 Echora</button>
+    <button id="exportBtn" class="secondary" type="button">导出 JSON</button>
+  </div>
+  <div id="status" role="status"></div>
+  <script src="popup.js"></script>
+</body>
+</html>

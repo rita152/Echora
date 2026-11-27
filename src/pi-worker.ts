@@ -15,6 +15,7 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import { defaultContinuePrompt, type ModelSelection, type PiThinkingLevel } from './domain.js';
 import { errorMessage } from './errors.js';
+import { createBrowserToolDefinition } from './browser-tool.js';
 import type { ParentCommand, SessionUsageEvent, WorkerConfig, WorkerMessage } from './worker-protocol.js';
 
 interface ActiveTask {
@@ -112,6 +113,9 @@ async function initialize(config: WorkerConfig): Promise<void> {
   if (initialModel && !model) {
     throw new Error(`Unknown Pi model: ${initialModel.provider}/${initialModel.modelId}`);
   }
+  const customTools = config.browserBridgePath
+    ? [createBrowserToolDefinition(config.sessionId, config.browserBridgePath)]
+    : [];
   const created = await createAgentSession({
     cwd: config.cwd,
     agentDir: config.agentDir,
@@ -120,6 +124,7 @@ async function initialize(config: WorkerConfig): Promise<void> {
     settingsManager,
     resourceLoader,
     sessionManager: manager,
+    ...(customTools.length > 0 ? { customTools } : {}),
   });
   session = created.session;
   if (!hasConversation && config.thinkingLevel !== undefined) session.setThinkingLevel(config.thinkingLevel);

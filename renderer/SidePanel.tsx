@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Check, LoaderCircle, Send } from 'lucide-react';
 import type { SessionRecord } from '../src/domain.js';
-import type { BrowserBounds, BrowserState, BrowserDownload, ImageSourceMetadata } from '../desktop/contracts.js';
+import type { BrowserAgentEvent } from '../desktop/contracts.js';
 import { Conversation } from './Conversation';
 import { Composer } from './Composer';
 import { abortPendingTasks, isPending, submitSessionCommand, type ComposerImage } from './model';
@@ -10,16 +10,16 @@ import { Icon } from './Icon';
 import { FilePanel, FileGlyph } from './WorkspaceFiles';
 import { WorkspaceTerminal } from './WorkspaceTerminal';
 import { WorkspaceChanges } from './WorkspaceChanges';
+import { BrowserView } from './BrowserWorkspace';
+import type { ModelOutputUrl } from './browser-urls';
 import type { OpenReviewTarget } from './ChatEnvironmentBar';
 import { ImageViewer } from './ImageViewer';
 import {
-  defaultLocalDeviceMetadata,
   fetchImageAssetFromServer,
   getImageViewerResource,
   isImageViewerOverlayOpen,
   registerImageViewerResource,
   releaseImageViewerResource,
-  useImageViewer,
   type ImageViewerResource,
 } from './image-viewer-context';
 import { loadPanelState, savePanelState, newImagePanelTab, newPanelTab, closePanelTab, movePanelTab, type PanelState, type PanelTab } from './panel-state';
@@ -28,7 +28,35 @@ import './workspace-browser.css';
 export type { PanelTab } from './panel-state';
 type PanelSession = SessionRecord | { id: string; cwd: string; kind: 'draft' };
 
-export function SidePanel({ session, sessions, clientId, tab, tabRequest, setTab, onTabRequestHandled, onClose, refreshSessions, browserVisible, requestedFile = null, onFileRequestHandled, imageRequest = null, onImageRequestHandled, onAddToComposer, showRepository = true, showPullRequest = true, lastGitHubUpdateId = null, onOpenReviewItem }: {
+export function SidePanel({
+  session,
+  sessions,
+  clientId,
+  tab,
+  tabRequest,
+  setTab,
+  onTabRequestHandled,
+  onClose,
+  refreshSessions,
+  browserVisible,
+  requestedFile = null,
+  onFileRequestHandled,
+  imageRequest = null,
+  onImageRequestHandled,
+  onAddToComposer,
+  showRepository = true,
+  showPullRequest = true,
+  lastGitHubUpdateId = null,
+  onOpenReviewItem,
+  modelUrls = [],
+  browserUrlRequest = null,
+  onBrowserUrlRequestHandled,
+  browserAgentEvent = null,
+  onBrowserAgentEventHandled,
+  onOpenBrowserFullscreen,
+  onBrowserTabClosed,
+  onOpenUrl,
+}: {
   session: PanelSession; sessions: SessionRecord[]; clientId: string;
   tab: PanelTab; tabRequest: { tab: PanelTab; id: number } | null; setTab(tab: PanelTab): void;
   onTabRequestHandled(id: number): void; onClose(): void; refreshSessions(): Promise<void>;
@@ -42,6 +70,14 @@ export function SidePanel({ session, sessions, clientId, tab, tabRequest, setTab
   showPullRequest?: boolean;
   lastGitHubUpdateId?: number | null;
   onOpenReviewItem?(target: OpenReviewTarget): void;
+  modelUrls?: readonly ModelOutputUrl[];
+  browserUrlRequest?: { url: string; requestId: number } | null;
+  onBrowserUrlRequestHandled?(requestId: number): void;
+  browserAgentEvent?: (BrowserAgentEvent & { eventId: number }) | null;
+  onBrowserAgentEventHandled?(eventId: number): void;
+  onOpenBrowserFullscreen?(tab: { tabId: string; url: string | null; title: string }): void;
+  onBrowserTabClosed?(tabId: string): void;
+  onOpenUrl?(url: string): void;
 }) {
   const [state, setState] = useState<PanelState>(() => loadPanelState(localStorage, session.id, tab));
   const [fullscreen, setFullscreen] = useState(false);
@@ -60,6 +96,9 @@ export function SidePanel({ session, sessions, clientId, tab, tabRequest, setTab
   const dragged = useRef<string | null>(null);
   const previousRequest = useRef(0);
   const previousImageRequest = useRef(0);
+  const previousUrlRequest = useRef(0);
+  const previousAgentEvent = useRef(0);
+  const [tabUrlRequests, setTabUrlRequests] = useState<Record<string, { url: string; requestId: number }>>({});
   const active = state.tabs.find(item => item.id === state.activeId)!;
   const current = useRef(state); current.current = state;
   useEffect(() => { let cancelled = false; void window.echora.projectRepository(session.cwd).then(repository => { if (!cancelled) setRepositoryAvailable(repository !== null); }).catch(cause => { if (!cancelled) setCloseError(String(cause)); }); return () => { cancelled = true; }; }, [session.cwd]);
@@ -119,7 +158,10 @@ export function SidePanel({ session, sessions, clientId, tab, tabRequest, setTab
       localStorage.removeItem(`echora.discussion.${id}`);
     }
     setFrozenTabWidth(strip.current?.firstElementChild?.getBoundingClientRect().width ?? null);
-    if (item.kind === 'browser') void window.echora.browserClose(item.id).catch(cause => setCloseError(String(cause)));
+    if (item.kind === 'browser') {
+      void window.echora.browserClose(item.id).catch(cause => setCloseError(String(cause)));
+      onBrowserTabClosed?.(item.id);
+    }
     if (item.kind === 'terminal') void window.echora.terminalClose(item.id).catch(cause => setCloseError(String(cause)));
     fileStates.current.delete(id);
     const next = closePanelTab(current.current, id);
@@ -168,6 +210,86 @@ export function SidePanel({ session, sessions, clientId, tab, tabRequest, setTab
     if (requestedFile.kind === 'file') openFile(requestedFile.path);
     else openTool('files');
   }, [requestedFile?.requestId]);
+  useEffect(() => {
+    if (!browserUrlRequest || browserUrlRequest.requestId === previousUrlRequest.current) return;
+    previousUrlRequest.current = browserUrlRequest.requestId;
+    const currentState = current.current;
+    const activeTab = currentState.tabs.find(entry => entry.id === currentState.activeId);
+    const matchingTab = currentState.tabs.find(entry => entry.kind === 'browser' && entry.url === browserUrlRequest.url);
+    const reusableTab = matchingTab
+      ?? (activeTab?.kind === 'browser' ? activeTab : null)
+      ?? currentState.tabs.find(entry => entry.kind === 'browser' && entry.url === null)
+      ?? currentState.tabs.find(entry => entry.kind === 'browser');
+    if (reusableTab) {
+      update({
+        tabs: currentState.tabs.map(entry =>
+          entry.id === reusableTab.id && entry.kind === 'browser'
+            ? { ...entry, url: browserUrlRequest.url }
+            : entry,
+        ),
+        activeId: reusableTab.id,
+      });
+      setTabUrlRequests(prev => ({
+        ...prev,
+        [reusableTab.id]: { url: browserUrlRequest.url, requestId: browserUrlRequest.requestId },
+      }));
+    } else {
+      const created = { ...newPanelTab('browser'), url: browserUrlRequest.url };
+      update({ tabs: [...currentState.tabs, created], activeId: created.id });
+      setTabUrlRequests(prev => ({
+        ...prev,
+        [created.id]: { url: browserUrlRequest.url, requestId: browserUrlRequest.requestId },
+      }));
+    }
+    setTab('browser');
+    setFrozenTabWidth(null);
+    onBrowserUrlRequestHandled?.(browserUrlRequest.requestId);
+  }, [browserUrlRequest]);
+  useEffect(() => {
+    if (!browserAgentEvent || browserAgentEvent.eventId === previousAgentEvent.current) return;
+    previousAgentEvent.current = browserAgentEvent.eventId;
+    const currentState = current.current;
+    if (browserAgentEvent.kind === 'close') {
+      if (currentState.tabs.some(entry => entry.id === browserAgentEvent.tabId)) {
+        const next = closePanelTab(currentState, browserAgentEvent.tabId);
+        if (!next.tabs.length) {
+          const fallback = newPanelTab('browser');
+          update({ tabs: [fallback], activeId: fallback.id });
+        } else {
+          update(next);
+          setTab(next.tabs.find(entry => entry.id === next.activeId)!.kind);
+        }
+      }
+      onBrowserAgentEventHandled?.(browserAgentEvent.eventId);
+      return;
+    }
+    const existing = currentState.tabs.find(entry => entry.id === browserAgentEvent.tabId);
+    if (existing && existing.kind === 'browser') {
+      update({
+        tabs: currentState.tabs.map(entry =>
+          entry.id === browserAgentEvent.tabId && entry.kind === 'browser'
+            ? {
+                ...entry,
+                title: browserAgentEvent.title || entry.title,
+                url: browserAgentEvent.url ?? entry.url,
+              }
+            : entry,
+        ),
+        activeId: existing.id,
+      });
+    } else {
+      const created = {
+        id: browserAgentEvent.tabId,
+        kind: 'browser' as const,
+        title: browserAgentEvent.title || browserAgentEvent.url || '新标签页',
+        url: browserAgentEvent.url ?? null,
+      };
+      update({ tabs: [...currentState.tabs, created], activeId: created.id });
+    }
+    setTab('browser');
+    setFrozenTabWidth(null);
+    onBrowserAgentEventHandled?.(browserAgentEvent.eventId);
+  }, [browserAgentEvent]);
   useEffect(() => { strip.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }, [state.activeId, state.tabs.length]);
   useEffect(() => {
     if (!tabMenu) return;
@@ -248,11 +370,27 @@ export function SidePanel({ session, sessions, clientId, tab, tabRequest, setTab
             />
           )}
           {item.kind === 'side' && session.kind !== 'draft' && <SideChat tabId={item.id} session={session} sessions={sessions} clientId={clientId} refreshSessions={refreshSessions}
-            onHasMessages={() => sideMessages.current.add(item.id)} onDiscard={() => close(item.id, true)} />}
-          {item.kind === 'browser' && <BrowserPanel tabId={item.id} sessionId={session.id} sessionCwd={session.cwd} initialUrl={item.url} visible={state.activeId === item.id && browserVisible && !tabMenu} onUpdate={(title, url) => updateBrowser(item.id, title, url)}
-            offersChanges={repositoryAvailable && !state.tabs.some(entry => entry.kind === 'diff')}
-            sideChatAvailable={session.kind !== 'draft'}
-            openTool={kind => openTool(kind, item.id)} />}
+            onHasMessages={() => sideMessages.current.add(item.id)} onDiscard={() => close(item.id, true)} onOpenUrl={onOpenUrl} />}
+          {item.kind === 'browser' && (
+            <BrowserView
+              tabId={item.id}
+              sessionId={session.id}
+              sessionCwd={session.cwd}
+              initialUrl={item.url}
+              visible={state.activeId === item.id && browserVisible && !tabMenu}
+              mode="side"
+              modelUrls={modelUrls}
+              requestedUrl={tabUrlRequests[item.id] ?? null}
+              onUrlRequestHandled={requestId => {
+                setTabUrlRequests(prev => prev[item.id]?.requestId === requestId ? Object.fromEntries(Object.entries(prev).filter(([key]) => key !== item.id)) : prev);
+              }}
+              onOpenFullscreen={onOpenBrowserFullscreen}
+              onUpdate={(title, url) => updateBrowser(item.id, title, url)}
+              offersChanges={repositoryAvailable && !state.tabs.some(entry => entry.kind === 'diff')}
+              sideChatAvailable={session.kind !== 'draft'}
+              openTool={kind => openTool(kind, item.id)}
+            />
+          )}
           {item.kind === 'image' && (
             <PanelImageTab
               imageId={item.imageId}
@@ -374,8 +512,8 @@ function isMissingSession(error: unknown): boolean {
 function PanelError({ error, retry }: { error: string; retry?: () => void }) {
   return <div className="panel-error" role="alert"><p>{error}</p>{retry && <button className="secondary-button" onClick={retry}><Icon name="settings-refresh" size={13} />重试</button>}</div>;
 }
-function SideChat({ tabId, session, sessions, clientId, refreshSessions, onHasMessages, onDiscard }: {
-  tabId: string; session: SessionRecord; sessions: SessionRecord[]; clientId: string; refreshSessions(): Promise<void>; onHasMessages(): void; onDiscard(): void;
+function SideChat({ tabId, session, sessions, clientId, refreshSessions, onHasMessages, onDiscard, onOpenUrl }: {
+  tabId: string; session: SessionRecord; sessions: SessionRecord[]; clientId: string; refreshSessions(): Promise<void>; onHasMessages(): void; onDiscard(): void; onOpenUrl?(url: string): void;
 }) {
   const parentId = session.kind === 'orchestrator' ? session.id : session.parentSessionId;
   const [selected, setSelected] = useState<string | null>(() => localStorage.getItem(`echora.discussion.${tabId}`));
@@ -413,7 +551,7 @@ function SideChat({ tabId, session, sessions, clientId, refreshSessions, onHasMe
   }
   return <div className="side-chat">
     {error && !discussion ? <PanelError error={error} retry={() => selected ? createReplacement() : void create()} /> : discussion
-      ? <Discussion key={discussion.id} session={discussion} clientId={clientId} onNew={create} onHasMessages={onHasMessages} />
+      ? <Discussion key={discussion.id} session={discussion} clientId={clientId} onNew={create} onHasMessages={onHasMessages} onOpenUrl={onOpenUrl} />
       : selected ? <div className="center-hint"><p>此侧边聊天已不存在。</p><button onClick={createReplacement}>新建侧边聊天</button><button onClick={onDiscard}>关闭标签</button></div>
         : <div className="center-hint"><LoaderCircle className="spin" size={16} />正在打开侧边聊天…</div>}
   </div>;
@@ -423,11 +561,13 @@ function Discussion({
   clientId,
   onNew,
   onHasMessages,
+  onOpenUrl,
 }: {
   session: SessionRecord;
   clientId: string;
   onNew(): Promise<void>;
   onHasMessages(): void;
+  onOpenUrl?(url: string): void;
 }) {
   const feed = useSession(session.id);
   useEffect(() => { if (feed.entries.length) onHasMessages(); }, [feed.entries.length]);
@@ -444,7 +584,7 @@ function Discussion({
           retry={feed.reconnect}
         />
       )}
-      {!feed.loading && feed.entries.length === 0 ? <div className="side-chat-landing"><div><Icon name="side-chat" size={32} /><h3>侧边聊天</h3><p>侧边聊天使用独立上下文。</p></div></div> : <Conversation entries={feed.entries} loading={feed.loading} runningTaskId={runningTaskId(feed.tasks)} sessionId={session.id} sessionCwd={session.cwd} label="讨论" />}
+      {!feed.loading && feed.entries.length === 0 ? <div className="side-chat-landing"><div><Icon name="side-chat" size={32} /><h3>侧边聊天</h3><p>侧边聊天使用独立上下文。</p></div></div> : <Conversation entries={feed.entries} loading={feed.loading} runningTaskId={runningTaskId(feed.tasks)} sessionId={session.id} sessionCwd={session.cwd} label="讨论" onOpenUrl={onOpenUrl} />}
       {feed.entries.length > 0 && <details className="handoff">
         <summary>
           <Send size={12} />
@@ -497,196 +637,4 @@ function Discussion({
       />
     </>
   );
-}
-interface BrowserVisit { url: string; title: string; visits: number }
-function browserVisits(): BrowserVisit[] {
-  const raw = localStorage.getItem('echora.browser.visits');
-  if (!raw) return [];
-  let value: unknown;
-  try { value = JSON.parse(raw); } catch { return []; }
-  return Array.isArray(value) ? value.filter((entry): entry is BrowserVisit => typeof entry === 'object' && entry !== null
-    && typeof entry.url === 'string' && typeof entry.title === 'string' && typeof entry.visits === 'number') : [];
-}
-function BrowserPanel({ tabId, sessionId, sessionCwd, initialUrl, visible, onUpdate, openTool, offersChanges, sideChatAvailable }: {
-  tabId: string; sessionId: string; sessionCwd: string; initialUrl: string | null; visible: boolean; onUpdate(title: string, url: string): void;
-  openTool(kind: Exclude<PanelTab, 'image'>): void; offersChanges: boolean; sideChatAvailable: boolean;
-}) {
-  const viewer = useImageViewer();
-  const [address, setAddress] = useState('');
-  const [state, setState] = useState<BrowserState | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [menu, setMenu] = useState<'options' | 'downloads' | 'clear' | null>(null);
-  const [downloads, setDownloads] = useState<BrowserDownload[]>([]);
-  const [zoom, setZoom] = useState(1);
-  const [findResult, setFindResult] = useState({ matches: 0, activeMatch: 0 });
-  const [sites, setSites] = useState(browserVisits);
-  const [find, setFind] = useState<string | null>(null);
-  const surface = useRef<HTMLDivElement>(null);
-  const input = useRef<HTMLInputElement>(null);
-  const callback = useRef(onUpdate); callback.current = onUpdate;
-  const lastVisit = useRef(initialUrl);
-  function bounds(): BrowserBounds {
-    const rect = surface.current!.getBoundingClientRect();
-    return { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) };
-  }
-  const apply = useCallback((next: BrowserState) => {
-    if (next.tabId !== tabId) return;
-    setState(next); setAddress(next.url); setError(next.error ?? null);
-    callback.current(next.title || next.url || '新标签页', next.url);
-    if (!next.error && /^https?:/.test(next.url)) {
-      const visits = browserVisits();
-      const existing = visits.find(item => item.url === next.url);
-      const updated = [{ url: next.url, title: next.title || next.url, visits: (existing?.visits ?? 0) + (lastVisit.current === next.url ? 0 : 1) }, ...visits.filter(item => item.url !== next.url)].slice(0, 40);
-      localStorage.setItem('echora.browser.visits', JSON.stringify(updated)); setSites(updated); lastVisit.current = next.url;
-    }
-  }, [tabId]);
-  useEffect(() => { if (visible && !state?.url) input.current?.focus(); }, [visible]);
-  useEffect(() => window.echora.onBrowserState(apply), [apply]);
-  useEffect(() => { void window.echora.browserDownloads().then(setDownloads).catch(cause => setError(String(cause))); return window.echora.onBrowserDownloads(setDownloads); }, []);
-  useEffect(() => {
-    let cancelled = false;
-    void window.echora.browserGetState(tabId).then(next => {
-      if (cancelled) return;
-      if (next) apply(next);
-      else if (visible && initialUrl) void navigate(initialUrl);
-    }).catch(cause => { if (!cancelled) setError(String(cause)); });
-    return () => { cancelled = true; };
-  }, [tabId, visible, apply]);
-  useEffect(() => {
-    if (!visible || menu || !state?.url) {
-      void window.echora.browserSetBounds(tabId, sessionId, null).catch(cause => setError(String(cause))); return;
-    }
-    const observer = new ResizeObserver(() => { void window.echora.browserSetBounds(tabId, sessionId, bounds()).catch(cause => setError(String(cause))); });
-    observer.observe(surface.current!);
-    void window.echora.browserSetBounds(tabId, sessionId, bounds()).catch(cause => setError(String(cause)));
-    return () => { observer.disconnect(); void window.echora.browserSetBounds(tabId, sessionId, null).catch(cause => setError(String(cause))); };
-  }, [tabId, sessionId, visible, menu, state?.url, find !== null]);
-  useEffect(() => {
-    if (!visible) return;
-    const keys = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'l') { event.preventDefault(); input.current?.focus(); input.current?.select(); }
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'r') { event.preventDefault(); if (state?.url) void action('reload'); }
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') { event.preventDefault(); setFind(''); }
-      if (event.key === 'Escape') {
-        setMenu(null);
-        if (find !== null) {
-          setFind(null);
-          void window.echora.browserStopFind(tabId).catch(cause => setError(String(cause)));
-        }
-      }
-    };
-    document.addEventListener('keydown', keys);
-    return () => document.removeEventListener('keydown', keys);
-  }, [visible, state, find, tabId]);
-  useEffect(() => {
-    if (!menu) return;
-    const close = (event: PointerEvent) => { if (!(event.target as Element).closest('.browser-menu, .browser-action')) setMenu(null); };
-    document.addEventListener('pointerdown', close); return () => document.removeEventListener('pointerdown', close);
-  }, [menu]);
-  async function navigate(value = address) {
-    setError(null); setMenu(null);
-    const text = value.trim();
-    if (!text) return;
-    const url = /^https?:\/\//i.test(text) ? text : /^(localhost|[\w.-]+\.[a-z]{2,}|127\.0\.0\.1)([:/]|$)/i.test(text)
-      ? `${/^(localhost|127\.0\.0\.1)/.test(text) ? 'http' : 'https'}://${text}` : `https://www.google.com/search?q=${encodeURIComponent(text)}`;
-    try { apply(await window.echora.browserNavigate({ tabId, sessionId, url, bounds: bounds() })); input.current?.blur(); }
-    catch (cause) { setError(String(cause)); }
-  }
-  async function action(value: 'back' | 'forward' | 'reload') {
-    setError(null);
-    try { apply(await window.echora.browserAction(tabId, value)); } catch (cause) { setError(String(cause)); }
-  }
-  async function changeZoom(next: number) {
-    try { setZoom(await window.echora.browserZoom(tabId, Math.min(5, Math.max(.25, next)))); }
-    catch (cause) { setError(String(cause)); }
-  }
-  async function findText(text: string, forward: boolean, findNext: boolean) {
-    try { setFindResult(await window.echora.browserFind(tabId, text, forward, findNext)); }
-    catch (cause) { setError(String(cause)); }
-  }
-  const tools: Array<{ kind: Exclude<PanelTab, 'image'>; label: string; icon: string; shortcut: string }> = [
-    ...(offersChanges ? [{ kind: 'diff' as const, label: '变更', icon: 'browser-tool-review', shortcut: '⌃⇧G' }] : []),
-    { kind: 'terminal', label: '终端', icon: 'browser-tool-terminal', shortcut: '⌃`' },
-    ...(sideChatAvailable ? [{ kind: 'side' as const, label: '侧边聊天', icon: 'browser-tool-side-chat', shortcut: '⌥⌘S' }] : []),
-  ];
-  return <div className="browser-panel">
-    <form className="browser-toolbar" onSubmit={event => { event.preventDefault(); void navigate(); }}>
-      <div className="browser-navigation" role="group" aria-label="导航">
-        <button type="button" aria-label="浏览器后退" disabled={!state?.canGoBack} onClick={() => void action('back')}><Icon name="browser-back" /></button>
-        <button type="button" aria-label="浏览器前进" disabled={!state?.canGoForward} onClick={() => void action('forward')}><Icon name="browser-forward" /></button><i />
-        <button type="button" aria-label="刷新网页" disabled={!state?.url} onClick={() => void action('reload')}><Icon name="browser-reload" /></button>
-      </div>
-      <label className="browser-address"><input ref={input} aria-label="浏览器地址" value={address} onFocus={event => event.currentTarget.select()} onChange={event => setAddress(event.target.value)} placeholder="搜索或输入网址" />{!address && <span className="browser-address-placeholder" aria-hidden="true">搜索或输入网址</span>}</label>
-      <button type="button" className="browser-action" aria-label="下载" aria-expanded={menu === 'downloads'} onClick={() => setMenu(value => value === 'downloads' ? null : 'downloads')}><Icon name="browser-downloads" /></button>
-      <button type="button" className="browser-action browser-options" aria-label="浏览器选项" aria-expanded={menu === 'options'} onClick={() => setMenu(value => value === 'options' ? null : 'options')}><Icon name="browser-more" /></button>
-      {menu && <div className="browser-menu" role="menu" aria-label={menu === 'downloads' ? '下载' : '浏览器选项'}>
-        {menu === 'downloads' ? <div className="browser-download-list"><h3>下载</h3>{downloads.length === 0 ? <div className="browser-download-empty"><Icon name="browser-downloads" size={32} /><h4>暂无下载内容</h4><p>从内置浏览器下载的文件将显示在此处</p></div> : downloads.map(download => <div className="browser-download" key={download.id}>
-          <button type="button" disabled={download.state !== 'completed'} aria-label={`打开 ${download.filename}`} onClick={() => void window.echora.openPath(download.path).catch(cause => setError(String(cause)))}><span>{download.filename}</span><small>{download.state === 'completed' ? '已下载' : download.state === 'progressing' ? `${download.totalBytes ? Math.round(download.receivedBytes / download.totalBytes * 100) + '%' : '正在开始'}` : '下载未成功'}</small></button>
-          <button type="button" aria-label="在访达中显示" disabled={!download.path} onClick={() => void window.echora.revealPath(download.path).catch(cause => setError(String(cause)))}><Icon name="folder" /></button><button type="button" aria-label="从列表中移除" onClick={() => void window.echora.browserRemoveDownload(download.id).catch(cause => setError(String(cause)))}><Icon name="browser-dismiss" /></button>
-        </div>)}</div> : menu === 'clear' ? <>
-          <button type="button" role="menuitem" onClick={() => { void window.echora.browserClearData('cookies').catch(cause => setError(String(cause))); setMenu(null); }}>清除 Cookie</button>
-          <button type="button" role="menuitem" onClick={() => { void window.echora.browserClearData('cache').catch(cause => setError(String(cause))); setMenu(null); }}>清除缓存</button>
-          <button type="button" role="menuitem" onClick={() => { void window.echora.browserClearData('downloads').catch(cause => setError(String(cause))); setMenu(null); }}>删除下载历史记录</button>
-        </> : <>
-
-          <button type="button" role="menuitem" disabled={!state?.url} onClick={() => { setFind(''); setMenu(null); }}>在页面中查找</button>
-          <button type="button" role="menuitem" disabled={!state?.url} onClick={() => { void window.echora.browserPrint(tabId).catch(cause => setError(String(cause))); setMenu(null); }}>打印</button>
-          <hr />
-          <div className="browser-zoom"><span>缩放</span><button type="button" aria-label="缩小" disabled={!state?.url} onClick={() => void changeZoom(zoom - .1)}><Icon name="browser-zoom-out" /></button><span>{Math.round(zoom * 100)}%</span><button type="button" aria-label="放大" disabled={!state?.url} onClick={() => void changeZoom(zoom + .1)}><Icon name="browser-zoom-in" /></button><button type="button" disabled={!state?.url} onClick={() => void changeZoom(1)}>重置</button></div>
-          <hr />
-          <button
-            type="button"
-            role="menuitem"
-            disabled={!state?.url}
-            onClick={() => {
-              setMenu(null);
-              void (async () => {
-                try {
-                  const shot = await window.echora.browserCapture(tabId);
-                  const metadata: ImageSourceMetadata = {
-                    origin: 'browser',
-                    device: defaultLocalDeviceMetadata(),
-                    cwd: sessionCwd || null,
-                    worktree: null,
-                    path: shot.url || null,
-                    sourceUrl: shot.url || null,
-                  };
-                  viewer.open({
-                    id: `browser-shot-${Date.now()}-${crypto.randomUUID().slice(0, 6)}`,
-                    sessionId: sessionId.startsWith('draft:') ? null : sessionId,
-                    name: shot.fileName,
-                    mimeType: shot.mimeType,
-                    src: shot.dataUrl,
-                    baseSrc: shot.dataUrl,
-                    annotations: [],
-                    comments: [],
-                    metadata,
-                  });
-                } catch (cause) {
-                  setError(String(cause));
-                }
-              })();
-            }}
-          >截取屏幕截图</button><hr />
-          <button type="button" role="menuitem" onClick={() => setMenu('downloads')}>下载</button>
-          <button type="button" role="menuitem" onClick={() => setMenu('clear')}>清除浏览数据<Icon name="browser-chevron-right" /></button>
-        </>}
-
-      </div>}
-    </form>
-    {find !== null && <form className="browser-find" onSubmit={event => { event.preventDefault(); void findText(find, true, false); }}>
-      <input autoFocus aria-label="在页面中查找" value={find} onChange={event => { setFind(event.target.value); void findText(event.target.value, true, true); }} />
-      <span>{findResult.activeMatch}/{findResult.matches}</span><button type="button" aria-label="上一个结果" onClick={() => void findText(find ?? '', false, false)}><Icon name="find-previous" /></button><button type="submit" aria-label="下一个匹配"><Icon name="chevron-down" /></button><button type="button" aria-label="关闭查找" onClick={() => { setFind(null); void window.echora.browserStopFind(tabId).catch(cause => setError(String(cause))); }}><Icon name="close-dialog" /></button>
-    </form>}
-    {error && <PanelError error={error} retry={() => void action('reload')} />}
-    <div className="browser-surface" ref={surface}>
-      {!state?.url && <div className="browser-new-page"><div className="browser-new-content">
-        <section><h3>工具</h3><div className="browser-tool-grid">{tools.map(tool => <button key={tool.kind} onClick={() => openTool(tool.kind)} aria-label={tool.label}><Icon name={tool.icon} /><span>{tool.label}</span><kbd>{tool.shortcut}</kbd></button>)}</div></section>
-        {sites.length > 0 && <section><h3>推荐</h3><div className="browser-sites">{sites.slice().sort((a,b) => b.visits - a.visits).slice(0, 6).map(site => <div className="browser-site" key={site.url}>
-          <button aria-label={site.title} onClick={() => void navigate(site.url)}><Icon name="browser-site-globe" size={32} /><span className="truncate">{site.title}</span></button>
-          <button className="browser-site-dismiss" aria-label={`忽略 ${site.title}`} onClick={() => { const updated = sites.filter(entry => entry.url !== site.url); setSites(updated); localStorage.setItem('echora.browser.visits', JSON.stringify(updated)); }}><Icon name="browser-dismiss" /></button>
-        </div>)}</div></section>}
-      </div></div>}
-    </div>
-  </div>;
 }

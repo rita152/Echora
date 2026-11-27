@@ -214,6 +214,7 @@ export const Conversation = memo(function Conversation({
   sessionCwd,
   readOnly = false,
   label = '主会话',
+  onOpenUrl,
 }: {
   entries: TranscriptEntry[];
   loading: boolean;
@@ -222,6 +223,7 @@ export const Conversation = memo(function Conversation({
   sessionCwd?: string;
   readOnly?: boolean;
   label?: string;
+  onOpenUrl?(url: string): void;
 }) {
   const viewer = useImageViewer();
   const scroll = useRef<HTMLDivElement>(null);
@@ -511,6 +513,13 @@ export const Conversation = memo(function Conversation({
                     text={entry.text}
                     sessionId={sessionId ?? null}
                     workspaceCwd={sessionCwd}
+                    onActivateLink={onOpenUrl
+                      ? (href) => {
+                          if (/^https?:\/\//i.test(href)) {
+                            onOpenUrl(href);
+                          }
+                        }
+                      : undefined}
                   />
                 </article>
               );

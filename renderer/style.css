@@ -203,13 +203,13 @@ button svg {
 .app.sidebar-hidden.panel-open {
   grid-template-columns: var(--navigation-rail-width) 0 0 minmax(384px, 1fr) 0 var(--panel-width, minmax(320px, 30vw));
 }
-.app:is(.page-tasks, .page-custom, .page-pullRequests, .page-files) > .sidebar,
-.app:is(.page-tasks, .page-custom, .page-pullRequests, .page-files) > .left-handle {
+.app:is(.page-tasks, .page-custom, .page-pullRequests, .page-files, .page-browser) > .sidebar,
+.app:is(.page-tasks, .page-custom, .page-pullRequests, .page-files, .page-browser) > .left-handle {
   visibility: hidden;
   pointer-events: none;
   transition: none;
 }
-.app:is(.page-tasks, .page-custom, .page-pullRequests, .page-files) > .workspace {
+.app:is(.page-tasks, .page-custom, .page-pullRequests, .page-files, .page-browser) > .workspace {
   grid-column: 2 / -1;
 }
 @keyframes panel-content-enter {
@@ -229,7 +229,9 @@ button svg {
 .cr-list-pane > *,
 .cr-detail-pane > *,
 .file-page-sidebar > *,
-.file-page-main > * {
+.file-page-main > *,
+.browser-page-sidebar > *,
+.browser-page-main > * {
   animation: panel-content-enter 160ms cubic-bezier(.22, 1, .36, 1);
 }
 .titlebar {

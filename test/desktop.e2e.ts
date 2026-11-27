@@ -2142,3 +2142,227 @@ test('desktop syncs GitHub issues and PRs via Direct API, tracks Issue-to-PR ses
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('built-in browser standalone workspace, inline model URLs, fullscreen jump, Chrome cookie import, and agent CDP control', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'echora-browser-e2e-'));
+  const cwd = join(root, 'workspace');
+  const dataDir = join(root, 'data');
+  const agentDir = join(root, 'agent');
+  await mkdir(cwd, { recursive: true });
+  await mkdir(agentDir, { recursive: true });
+  const model = await startLocalModel();
+  await writeFile(join(agentDir, 'models.json'), JSON.stringify(modelConfiguration(model.baseUrl), null, 2));
+  await writeFile(join(agentDir, 'settings.json'), JSON.stringify({
+    defaultProvider: 'echora-test', defaultModel: 'test',
+  }, null, 2));
+
+  const webServer = createServer((request, response) => {
+    const pathname = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
+    if (pathname === '/secondary') {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      response.end('<!doctype html><html><head><title>Secondary Page</title></head><body><h1>Secondary Target</h1></body></html>');
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html>
+      <html>
+        <head><title>Interactive CDP Fixture</title></head>
+        <body style="margin:0;padding:16px;min-height:2400px;">
+          <h1>Browser CDP Lab</h1>
+          <label for="query">Search query</label>
+          <input id="query" aria-label="Search query" type="text" value="" />
+          <button id="apply-btn" type="button" onclick="document.getElementById('status').textContent = 'Applied: ' + document.getElementById('query').value">Apply</button>
+          <div id="status">Idle</div>
+        </body>
+      </html>`);
+  });
+  await new Promise<void>((resolveListen, rejectListen) => {
+    webServer.once('error', rejectListen);
+    webServer.listen(0, '127.0.0.1', resolveListen);
+  });
+  const webAddress = webServer.address();
+  if (!webAddress || typeof webAddress === 'string') throw new Error('Expected TCP address');
+  const primaryUrl = `http://127.0.0.1:${webAddress.port}/`;
+  const secondaryUrl = `http://127.0.0.1:${webAddress.port}/secondary`;
+
+  let desktop: ElectronApplication | undefined;
+  try {
+    const app = await _electron.launch({
+      args: [resolve('.')],
+      env: isolatedEnvironment({
+        ECHORA_DATA_DIR: dataDir,
+        ECHORA_AGENT_DIR: agentDir,
+        ECHORA_USER_DATA_DIR: join(root, 'desktop'),
+      }),
+    });
+    desktop = app;
+    const page = await app.firstWindow();
+    const pageErrors: string[] = [];
+    page.on('pageerror', error => pageErrors.push(error.message));
+    page.on('console', message => {
+      if (/same key|unique.*key|duplicate key|Minified React error/i.test(message.text())) pageErrors.push(message.text());
+    });
+    await expect.poll(async () => page.evaluate(() => typeof window.echora)).toBe('object');
+    await page.getByRole('button', { name: '新建会话', exact: true }).waitFor();
+
+    await page.evaluate(preferences => {
+      localStorage.setItem('echora.sidebar.v1', JSON.stringify(preferences));
+    }, addSidebarProject(defaultSidebarPreferences(), cwd, 'BrowserLab'));
+    await page.reload();
+    await page.locator('.home-page').waitFor();
+    await page.getByRole('button', { name: 'BrowserLab', exact: true }).click();
+
+    // 1. Model outputs URLs -> side panel browser auto-inlines latest URL, and clicking another link opens it in side panel.
+    model.enqueue({
+      type: 'text',
+      text: `预览地址如下：\n- [主页面](${primaryUrl})\n- [次页面](${secondaryUrl})`,
+    });
+    await page.locator('.home-page').getByLabel('消息输入', { exact: true }).fill('Show me preview links');
+    await page.locator('.home-page').getByRole('button', { name: '发送消息', exact: true }).click();
+    await expect(page.getByLabel('主会话消息')).toContainText('预览地址如下');
+
+    const activeSideBrowser = page.locator('.side-panel .panel-tool-content:not([hidden])');
+    await expect(activeSideBrowser.getByLabel('浏览器地址', { exact: true })).toHaveValue(secondaryUrl, { timeout: 15_000 });
+    await expect(activeSideBrowser.getByLabel('模型输出的网址', { exact: true })).toBeVisible();
+
+    // Clicking a link in the assistant message opens it inline in the side panel browser.
+    await page.getByLabel('主会话消息').getByRole('link', { name: '主页面', exact: true }).click();
+    await expect(activeSideBrowser.getByLabel('浏览器地址', { exact: true })).toHaveValue(primaryUrl, { timeout: 15_000 });
+
+    // 2. Fullscreen preview button in SidePanel browser jumps to standalone Browser functional area preserving the live page.
+    await activeSideBrowser.getByRole('button', { name: '全屏预览', exact: true }).click();
+    await expect(page.locator('.browser-page')).toBeVisible();
+    await expect(page.locator('.browser-page-main .browser-page-tab-pane:not([hidden])').getByLabel('浏览器地址', { exact: true })).toHaveValue(primaryUrl);
+    await expect(page.locator('.browser-page-sidebar')).toContainText('Interactive CDP Fixture');
+    await expect(page.locator('.browser-page-sidebar')).toContainText('模型输出的网址');
+
+    // 3. Chrome Cookie import via pasted Netscape/JSON and Chrome Extension loopback bridge.
+    const activePageBrowser = page.locator('.browser-page-main .browser-page-tab-pane:not([hidden])');
+    await activePageBrowser.getByRole('button', { name: '浏览器选项', exact: true }).click();
+    const importMenuItem = activePageBrowser.getByRole('menuitem', { name: '导入 Chrome Cookie…', exact: true });
+    await expect(importMenuItem).toBeVisible();
+    const menuItemBox = await importMenuItem.boundingBox();
+    expect(menuItemBox).toBeTruthy();
+    expect(menuItemBox!.width).toBeGreaterThanOrEqual(180);
+    expect(menuItemBox!.height).toBeLessThanOrEqual(36);
+    await importMenuItem.click();
+    const cookieDialog = page.getByRole('dialog', { name: '导入 Chrome Cookie', exact: true });
+    await expect(cookieDialog).toBeVisible();
+    await expect(cookieDialog.getByRole('tab', { name: '一键导入 Chrome', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await cookieDialog.getByRole('tab', { name: '导出文件 / 粘贴', exact: true }).click();
+
+    const futureExpiry = Math.floor(Date.now() / 1000) + 7200;
+    await cookieDialog.getByLabel('Cookie 文本内容', { exact: true }).fill(JSON.stringify([
+      {
+        name: 'imported_session',
+        value: 'token-xyz',
+        domain: '127.0.0.1',
+        path: '/',
+        secure: false,
+        httpOnly: true,
+        sameSite: 'lax',
+        expirationDate: futureExpiry,
+        hostOnly: true,
+      },
+    ]));
+    await cookieDialog.getByRole('button', { name: '导入粘贴内容', exact: true }).click();
+    await expect(cookieDialog).toContainText('已导入 1 条 Cookie');
+
+    const storedCookies = await app.evaluate(async ({ session }, url) =>
+      session.fromPartition('persist:echora-browser').cookies.get({ url }), primaryUrl);
+    expect(storedCookies.some(cookie => cookie.name === 'imported_session' && cookie.value === 'token-xyz' && cookie.httpOnly === true)).toBe(true);
+
+    // Test Chrome Bridge Extension loopback endpoint while dialog is open.
+    await cookieDialog.getByRole('tab', { name: 'Chrome 桥接扩展', exact: true }).click();
+    const bridgeInfo = await page.evaluate(() => window.echora.browserCookieBridgeInfo());
+    expect(bridgeInfo.running).toBe(true);
+    expect(bridgeInfo.url).toBeTruthy();
+    expect(bridgeInfo.token).toBeTruthy();
+    const bridgeRes = await fetch(`${bridgeInfo.url}/import`, {
+      method: 'POST',
+      headers: {
+        origin: 'chrome-extension://echoratestbridgeext',
+        authorization: `Bearer ${bridgeInfo.token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        cookies: [{
+          name: 'chrome_ext_cookie',
+          value: 'ext-777',
+          domain: '127.0.0.1',
+          path: '/',
+          secure: false,
+          httpOnly: false,
+          expirationDate: futureExpiry,
+          hostOnly: true,
+        }],
+      }),
+    });
+    expect(bridgeRes.status).toBe(200);
+    await expect.poll(async () => desktop!.evaluate(async ({ session }, url) =>
+      (await session.fromPartition('persist:echora-browser').cookies.get({ url }))
+        .some(cookie => cookie.name === 'chrome_ext_cookie' && cookie.value === 'ext-777'), primaryUrl)).toBe(true);
+    await cookieDialog.getByRole('button', { name: '关闭导入窗口', exact: true }).click();
+    await expect(cookieDialog).toHaveCount(0);
+
+    // Return to chat from standalone Browser page.
+    await page.getByRole('button', { name: '返回会话', exact: true }).click();
+    await expect(page.locator('.side-panel')).toBeVisible();
+
+    // Also verify navigating directly via NavigationRail "浏览器" button works and hovering a tab reveals close button.
+    await page.getByRole('navigation', { name: '应用导航', exact: true }).getByRole('button', { name: '浏览器', exact: true }).click();
+    await expect(page.locator('.browser-page')).toBeVisible();
+    const activeTopTab = page.locator('.browser-page-top-tab.active');
+    await activeTopTab.hover();
+    const closeTopTab = activeTopTab.locator('.browser-page-top-tab-close');
+    await expect(closeTopTab).toHaveCSS('opacity', '1');
+    await closeTopTab.click();
+    await expect(page.locator('.browser-page-main .browser-page-tab-pane:not([hidden])').getByLabel('浏览器地址', { exact: true })).toHaveValue('');
+    await page.getByRole('button', { name: '返回', exact: true }).click();
+    await expect(page.locator('.side-panel')).toBeVisible();
+
+    // 4. Agent CDP control: navigate -> accessibility tree -> type -> click -> scroll -> dom -> screenshot -> new_tab -> list_tabs.
+    model.enqueue(
+      { type: 'tool', name: 'browser', arguments: { action: 'navigate', url: primaryUrl } },
+      { type: 'tool', name: 'browser', arguments: { action: 'get_accessibility_tree' } },
+      { type: 'tool', name: 'browser', arguments: { action: 'type', selector: '#query', text: 'hello cdp', clear: true } },
+      { type: 'tool', name: 'browser', arguments: { action: 'click', selector: '#apply-btn' } },
+      { type: 'tool', name: 'browser', arguments: { action: 'scroll', direction: 'down', amount: 600 } },
+      { type: 'tool', name: 'browser', arguments: { action: 'get_dom', selector: '#status' } },
+      { type: 'tool', name: 'browser', arguments: { action: 'screenshot' } },
+      { type: 'tool', name: 'browser', arguments: { action: 'new_tab', url: secondaryUrl } },
+      { type: 'text', text: 'Completed CDP browser automation.' },
+    );
+    await page.locator('.workspace').getByLabel('消息输入', { exact: true }).fill('Drive the built-in browser via CDP');
+    await page.locator('.workspace').getByRole('button', { name: '发送消息', exact: true }).click();
+    await expect(page.getByLabel('主会话消息')).toContainText('Completed CDP browser automation.', { timeout: 30_000 });
+
+    // Confirm the model actually received AX tree, DOM with updated status, scroll > 0, and screenshot image!
+    const requestJson = JSON.stringify(model.requests);
+    expect(requestJson).toContain('Search query');
+    expect(requestJson).toContain('Applied: hello cdp');
+    expect(requestJson).toContain('Captured PNG screenshot');
+
+    // Confirm the agent's new_tab synced into the user's right side panel browser!
+    await expect(page.locator('.side-panel .panel-tool-content:not([hidden])').getByLabel('浏览器地址', { exact: true }))
+      .toHaveValue(secondaryUrl, { timeout: 10_000 });
+
+    expect(pageErrors).toEqual([]);
+  } finally {
+    await desktop?.close().catch(() => undefined);
+    try {
+      const serverJson = JSON.parse(await readFile(join(dataDir, 'server.json'), 'utf8')) as { url: string; token: string };
+      await fetch(`${serverJson.url}/shutdown`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${serverJson.token}` },
+        signal: AbortSignal.timeout(3_000),
+      });
+    } catch {
+      // Server may already be closed or never started.
+    }
+    await model.close().catch(() => undefined);
+    webServer.closeAllConnections();
+    await new Promise<void>(resolveClose => webServer.close(() => resolveClose()));
+    await rm(root, { recursive: true, force: true });
+  }
+});
