@@ -2,7 +2,6 @@ import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
 import type { SessionRecord } from './domain.js';
 
 export interface WorktreeWorkerToolOptions {
-  sessionId: string;
   sessionKind: SessionRecord['kind'];
   invoke: (args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
 }
@@ -82,6 +81,7 @@ export function createWorktreeWorkerToolDefinition(options: WorktreeWorkerToolOp
         return {
           content: [{ type: 'text', text: 'Error: worktree_worker is only available to orchestrator sessions.' }],
           details: { error: 'Forbidden' },
+          isError: true,
         };
       }
       const args = (params && typeof params === 'object' ? params : {}) as Record<string, unknown>;
@@ -96,6 +96,7 @@ export function createWorktreeWorkerToolDefinition(options: WorktreeWorkerToolOp
         return {
           content: [{ type: 'text', text: `Error: ${message}` }],
           details: { error: message },
+          isError: true,
         };
       }
     },

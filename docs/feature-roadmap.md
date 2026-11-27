@@ -25,7 +25,7 @@
 | 15 | Monitor 工具 | 未实现 | 内置 `monitor` 工具、行输出事件与持久事件队列 |
 | 16 | Orchestrator 与 worker | 未实现 | 已区分会话角色并强制 `worker` 只读；多 agent 编排与消息路由待实现 |
 | 17 | Web Search 工具 | 未实现 | 内置 `websearch` 工具及 DeepSeek、Codex、Claude Code 搜索适配 |
-| 18 | 远端 Device 与多设备运行 | 未实现 | SSH / Tailscale 远程接入、自动安装与多设备协同 |
+| 18 | 远端 Device 与多设备运行 | 未实现 | SSH / Tailscale 自动接入、远程安装与多设备协同（手动远端端点与跨设备同步已随第 8 阶段提供） |
 | 19 | 手机客户端 | 未实现 | iOS / Android 配对连接、多端接续与进度查看 |
 
 ## 1. 本地 Server 与单 agent 基础

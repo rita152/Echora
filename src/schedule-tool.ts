@@ -7,17 +7,6 @@ import type {
 import { errorMessage } from './errors.js';
 import { describeScheduleRule, formatDateTimeInZone } from './schedule-expr.js';
 
-export type ScheduleToolAction =
-  | 'create'
-  | 'list'
-  | 'get'
-  | 'update'
-  | 'pause'
-  | 'resume'
-  | 'delete'
-  | 'run_now'
-  | 'history';
-
 export type ScheduleToolInvoker = (
   args: Record<string, unknown>,
   signal?: AbortSignal,
@@ -191,9 +180,7 @@ function formatScheduleToolResult(action: string, data: unknown): string {
 }
 
 export function createScheduleToolDefinition(options: {
-  sessionId: string;
   sessionKind: SessionRecord['kind'];
-  cwd: string;
   invoke: ScheduleToolInvoker;
 }): ToolDefinition {
   const allowTrigger = options.sessionKind === 'orchestrator';

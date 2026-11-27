@@ -9,8 +9,7 @@
     "storage"
   ],
   "host_permissions": [
-    "<all_urls>",
-    "http://127.0.0.1/*"
+    "<all_urls>"
   ],
   "action": {
     "default_title": "Echora Cookie Bridge",

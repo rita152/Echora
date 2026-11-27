@@ -437,21 +437,18 @@ export function SettingsPage({
                         description: '显示关联的 GitHub 仓库入口，Git 状态区块始终可见。',
                         checked: environmentShowRepository,
                         onChange: onEnvironmentShowRepositoryChange,
-                        unavailable: undefined,
                       },
                       {
                         label: '拉取请求',
                         description: '显示与当前会话关联的 Pull Request 及检查状态。',
                         checked: environmentShowPullRequest,
                         onChange: onEnvironmentShowPullRequestChange,
-                        unavailable: undefined,
                       },
                       {
                         label: '外部编辑器',
                         description: '显示编辑器视图与外部编辑器打开方式选择器。',
                         checked: environmentShowEditor,
                         onChange: onEnvironmentShowEditorChange,
-                        unavailable: undefined,
                       },
                     ].map((item) => (
                       <SettingsRow key={item.label} label={item.label} description={item.description}>
@@ -462,7 +459,6 @@ export function SettingsPage({
                           aria-label={item.label}
                           aria-checked={item.checked}
                           disabled={!item.onChange}
-                          title={item.unavailable}
                           onClick={() => item.onChange?.(!item.checked)}
                         />
                       </SettingsRow>

@@ -1185,63 +1185,40 @@ export class CustomResourceService {
       const destDir = join(targetRoot, folderName);
       const now = new Date().toISOString();
 
-      if (options.subpath?.trim()) {
-        const tempDir = await mkdtemp(join(tmpdir(), 'echora-skill-git-'));
-        try {
-          await runGit(['clone', '--depth', '1', cloneUrl, tempDir]);
-          const subDir = resolve(tempDir, options.subpath.trim());
-          if (!isUnderDir(subDir, tempDir) || !existsSync(subDir)) {
-            throw new HttpError(400, `Subpath "${options.subpath}" not found in repository`);
-          }
-          const discovered = loadSkillsFromDir({ dir: subDir, source: 'import' });
-          if (discovered.skills.length === 0) {
-            throw new HttpError(400, `No valid skills found under "${options.subpath}" in repository`);
-          }
-          await rm(destDir, { recursive: true, force: true });
-          await cp(subDir, destDir, {
-            recursive: true,
-            force: true,
-            filter: (src) => basename(src) !== '.git' && basename(src) !== 'node_modules',
-          });
-          await atomicWriteFile(
-            join(destDir, SKILL_SOURCE_META_FILE),
-            `${JSON.stringify({
-              sourceType: 'git',
-              source: cloneUrl,
-              subpath: options.subpath.trim(),
-              importedAt: now,
-              updatedAt: now,
-            } satisfies SkillSourceMeta, null, 2)}\n`,
-          );
-          const reloaded = loadSkillsFromDir({ dir: destDir, source: 'import' });
-          imported.push(...reloaded.skills.map((s) => s.filePath));
-        } finally {
-          await rm(tempDir, { recursive: true, force: true });
+      const subpath = options.subpath?.trim();
+      const tempDir = await mkdtemp(join(tmpdir(), 'echora-skill-git-'));
+      try {
+        await runGit(['clone', '--depth', '1', cloneUrl, tempDir]);
+        const subDir = subpath ? resolve(tempDir, subpath) : tempDir;
+        if (subpath && (!isUnderDir(subDir, tempDir) || !existsSync(subDir))) {
+          throw new HttpError(400, `Subpath "${subpath}" not found in repository`);
         }
-      } else {
-        const tempDir = await mkdtemp(join(tmpdir(), 'echora-skill-git-'));
-        try {
-          await runGit(['clone', '--depth', '1', cloneUrl, tempDir]);
-          const discovered = loadSkillsFromDir({ dir: tempDir, source: 'import' });
-          if (discovered.skills.length === 0) {
-            throw new HttpError(400, `Repository does not contain any valid skills (SKILL.md or .md)`);
-          }
-          await rm(destDir, { recursive: true, force: true });
-          await cp(tempDir, destDir, { recursive: true, force: true });
-          await atomicWriteFile(
-            join(destDir, SKILL_SOURCE_META_FILE),
-            `${JSON.stringify({
-              sourceType: 'git',
-              source: cloneUrl,
-              importedAt: now,
-              updatedAt: now,
-            } satisfies SkillSourceMeta, null, 2)}\n`,
-          );
-          const reloaded = loadSkillsFromDir({ dir: destDir, source: 'import' });
-          imported.push(...reloaded.skills.map((s) => s.filePath));
-        } finally {
-          await rm(tempDir, { recursive: true, force: true });
+        const discovered = loadSkillsFromDir({ dir: subDir, source: 'import' });
+        if (discovered.skills.length === 0) {
+          throw new HttpError(400, subpath
+            ? `No valid skills found under "${subpath}" in repository`
+            : 'Repository does not contain any valid skills (SKILL.md or .md)');
         }
+        await rm(destDir, { recursive: true, force: true });
+        await cp(subDir, destDir, {
+          recursive: true,
+          force: true,
+          filter: (src) => basename(src) !== '.git' && basename(src) !== 'node_modules',
+        });
+        await atomicWriteFile(
+          join(destDir, SKILL_SOURCE_META_FILE),
+          `${JSON.stringify({
+            sourceType: 'git',
+            source: cloneUrl,
+            ...(subpath ? { subpath } : {}),
+            importedAt: now,
+            updatedAt: now,
+          } satisfies SkillSourceMeta, null, 2)}\n`,
+        );
+        const reloaded = loadSkillsFromDir({ dir: destDir, source: 'import' });
+        imported.push(...reloaded.skills.map((s) => s.filePath));
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
       }
     }
 
@@ -1366,7 +1343,7 @@ export class CustomResourceService {
     }
 
     const targetScope = options.scope ?? skill.scope;
-    const effectiveCwd = targetScope === 'project' ? snapshot.cwd : snapshot.cwd;
+    const effectiveCwd = snapshot.cwd;
     if (targetScope === 'project' && !effectiveCwd) {
       throw new HttpError(400, 'Project scope requires an active project directory (cwd)');
     }

@@ -26,6 +26,31 @@ import {
 } from './github-credentials.js';
 
 const run = promisify(execFile);
+const MAX_PULL_REQUEST_DIFF_BYTES = 8 * 1024 * 1024;
+
+const REVIEW_THREADS_QUERY = `query EchoraReviewThreads($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100) {
+        nodes {
+          id
+          isResolved
+          comments(first: 100) {
+            nodes { id databaseId body createdAt updatedAt url path line author { login name avatarUrl } }
+          }
+        }
+      }
+    }
+  }
+}`;
+
+function truncateUtf8(text: string, maxBytes: number): { text: string; truncated: boolean } {
+  const bytes = Buffer.from(text);
+  if (bytes.byteLength <= maxBytes) return { text, truncated: false };
+  let end = maxBytes;
+  while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--;
+  return { text: bytes.subarray(0, end).toString('utf8'), truncated: true };
+}
 
 export interface ResolvedGitHubRepository {
   status: 'ready';
@@ -687,21 +712,6 @@ export class DirectGitHubApi {
 
   async getPullRequest(repo: ResolvedGitHubRepository, number: number, token: string | null): Promise<PullRequestDetail> {
     const prefix = `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
-    const reviewThreadQuery = `query EchoraReviewThreads($owner: String!, $name: String!, $number: Int!) {
-      repository(owner: $owner, name: $name) {
-        pullRequest(number: $number) {
-          reviewThreads(first: 100) {
-            nodes {
-              id
-              isResolved
-              comments(first: 100) {
-                nodes { id databaseId body createdAt updatedAt url path line author { login name avatarUrl } }
-              }
-            }
-          }
-        }
-      }
-    }`;
 
     const [
       prRes,
@@ -723,7 +733,7 @@ export class DirectGitHubApi {
         .then(result => ({ status: 'fulfilled' as const, value: z.array(restPullSchema).parse(result.data) }))
         .catch(() => ({ status: 'rejected' as const })),
       token
-        ? this.requestGraphql<unknown>(repo.host, token, reviewThreadQuery, {
+        ? this.requestGraphql<unknown>(repo.host, token, REVIEW_THREADS_QUERY, {
             owner: repo.owner,
             name: repo.name,
             number,
@@ -927,11 +937,11 @@ export class DirectGitHubApi {
   async getPullRequestDiff(repo: ResolvedGitHubRepository, number: number, token: string | null): Promise<PullRequestDiff> {
     const prefix = `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
     const patch = await this.requestText(repo.host, `${prefix}/pulls/${number}`, token, 'application/vnd.github.v3.diff');
-    const limit = 8 * 1024 * 1024;
+    const { text, truncated } = truncateUtf8(patch, MAX_PULL_REQUEST_DIFF_BYTES);
     return {
       repository: repo.label,
-      patch: patch.slice(0, limit),
-      truncated: Buffer.byteLength(patch) > limit,
+      patch: text,
+      truncated,
     };
   }
 
@@ -1363,8 +1373,8 @@ export class GitHubClient {
     if (mode === 'api') return this.api.getPullRequestDiff(repo, number, token);
     try {
       const patch = await ghExec(['pr', 'diff', String(number), '--repo', repo.argument], repo.rootPath);
-      const limit = 8 * 1024 * 1024;
-      return { repository: repo.label, patch: patch.slice(0, limit), truncated: Buffer.byteLength(patch) > limit };
+      const { text, truncated } = truncateUtf8(patch, MAX_PULL_REQUEST_DIFF_BYTES);
+      return { repository: repo.label, patch: text, truncated };
     } catch (error) {
       if (allowApiFallback && isGhMissingError(error)) return this.api.getPullRequestDiff(repo, number, null);
       throw error;
@@ -1580,21 +1590,6 @@ export class GitHubClient {
   }
 
   private async getPullRequestViaGh(repo: ResolvedGitHubRepository, number: number): Promise<PullRequestDetail> {
-    const reviewThreadQuery = `query EchoraReviewThreads($owner: String!, $name: String!, $number: Int!) {
-      repository(owner: $owner, name: $name) {
-        pullRequest(number: $number) {
-          reviewThreads(first: 100) {
-            nodes {
-              id
-              isResolved
-              comments(first: 100) {
-                nodes { id databaseId body createdAt updatedAt url path line author { login name avatarUrl } }
-              }
-            }
-          }
-        }
-      }
-    }`;
     const [raw, capabilities, reviewThreadsResult, openPullRequestsResult] = await Promise.all([
       ghExec(['pr', 'view', String(number), '--repo', repo.argument, '--json',
         'number,title,url,state,isDraft,author,createdAt,updatedAt,closedAt,headRefName,baseRefName,body,additions,deletions,changedFiles,comments,reviews,statusCheckRollup,mergeable,mergeStateStatus,labels,assignees,reviewDecision,commits,files',
@@ -1603,7 +1598,7 @@ export class GitHubClient {
         'mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed',
       ], repo.rootPath),
       ghExec(ghApiArgs(repo, 'graphql',
-        '-f', `query=${reviewThreadQuery}`,
+        '-f', `query=${REVIEW_THREADS_QUERY}`,
         '-f', `owner=${repo.owner}`,
         '-f', `name=${repo.name}`,
         '-F', `number=${number}`,

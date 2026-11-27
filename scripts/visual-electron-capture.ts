@@ -160,10 +160,12 @@ for (const theme of ['light', 'dark'] as const) {
   } finally {
     await desktop.close();
     if (model) await model.close();
-    let endpoint: { url: string; token: string };
-    try { endpoint = JSON.parse(await readFile(join(dataDir, 'server.json'), 'utf8')) as typeof endpoint; }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
-    await fetch(`${endpoint.url}/shutdown`, { method: 'POST', headers: { authorization: `Bearer ${endpoint.token}` } });
+    let endpoint: { url: string; token: string } | null = null;
+    try { endpoint = JSON.parse(await readFile(join(dataDir, 'server.json'), 'utf8')) as { url: string; token: string }; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    if (endpoint) {
+      await fetch(`${endpoint.url}/shutdown`, { method: 'POST', headers: { authorization: `Bearer ${endpoint.token}` } });
+    }
   }
 }
 await assertRuntimeBuildUnchanged(buildFiles);

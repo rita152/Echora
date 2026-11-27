@@ -2188,11 +2188,6 @@ export class Store {
     return record;
   }
 
-  getWorktreeById(id: string): WorktreeRecord | undefined {
-    const row = this.db.prepare('SELECT * FROM worktrees WHERE id = ?').get(id);
-    return row ? worktreeRecordFromRow(row) : undefined;
-  }
-
   getWorktreeByPath(path: string): WorktreeRecord | undefined {
     const row = this.db.prepare('SELECT * FROM worktrees WHERE path = ?').get(path);
     return row ? worktreeRecordFromRow(row) : undefined;
@@ -2207,12 +2202,6 @@ export class Store {
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
     return this.db.prepare(`SELECT * FROM worktrees ${where} ORDER BY updated_at DESC, rowid DESC`)
       .all(...params).map(worktreeRecordFromRow);
-  }
-
-  updateWorktreeRetention(path: string, retained: boolean): WorktreeRecord | undefined {
-    const row = this.db.prepare(`UPDATE worktrees SET retained = ?, updated_at = ? WHERE path = ? RETURNING *`)
-      .get(retained ? 1 : 0, new Date().toISOString(), path);
-    return row ? worktreeRecordFromRow(row) : undefined;
   }
 
   markWorktreeStatus(path: string, status: WorktreeRecordStatus): WorktreeRecord | undefined {

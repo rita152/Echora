@@ -373,8 +373,6 @@ export interface PrepareProjectSourcesInput {
 export interface TaskWorkspace {
   cwd: string;
   branch: string | null;
-  deviceId?: string;
-  reused?: boolean;
 }
 
 export interface TaskWorkspaceOptions {
@@ -542,7 +540,6 @@ export interface DesktopBridge {
   browserRemoveDownload(id: string): Promise<void>;
   onBrowserDownloads(callback: (downloads: BrowserDownload[]) => void): () => void;
   browserGetState(tabId: string): Promise<BrowserState | null>;
-  browserListTabs(): Promise<BrowserTabSummary[]>;
   browserListChromeProfiles(): Promise<ChromeProfileSummary[]>;
   browserImportChromeDirect(input?: { profileId?: string; domainFilter?: string }): Promise<CookieImportRecord>;
   browserImportCookiesFile(): Promise<CookieImportRecord | null>;

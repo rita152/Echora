@@ -200,7 +200,7 @@ export class Accounts {
   private loginTarget: AccountLoginTarget | null = null;
   private vaultOp: Promise<void> = Promise.resolve();
 
-  constructor(private readonly agentDir: string, private readonly dependencies: AccountsDependencies = {}) {
+  constructor(agentDir: string, private readonly dependencies: AccountsDependencies = {}) {
     this.authPath = join(agentDir, 'auth.json');
     this.profilesPath = join(agentDir, 'echora-auth-profiles.json');
     this.settingsPath = join(agentDir, 'settings.json');
@@ -796,7 +796,7 @@ export class Accounts {
       operation.controller.abort(new Error('Server closed'));
       await operation.promise;
     }
-    await this.vaultOp.catch(() => undefined);
+    await this.vaultOp;
     await (await this.runtime).settleCredentialWrites();
     this.lifecycle.abort(new Error('Server closed'));
   }
@@ -1057,7 +1057,7 @@ export class Accounts {
   }
 
   private mutateVault<T>(fn: (vault: StoredAuthVault) => Promise<T>): Promise<T> {
-    const run = this.vaultOp.catch(() => undefined).then(async () => {
+    const run = this.vaultOp.then(async () => {
       const vault = await this.readVault();
       const result = await fn(vault);
       await this.writeVault(vault);

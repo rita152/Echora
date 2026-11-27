@@ -90,8 +90,8 @@ export function normalizeBrowserAddress(raw: string): string | null {
   const text = raw.trim();
   if (!text) return null;
   if (/^https?:\/\//i.test(text)) return text;
-  if (/^(localhost|[\w.-]+\.[a-z]{2,}|127\.0\.0\.1)([:/]|$)/i.test(text)) {
-    return `${/^(localhost|127\.0\.0\.1)/.test(text) ? 'http' : 'https'}://${text}`;
+  if (/^(localhost|[\w.-]+\.[a-z]{2,}|(?:\d{1,3}\.){3}\d{1,3})([:/]|$)/i.test(text)) {
+    return `${/^(localhost|127\.0\.0\.1|(?:\d{1,3}\.){3}\d{1,3})([:/]|$)/i.test(text) ? 'http' : 'https'}://${text}`;
   }
   return `https://www.google.com/search?q=${encodeURIComponent(text)}`;
 }
@@ -132,6 +132,8 @@ function CookieImportDialog({
   const [result, setResult] = useState<CookieImportRecord | null>(null);
   const [bridge, setBridge] = useState<CookieBridgeStatus | null>(null);
   const [copiedField, setCopiedField] = useState<'url' | 'token' | null>(null);
+  const onImportedRef = useRef(onImported);
+  onImportedRef.current = onImported;
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -170,13 +172,13 @@ function CookieImportDialog({
     const unsubscribe = window.echora.onBrowserCookieImport(record => {
       setResult(record);
       setBridge(current => current ? { ...current, lastImport: record } : current);
-      if (record.imported > 0) onImported?.(record);
+      if (record.imported > 0) onImportedRef.current?.(record);
     });
     return () => {
       cancelled = true;
       unsubscribe();
     };
-  }, [onImported]);
+  }, []);
 
   useEffect(() => {
     if (!copiedField) return;

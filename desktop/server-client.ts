@@ -338,12 +338,11 @@ export function mergeUsageReports(
   };
 }
 
-function usageReportQueryPath(query: UsageReportQuery, includeDeviceId: boolean): string {
+function usageReportQueryPath(query: UsageReportQuery): string {
   const params = new URLSearchParams();
   if (query.clientId) params.set('clientId', query.clientId);
   if (query.from) params.set('from', query.from);
   if (query.to) params.set('to', query.to);
-  if (includeDeviceId && query.deviceId) params.set('deviceId', query.deviceId);
   if (query.agentRole) params.set('agentRole', query.agentRole);
   const qs = params.toString();
   return qs ? `/usage/report?${qs}` : '/usage/report';
@@ -360,7 +359,7 @@ export async function aggregateUsageReport(
       const report = await serverRequest<UsageReport>(
         localEndpoint,
         'GET',
-        usageReportQueryPath(query, false),
+        usageReportQueryPath(query),
       );
       return {
         ...report,
@@ -372,7 +371,7 @@ export async function aggregateUsageReport(
     const report = await serverRequest<UsageReport>(
       endpoint,
       'GET',
-      usageReportQueryPath(query, false),
+      usageReportQueryPath(query),
       undefined,
       AbortSignal.timeout(10_000),
     );
@@ -387,7 +386,7 @@ export async function aggregateUsageReport(
     };
   }
 
-  const path = usageReportQueryPath(query, false);
+  const path = usageReportQueryPath(query);
   const localReport = await serverRequest<UsageReport>(localEndpoint, 'GET', path);
   const statuses: UsageDeviceFetchStatus[] = [
     { deviceId: 'local', deviceName: localDeviceName, connected: true, error: null },
@@ -499,17 +498,7 @@ export async function requestForDevice<T>(
   request: z.infer<typeof desktopRequestSchema>,
 ): Promise<T> {
   const requestedDeviceId = request.deviceId;
-  let targetEndpoint = localEndpoint;
-  if (requestedDeviceId && requestedDeviceId !== 'local') {
-    const remote = registry?.get(requestedDeviceId);
-    if (!remote) {
-      throw new HttpError(404, `Device "${requestedDeviceId}" is not connected`);
-    }
-    if (remote.permission !== 'allow') {
-      throw new HttpError(403, `Device "${requestedDeviceId}" image/workspace access is not permitted`);
-    }
-    targetEndpoint = remote.endpoint;
-  }
+  const targetEndpoint = resolveDeviceEndpoint(localEndpoint, registry, requestedDeviceId);
   const url = new URL(request.path, 'http://localhost');
   const isDeviceScoped = deviceScopedPathPattern.test(url.pathname);
   let targetPath = request.path;

@@ -493,11 +493,13 @@ export function ImageViewer({
     if (!needsLoad && !needsFetch) return;
 
     void (async () => {
+      let loadedSrc = initial.baseSrc;
       try {
         let deviceId = resource.metadata?.device.id;
         if (needsLoad && resource.load) {
           const loaded = await resource.load();
           if (cancelled) return;
+          loadedSrc = loaded.src;
           if (loaded.metadata) {
             setAssetMetadata(loaded.metadata);
             deviceId = loaded.metadata.device.id;
@@ -529,6 +531,9 @@ export function ImageViewer({
                 comments: remote.comments,
               }));
             }
+          } else if (!loadedSrc) {
+            setError('图片不存在或已被删除');
+            setLoadFailed(true);
           }
         }
       } catch (cause) {

@@ -47,7 +47,7 @@ Pi 支持运行中明确选择 `streamingBehavior: 'steer' | 'followUp'`：`stee
 
 `SettingsManager` 与 `DefaultResourceLoader` 共用 `cwd` 和 `agentDir`，加载项目指令、skills、prompt 模板和扩展。创建会话后调用 `bindExtensions({ mode: 'json' })`，触发扩展的 `session_start` 和资源发现。扩展加载错误会阻止初始化；运行时扩展错误作为事件报告。
 
-当前提供无交互 UI 的 SDK 宿主。完整 TUI 扩展界面、GUI 对话框和终端组件适配属于路线图后续阶段。SDK 默认也不会启用 Pi CLI 的 codemode、tool_search 和 MCP 内置扩展，本阶段保留默认工具及用户已配置扩展。Custom 页现已提供只读的 Skills、提示词模板与扩展浏览；资源安装、编辑和 MCP 连接管理仍属路线图后续阶段。
+当前提供无交互 UI 的 SDK 宿主。完整 TUI 扩展界面、GUI 对话框和终端组件适配属于路线图后续阶段。SDK 默认也不会启用 Pi CLI 的 codemode、tool_search 和 MCP 内置扩展，本阶段保留默认工具及用户已配置扩展。Custom 页现提供 Skills、提示词模板、MCP 与扩展的安装、编辑、启停和连接管理。
 
 ## 服务架构选择
 
@@ -59,7 +59,7 @@ Pi 支持运行中明确选择 `streamingBehavior: 'steer' | 'followUp'`：`stee
 - **SQLite 事件序号驱动服务器推送（SSE）**：SSE 通过持续打开的 HTTP 连接推送事件；客户端用事件 ID 恢复连接并读取缺失事件，查看或重放历史不重新调用模型。
 - **仅本地 API**：server 使用 loopback 地址、Bearer token 和来源检查。本阶段工具沿用本机权限，OS sandbox、审批规则和远端设备接入按后续章节实现。
 
-本阶段的调度指会话任务队列。日期、间隔和 cron 等定时触发器属于路线图第 7 节，不在这里引入未使用的定时任务表或执行器。
+本阶段的调度指会话任务队列。日期、间隔和 cron 等定时触发器已在第 7 阶段接入常驻调度器、`schedule` 工具与任务面板，并持久化到 SQLite。
 
 ## 用量记录与恢复
 

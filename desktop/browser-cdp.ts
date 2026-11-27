@@ -25,7 +25,7 @@ export interface BrowserCdpHost {
   setActiveTabId(tabId: string, sessionId?: string | null): void;
 }
 
-const webUrlSchema = z.url().refine(value => {
+export const webUrlSchema = z.url().refine(value => {
   const url = new URL(value);
   return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password;
 }, 'Only HTTP and HTTPS URLs without embedded credentials are supported');

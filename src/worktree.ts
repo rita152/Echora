@@ -678,7 +678,7 @@ export class WorktreeService {
     const branchSlug = sanitizeSegment(branch.replace(/^[^/]+\//, ''), shortId);
     const targetPath = input.worktreePath?.trim()
       ? await this.assertAllowedTargetPath(input.worktreePath.trim())
-      : await this.assertAllowedTargetPath(join(config.defaultRoot, `${projectSlug}-${branchSlug}${customBranch ? '' : ''}`));
+      : await this.assertAllowedTargetPath(join(config.defaultRoot, `${projectSlug}-${branchSlug}`));
 
     // Ensure non-conflicting directory if auto-generated path already exists
     let finalPath = targetPath;
@@ -877,8 +877,6 @@ export class WorktreeService {
       });
       removedWorktree = removed.removed;
       deletedBranch = removed.deletedBranch;
-    } else if (options.deleteBranch && !source.isMain && removedWorktree) {
-      deletedBranch = true;
     }
 
     return {
@@ -963,13 +961,13 @@ export class WorktreeService {
     const summary = await this.inspectWorktree(dir, options.deviceId);
     const headCommit = (await runGit(dir, ['rev-parse', '--verify', 'HEAD'], { timeout: 5_000 })).stdout.trim();
     const baseRef = options.baseRef?.trim() || summary.baseRef || null;
-    const baseCommit = baseRef
-      ? await execFileAsync('git', ['-C', dir, 'rev-parse', '--verify', `${baseRef}^{commit}`], { timeout: 5_000, encoding: 'utf8' })
-          .then(r => r.stdout.trim())
-          .catch(() => headCommit)
-      : (summary.baseCommit ?? headCommit);
 
     if (options.strategy === 'commit') {
+      const baseCommit = baseRef
+        ? await execFileAsync('git', ['-C', dir, 'rev-parse', '--verify', `${baseRef}^{commit}`], { timeout: 5_000, encoding: 'utf8' })
+            .then(r => r.stdout.trim())
+            .catch(() => headCommit)
+        : (summary.baseCommit ?? headCommit);
       const bundleDir = await mkdtemp(join(tmpdir(), 'echora-bundle-'));
       const bundleFile = join(bundleDir, 'sync.bundle');
       const bundleRef = summary.branch ? `refs/heads/${summary.branch}` : 'HEAD';

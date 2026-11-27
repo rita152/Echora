@@ -464,9 +464,6 @@ button svg {
   gap: 24px;
   pointer-events: none;
 }
-.home-hero > .reference-icon {
-  color: var(--ref-home-mark);
-}
 .home-hero h1 {
   font-size: round(nearest, calc(28px * var(--ui-font-size, 14px) / 14px), 1px);
   line-height: 33.6px;
@@ -1491,11 +1488,6 @@ button svg {
   padding: 5px 8px;
   color: var(--ref-picker-description);
   overflow-wrap: anywhere;
-}
-.slash-icon {
-  font-size: round(nearest, calc(16px * var(--ui-font-size, 14px) / 14px), 1px);
-  width: 14px;
-  text-align: center;
 }
 .composer-attachments {
   display: flex;

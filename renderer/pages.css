@@ -304,82 +304,6 @@
   line-height: 20px;
   color: var(--ref-text-secondary);
 }
-.reference-resource-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.reference-resource-row {
-  position: relative;
-  left: 1px;
-  height: 60px;
-  padding: 8px;
-  border-radius: 20px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-shrink: 0;
-}
-.reference-resource-row:hover {
-  background: var(--ref-settings-control);
-}
-.reference-resource-art {
-  width: 40px;
-  height: 40px;
-  color: var(--ref-settings-description);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-.reference-resource-text {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.reference-resource-text h2 {
-  font-size: round(nearest, calc(14px * var(--ui-font-size, 14px) / 14px), 1px);
-  line-height: 21px;
-  font-weight: 500;
-  margin: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  position: relative;
-  top: -0.25px;
-  color: var(--ref-text);
-}
-[data-theme='dark'] .reference-resource-text h2 {
-  color: #fff;
-}
-.reference-resource-text p {
-  font-size: round(nearest, calc(13px * var(--ui-font-size, 14px) / 14px), 1px);
-  line-height: 21.125px;
-  margin: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  position: relative;
-  top: 0.25px;
-  color: var(--ref-settings-description);
-}
-[data-theme='dark'] .reference-resource-text p {
-  color: #ffffffa6;
-}
-.reference-resource-scope {
-  font-size: round(nearest, calc(13px * var(--ui-font-size, 14px) / 14px), 1px);
-  color: var(--ref-settings-description);
-  white-space: nowrap;
-}
-.reference-resource-loaded {
-  width: 68px;
-  text-align: right;
-  font-size: round(nearest, calc(12px * var(--ui-font-size, 14px) / 14px), 1px);
-  color: var(--ref-text-secondary);
-  flex-shrink: 0;
-}
 .reference-settings-shell {
   position: fixed;
   inset: 0;
@@ -962,9 +886,6 @@ button.reference-setting-pill:hover:not(:disabled) {
   }
 }
 
-.reference-skills-list {
-  margin-top: 8px;
-}
 @media (prefers-reduced-motion: reduce) {
   .reference-directory.custom-page,
   .custom-page-sidebar,

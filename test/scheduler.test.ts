@@ -68,18 +68,14 @@ test('schedule tool definition enforces orchestrator-only exposure for trigger m
   };
 
   const orchTool = createScheduleToolDefinition({
-    sessionId: 'sess-orch',
     sessionKind: 'orchestrator',
-    cwd: '/tmp',
     invoke,
   });
   const orchParams = orchTool.parameters as unknown as { properties: { mode: { enum: string[] } } };
   assert.deepEqual(orchParams.properties.mode.enum, ['trigger', 'new_session']);
 
   const workerTool = createScheduleToolDefinition({
-    sessionId: 'sess-worker',
     sessionKind: 'worker',
-    cwd: '/tmp',
     invoke,
   });
   const workerParams = workerTool.parameters as unknown as { properties: { mode: { enum: string[] } } };
@@ -97,6 +93,20 @@ test('schedule tool definition enforces orchestrator-only exposure for trigger m
   assert.equal(rejected.isError, true);
   assert.match((rejected.content[0] as { text: string }).text, /orchestrator/i);
   assert.equal(called, 0);
+});
+
+test('scheduler rejects invalid structured rules before creating a task', async t => {
+  const { scheduler, cwd } = await createServerFixture(t);
+  await assert.rejects(
+    scheduler.create({
+      mode: 'new_session',
+      clientId: 'test-client',
+      cwd,
+      prompt: 'invalid interval',
+      rule: { kind: 'interval', intervalSeconds: 0 },
+    }),
+    /Invalid schedule rule/,
+  );
 });
 
 test('SQLite upgrades v9 database to v10 with scheduled tables and pauses trigger on session delete', async t => {

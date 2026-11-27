@@ -159,15 +159,12 @@ async function initialize(config: WorkerConfig): Promise<void> {
   }
   if (config.enableScheduleTool) {
     customTools.push(createScheduleToolDefinition({
-      sessionId: config.sessionId,
       sessionKind: config.sessionKind ?? 'orchestrator',
-      cwd: config.cwd,
       invoke: (args, signal) => invokeParentTool('schedule', args, signal),
     }));
   }
   if (config.enableWorktreeWorkerTool && (config.sessionKind ?? 'orchestrator') === 'orchestrator') {
     customTools.push(createWorktreeWorkerToolDefinition({
-      sessionId: config.sessionId,
       sessionKind: config.sessionKind ?? 'orchestrator',
       invoke: (args, signal) => invokeParentTool('worktree_worker', args, signal),
     }));

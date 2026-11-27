@@ -1,9 +1,6 @@
-import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { mkdir, rm } from 'node:fs/promises';
-import { basename, join } from 'node:path';
-import { promisify } from 'node:util';
+import { basename } from 'node:path';
 import type {
   EventRecord,
   ModelSelection,
@@ -23,6 +20,7 @@ import type {
   SessionRecord,
   TaskRecord,
 } from './domain.js';
+import { scheduleRuleSchema } from './domain.js';
 import { HttpError, errorMessage } from './errors.js';
 import {
   computeNextRunAt,
@@ -39,7 +37,6 @@ import type { Store } from './store.js';
 import type { WorktreeService } from './worktree.js';
 import { assertDeviceDirectoryAccess, type ServerDevicePolicy } from './workspace.js';
 
-const execFileAsync = promisify(execFile);
 const MAX_TIMER_DELAY_MS = 60_000;
 const RECURRING_OVERDUE_CATCHUP_MS = 60_000;
 
@@ -96,9 +93,8 @@ export interface SchedulerCallerContext {
 }
 
 export interface SchedulerServiceOptions {
-  dataDir: string;
   device: ServerDevicePolicy;
-  worktreeService?: WorktreeService;
+  worktreeService: WorktreeService;
   now?: () => Date;
 }
 
@@ -112,41 +108,6 @@ function defaultTitle(prompt: string, mode: ScheduledTaskMode): string {
     return firstLine.length <= 80 ? firstLine : `${firstLine.slice(0, 79)}…`;
   }
   return mode === 'trigger' ? '定时触发器' : '定时新会话任务';
-}
-
-async function createScheduledWorktree(
-  projectPath: string,
-  worktreeRoot: string,
-  baseRef = 'HEAD',
-): Promise<{ cwd: string; branch: string }> {
-  let root: string;
-  try {
-    root = (await execFileAsync('git', ['-C', projectPath, 'rev-parse', '--show-toplevel'], {
-      timeout: 10_000,
-    })).stdout.trim();
-  } catch (cause) {
-    const error = new HttpError(400, `Worktree mode requires a Git repository: ${errorMessage(cause)}`);
-    error.cause = cause;
-    throw error;
-  }
-  if (!root) {
-    throw new HttpError(400, 'Worktree mode requires a Git repository');
-  }
-  const shortId = randomUUID().slice(0, 8);
-  const branch = `echora/sched-${shortId}`;
-  const projectName = basename(root).replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'project';
-  const cwd = join(worktreeRoot, `${projectName}-sched-${shortId}`);
-  await mkdir(worktreeRoot, { recursive: true, mode: 0o700 });
-  try {
-    await execFileAsync('git', ['-C', root, 'worktree', 'add', '-b', branch, cwd, baseRef || 'HEAD'], {
-      timeout: 120_000,
-      maxBuffer: 8 * 1024 * 1024,
-    });
-  } catch (cause) {
-    await rm(cwd, { recursive: true, force: true }).catch(() => {});
-    throw new Error(`Failed to create git worktree: ${errorMessage(cause)}`);
-  }
-  return { cwd, branch };
 }
 
 export class SchedulerService {
@@ -260,9 +221,13 @@ export class SchedulerService {
       throw new HttpError(400, errorMessage(error));
     }
     if (rule) {
+      const parsed = scheduleRuleSchema.safeParse(rule);
+      if (!parsed.success) {
+        throw new HttpError(400, `Invalid schedule rule: ${parsed.error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`).join('; ')}`);
+      }
       try {
         return {
-          rule: normalizeScheduleRule(rule, now),
+          rule: normalizeScheduleRule(parsed.data, now),
           naturalLanguage: naturalLanguage?.trim() || null,
           timezone: tz,
         };
@@ -926,26 +891,16 @@ export class SchedulerService {
         let branch: string | null = null;
         if (schedule.workspaceMode === 'worktree') {
           logs.push(logEntry(`Creating isolated git worktree from ${effectiveCwd} (base=${schedule.worktreeBaseRef ?? 'HEAD'}).`));
-          if (this.options.worktreeService) {
-            const created = await this.options.worktreeService.createOrReuseWorktree({
-              repoPath: effectiveCwd,
-              mode: 'create',
-              baseRef: schedule.worktreeBaseRef ?? 'HEAD',
-              branchName: `echora/sched-${randomUUID().slice(0, 8)}`,
-              title: schedule.title,
-              projectId: schedule.projectId,
-            });
-            effectiveCwd = created.worktree.path;
-            branch = created.worktree.branch;
-          } else {
-            const worktree = await createScheduledWorktree(
-              effectiveCwd,
-              join(this.options.dataDir, 'worktrees'),
-              schedule.worktreeBaseRef ?? 'HEAD',
-            );
-            effectiveCwd = worktree.cwd;
-            branch = worktree.branch;
-          }
+          const created = await this.options.worktreeService.createOrReuseWorktree({
+            repoPath: effectiveCwd,
+            mode: 'create',
+            baseRef: schedule.worktreeBaseRef ?? 'HEAD',
+            branchName: `echora/sched-${randomUUID().slice(0, 8)}`,
+            title: schedule.title,
+            projectId: schedule.projectId,
+          });
+          effectiveCwd = created.worktree.path;
+          branch = created.worktree.branch;
           logs.push(logEntry(`Created worktree ${effectiveCwd} on branch ${branch}.`));
         }
 

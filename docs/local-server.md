@@ -239,7 +239,7 @@ curl -fsS "$ECHORA_URL/usage?clientId=api-example" \
 | `client-id` | 默认 CLI 客户端 UUID，重启后保持一致 |
 | `github-credentials.json` | 独立 GitHub API 凭据及传输/刷新偏好，权限 `0600`（不返回原始 token） |
 | `server.lock.sqlite` | 数据目录的进程独占锁；文件保留，锁在 server 退出时自动释放 |
-| `server.sqlite` 及 WAL 文件 | 会话索引、任务、事件、用量、`github_links`、`image_assets`/`session_task_images`、定时任务调度表与 Worktree/同步验证表（`user_version = 11`） |
+| `server.sqlite` 及 WAL 文件 | 会话索引、任务、事件、用量、`github_links`、`image_assets`/`session_task_images`、定时任务调度表与 Worktree/同步验证表（`user_version = 12`） |
 | `image-assets/<assetId>/` | 按资产 ID 隔离存放原图与合成图二进制文件，权限 `0600`（删除会话时清理独占目录） |
 | `sessions/<sessionId>/` | Pi JSONL 历史和 runtime.log |
 
@@ -257,9 +257,9 @@ worker 在 Pi 历史中记录 taskId。若 Pi 已落盘用量而 server 在 SQLi
 
 ## 当前阶段范围
 
-当前支持 local server、每个会话一个 Pi agent、文件工具和前台 bash、skills 与无 UI 扩展、流式输出、上下文压缩、任务队列、历史恢复以及用量查询。
+当前支持 local server、每个会话一个 Pi agent、文件工具和前台 bash、skills 与无 UI 扩展、流式输出、上下文压缩、任务队列、历史恢复、用量查询、定时任务、Worktree 并行开发、GitHub Issue/PR 同步、Custom 资源管理与内置浏览器。
 
-文件、命令和扩展以当前本机用户权限运行；OS sandbox 和权限审批按路线图第 11 阶段实现。完整 TUI 扩展 UI、后台 bash、monitor、定时任务工具、多 agent、远端 device 和手机端在后续阶段实现。
+文件、命令和扩展以当前本机用户权限运行；OS sandbox 和权限审批按路线图第 12 阶段实现。完整 TUI 扩展 UI、后台 bash、monitor、多 agent 编排、Web Search、自动化远端接入和手机端按路线图第 13–19 阶段推进。
 
 ## 桌面工作区与独立讨论
 

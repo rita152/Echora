@@ -131,12 +131,17 @@ export function useSessionEnvironment(
     if (sessionId) void load(true);
   }, sessionId ? (hasPendingChecks ? 15_000 : 45_000) : 0);
 
+  const applyEnvironment = useCallback((next: SessionEnvironmentSnapshot | null) => {
+    requestSequence.current += 1;
+    setEnvironment(next);
+  }, []);
+
   return {
     environment,
     refreshing,
     error,
     refresh: () => load(true),
-    setEnvironment,
+    setEnvironment: applyEnvironment,
   };
 }
 

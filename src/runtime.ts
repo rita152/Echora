@@ -27,7 +27,7 @@ import { isSessionUsageEvent } from './worker-protocol.js';
 
 const defaultThinkingLevel: PiThinkingLevel = 'medium';
 
-export type RuntimeToolRequestHandler = (
+type RuntimeToolRequestHandler = (
   context: {
     sessionId: string;
     sessionKind: SessionRecord['kind'];

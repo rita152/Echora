@@ -157,6 +157,9 @@ export function App() {
   );
   const [environmentPanelOpen, setEnvironmentPanelOpen] = useState(environmentDefaultOpen);
   const [requestedReview, setRequestedReview] = useState<RequestedReviewSelection | null>(null);
+  useEffect(() => {
+    if (page !== 'pullRequests') setRequestedReview(null);
+  }, [page]);
   const [rightPanel, setRightPanel] = useState(environmentDefaultOpen);
   const [panelTab, setPanelTab] = useState<PanelTab>('browser');
   const [panelTabRequest, setPanelTabRequest] = useState<{ tab: PanelTab; id: number } | null>(null);
@@ -658,9 +661,7 @@ export function App() {
   }
 
   function openReviewItem(target: OpenReviewTarget) {
-    const project = latestSidebar.current.projects.find(
-      candidate => candidate.path === target.projectPath || target.projectPath.startsWith(`${candidate.path}/`),
-    );
+    const project = sidebarProjectForPath(latestSidebar.current.projects, target.projectPath);
     if (project) {
       setDraftSectionId(null);
       selectProject(project);
@@ -1462,6 +1463,7 @@ export function App() {
               await refreshSessions();
             }}
             onArchiveSession={async sessionId => {
+              await abortPendingTasks(tasks.filter(task => task.sessionId === sessionId));
               const current = latestSidebar.current;
               updateSidebar({
                 ...current,

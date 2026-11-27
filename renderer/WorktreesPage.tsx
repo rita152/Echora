@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
@@ -71,6 +72,7 @@ export function WorktreesPage({
   const [diffScope, setDiffScope] = useState<WorktreeDiffScope>('uncommitted');
   const [diffResult, setDiffResult] = useState<WorktreeDiffResult | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
+  const detailRequestId = useRef(0);
   const [commitMessage, setCommitMessage] = useState('');
   const [stageAll, setStageAll] = useState(true);
 
@@ -161,6 +163,12 @@ export function WorktreesPage({
     [worktrees, selectedKey],
   );
 
+  useEffect(() => {
+    setMergeTargetBranch('');
+    setSyncTargetRepoPath('');
+    setCreateReusePath('');
+  }, [selectedKey]);
+
   const filteredWorktrees = useMemo(() => {
     const q = search.trim().toLowerCase();
     return worktrees.filter(wt => {
@@ -187,9 +195,11 @@ export function WorktreesPage({
 
   // Load diff & refs when selected worktree changes
   const loadSelectedDetails = useCallback(async () => {
+    const requestId = ++detailRequestId.current;
     if (!selected || !window.echora) {
       setDiffResult(null);
       setSelectedRefs(null);
+      setDiffLoading(false);
       return;
     }
     const targetDevice = selected.device.id === 'local' ? undefined : selected.device.id;
@@ -209,6 +219,7 @@ export function WorktreesPage({
           targetDevice,
         ).catch(() => null),
       ]);
+      if (detailRequestId.current !== requestId) return;
       setDiffResult(diff);
       setSelectedRefs(refs);
       if (refs && !mergeTargetBranch) {
@@ -218,7 +229,7 @@ export function WorktreesPage({
         setMergeTargetBranch(defaultTarget);
       }
     } finally {
-      setDiffLoading(false);
+      if (detailRequestId.current === requestId) setDiffLoading(false);
     }
   }, [selected, diffScope, mergeTargetBranch]);
 
@@ -329,7 +340,7 @@ export function WorktreesPage({
           targetBranch: mergeTargetBranch.trim(),
           strategy: mergeStrategy,
           removeAfter: mergeRemoveAfter,
-          deleteBranch: mergeDeleteBranch,
+          deleteBranch: mergeRemoveAfter && mergeDeleteBranch,
           ...(mergeCommitMessage.trim() ? { commitMessage: mergeCommitMessage.trim() } : {}),
         },
         selected.device.id === 'local' ? undefined : selected.device.id,
@@ -881,10 +892,14 @@ export function WorktreesPage({
                   <button
                     type="button"
                     className="wt-btn is-compact"
-                    onClick={() => {
-                      void navigator.clipboard.writeText(selected.path);
-                      setCopiedPath(true);
-                      window.setTimeout(() => setCopiedPath(false), 1800);
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(selected.path);
+                        setCopiedPath(true);
+                        window.setTimeout(() => setCopiedPath(false), 1800);
+                      } catch (cause) {
+                        setError(String(cause));
+                      }
                     }}
                   >
                     <Icon name={copiedPath ? 'check' : 'pr-copy-path'} size={13} />

@@ -120,7 +120,6 @@ const bridge: DesktopBridge = {
     return () => { ipcRenderer.removeListener('desktop:browser:downloads', listener); };
   },
   browserGetState: tabId => ipcRenderer.invoke('desktop:browser:get-state', tabId),
-  browserListTabs: () => ipcRenderer.invoke('desktop:browser:list-tabs'),
   browserListChromeProfiles: () => ipcRenderer.invoke('desktop:browser:chrome-profiles'),
   browserImportChromeDirect: input => ipcRenderer.invoke('desktop:browser:import-chrome-direct', input ?? {}),
   browserImportCookiesFile: () => ipcRenderer.invoke('desktop:browser:import-cookies-file'),

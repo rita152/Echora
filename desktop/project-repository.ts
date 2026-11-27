@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { access } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, isAbsolute, join } from 'node:path';
+import { basename, isAbsolute, join, win32 } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import type {
@@ -13,7 +13,8 @@ import type {
   ProjectRepository,
 } from './contracts.js';
 
-export const projectRepositoryPathSchema = z.string().min(1).max(32_768).refine(isAbsolute, '项目目录必须是绝对路径');
+export const projectRepositoryPathSchema = z.string().min(1).max(32_768)
+  .refine(value => isAbsolute(value) || win32.isAbsolute(value), '项目目录必须是绝对路径');
 const run = promisify(execFile);
 
 function remoteRepositoryLabel(remote: string): string | null {
@@ -307,7 +308,7 @@ export async function openInEditor(path: string, editorId: string): Promise<void
 
 const DEV_SERVER_COMMAND_ALLOWLIST = /^(node|bun|deno|vite|next|nuxt|python|python3|uvicorn|gunicorn|ruby|rails|go|cargo|air|php|java|gradle|mvn|caddy|nginx|http-serv|esbuild|webpack|parcel|astro|svelte|remix|tsx|ts-node|pnpm|npm|yarn|flask|django|hugo|jekyll|mkdocs|storybook)$/i;
 
-export async function listLocalServers(excludePids: ReadonlySet<number> = new Set()): Promise<LocalServerEntry[]> {
+export async function listLocalServers(): Promise<LocalServerEntry[]> {
   if (process.platform !== 'darwin' && process.platform !== 'linux') return [];
   try {
     const { stdout } = await run('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN'], {
@@ -323,7 +324,7 @@ export async function listLocalServers(excludePids: ReadonlySet<number> = new Se
       if (parts.length < 9) continue;
       const command = parts[0]!;
       const pid = Number.parseInt(parts[1]!, 10);
-      if (!Number.isFinite(pid) || pid === process.pid || excludePids.has(pid)) continue;
+      if (!Number.isFinite(pid) || pid === process.pid) continue;
       if (!DEV_SERVER_COMMAND_ALLOWLIST.test(command)) continue;
       const nameField = parts[parts.length - 1] === '(LISTEN)' ? parts[parts.length - 2]! : parts[parts.length - 1]!;
       const portMatch = /:(\d+)$/.exec(nameField);

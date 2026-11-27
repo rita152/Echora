@@ -139,7 +139,7 @@ function inferPromptArgumentHint(template: { argumentHint?: string; content?: st
     const max = Math.min(Math.max(...positional), 4);
     return Array.from({ length: max }, (_, idx) => `<arg${idx + 1}>`).join(' ');
   }
-  if (/\$(?:@|ARGUMENTS)\b|\$\{(?:@|ARGUMENTS)(?::[^}]*)?\}/.test(content)) {
+  if (/\$(?:@|ARGUMENTS)(?!\w)|\$\{(?:@|ARGUMENTS)(?::[^}]*)?\}/.test(content)) {
     return '[参数]';
   }
   return undefined;
@@ -168,8 +168,8 @@ export function buildSlashCommandCatalog(
       title: invocation,
       description: command.description?.trim() || (extBase ? `来自扩展 ${extBase}` : '扩展注册命令'),
       kind: 'extension',
-      source: classified.source === 'unknown' ? 'extension' : classified.source,
-      sourceLabel: extBase ? `扩展 · ${extBase}` : classified.sourceLabel === '自定义' ? '扩展' : `扩展 · ${classified.sourceLabel}`,
+      source: classified.source,
+      sourceLabel: extBase ? `扩展 · ${extBase}` : `扩展 · ${classified.sourceLabel}`,
       ...(command.argumentHint?.trim() ? { argumentHint: command.argumentHint.trim() } : { argumentHint: '[参数]' }),
       ...(command.extensionPath ? { filePath: command.extensionPath } : {}),
     });

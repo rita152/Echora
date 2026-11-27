@@ -132,6 +132,7 @@ export function SidePanel({
     setTab('files'); setFrozenTabWidth(null);
   }
   async function close(id: string, confirmed = false) {
+    setCloseError(null);
     const item = current.current.tabs.find(entry => entry.id === id);
     if (!item) return;
     if (item.kind === 'files' && !confirmed) {
@@ -423,7 +424,7 @@ export function SidePanel({
               }}
               onOpenFullscreen={onOpenBrowserFullscreen}
               onUpdate={(title, url) => updateBrowser(item.id, title, url)}
-              offersChanges={repositoryAvailable && !state.tabs.some(entry => entry.kind === 'diff')}
+              offersChanges={repositoryAvailable && session.kind !== 'draft' && !state.tabs.some(entry => entry.kind === 'diff')}
               sideChatAvailable={session.kind !== 'draft'}
               openTool={kind => openTool(kind, item.id)}
             />

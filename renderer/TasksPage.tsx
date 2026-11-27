@@ -880,6 +880,7 @@ export function TasksPage({
         setContextMenu(null);
       }}
       onRename={() => {
+        patchPreferences({ view: 'list' });
         setListEditingId(contextMenu.card.id);
         setContextMenu(null);
       }}
@@ -1863,6 +1864,7 @@ function TaskDetails({
   const [notes, setNotes] = useState(card.notes);
   const [moreOptions, setMoreOptions] = useState(false);
   const titleRef = useRef<HTMLTextAreaElement>(null);
+  const skipTitleBlurRef = useRef(false);
   const notesRef = useRef<HTMLTextAreaElement>(null);
   useAutosizeText(titleRef, title, 54);
   useAutosizeText(notesRef, notes, 72);
@@ -1880,6 +1882,10 @@ function TaskDetails({
   }, [card.id, focus]);
 
   function saveTitle(): void {
+    if (skipTitleBlurRef.current) {
+      skipTitleBlurRef.current = false;
+      return;
+    }
     const value = title.trim();
     if (!value) {
       setTitle(card.title);
@@ -1917,11 +1923,13 @@ function TaskDetails({
             if (event.key === 'Enter' && !event.shiftKey) {
               event.preventDefault();
               saveTitle();
+              skipTitleBlurRef.current = true;
               event.currentTarget.blur();
             }
             if (event.key === 'Escape') {
               event.preventDefault();
               setTitle(card.title);
+              skipTitleBlurRef.current = true;
               event.currentTarget.blur();
             }
           }}

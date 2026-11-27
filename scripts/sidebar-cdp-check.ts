@@ -892,7 +892,7 @@ try {
       before.map(session => session.id));
   });
   await check('Back and Forward restore a project draft and the selected conversation without creating chats', async () => {
-    const [conversation] = await createRecentChats(['Navigation acceptance conversation'], multiPaths[0]!);
+    const conversation = (await createRecentChats(['Navigation acceptance conversation'], multiPaths[0]!))[0]!;
     await reload();
     const before = await page.evaluate(() => window.echora.request<SessionRecord[]>('GET', '/sessions'));
     await projectGroup().locator('.project-row').hover();
@@ -985,7 +985,7 @@ try {
   });
   await check('long titles wait before scrolling, reset on pointer leave and respect reduced motion', async () => {
     const longTitle = 'Long sidebar title checks the complete overflow scrolling behavior '.repeat(3);
-    const [session] = await createRecentChats([longTitle], multiPaths[0]!);
+    const session = (await createRecentChats([longTitle], multiPaths[0]!))[0]!;
     await reload();
     const row = recent(session.id);
     await row.scrollIntoViewIfNeeded();
@@ -1183,7 +1183,7 @@ try {
     await expect(projectChat(sectionChat.id)).toHaveCount(0);
   });
   await check('archiving a running chat aborts its real task and removes it from the sidebar', async () => {
-    const [target] = await createRecentChats(['Running archive acceptance chat']);
+    const target = (await createRecentChats(['Running archive acceptance chat']))[0]!;
     await reload();
     let releaseReply!: () => void;
     const waitBeforeReply = new Promise<void>(resolve => { releaseReply = resolve; });

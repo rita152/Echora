@@ -588,7 +588,7 @@ export function formatTaskRelativeTime(timestamp: string, now = Date.now()): str
   if (weeks < 4 || (days >= 28 && days < 30)) return `${weeks}w`;
   const months = Math.floor(days / 30);
   if (months < 12) return `${months}mo`;
-  return `${Math.floor(days / 365)}y`;
+  return `${Math.max(1, Math.floor(days / 365))}y`;
 }
 
 export function formatDueDate(value: string | null, now = new Date()): string | null {

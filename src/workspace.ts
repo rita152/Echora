@@ -304,7 +304,7 @@ export async function resolveWorkspaceTargetDirectory(
   return candidate;
 }
 
-export function sliceTextLines(
+function sliceTextLines(
   content: string,
   startLine?: number,
   endLine?: number,

@@ -37,10 +37,10 @@ import { menuItems, moveMenuFocus, trapDialogTab, useFocusRefresh } from './focu
 import { Icon } from './Icon';
 import { isImageViewerOverlayOpen } from './image-viewer-context';
 import { imageOnlyPromptText, promptRequest, type ComposerImage, type FileReference } from './model';
-import type { SidebarProject } from './sidebar-state';
+import { sidebarProjectForPath, type SidebarProject } from './sidebar-state';
 import { useDictation } from './use-dictation';
 import { useSession } from './use-session';
-import { changedFiles } from './workspace-diff';
+import { changedFiles, diffHunkHeader } from './workspace-diff';
 import './pull-requests.css';
 
 type ItemKind = 'pullRequest' | 'issue';
@@ -662,9 +662,7 @@ export function PullRequestsPage({
   useEffect(() => {
     if (!requestedSelection || requestedSelection.requestId === handledRequestId.current) return;
     handledRequestId.current = requestedSelection.requestId;
-    const matchedProject = sources.find(project =>
-      requestedSelection.projectPath === project.path
-      || requestedSelection.projectPath.startsWith(`${project.path}/`));
+    const matchedProject = sidebarProjectForPath(sources, requestedSelection.projectPath);
     const resolvedProjectPath = matchedProject?.path ?? requestedSelection.projectPath;
     if (matchedProject && matchedProject.id !== selectedProjectId) onProjectChange(matchedProject.id);
     openSelection({
@@ -3665,7 +3663,7 @@ function DiffCode({ lines }: { lines: string[] }) {
   };
   for (const [index, line] of lines.entries()) {
     if (blockRows.length >= 64) flush();
-    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    const hunk = diffHunkHeader.exec(line);
     if (hunk) {
       flush();
       oldLine = Number(hunk[1]);

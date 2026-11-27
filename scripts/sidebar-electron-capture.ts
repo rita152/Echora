@@ -315,8 +315,15 @@ for (const theme of ['light', 'dark']) {
   } finally {
     await desktop.close();
     await model.close();
-    const endpoint = JSON.parse(await readFile(join(dataDir, 'server.json'), 'utf8')) as { url: string; token: string };
-    await fetch(`${endpoint.url}/shutdown`, { method: 'POST', headers: { authorization: `Bearer ${endpoint.token}` } });
+    const endpoint = await readFile(join(dataDir, 'server.json'), 'utf8')
+      .then(content => JSON.parse(content) as { url: string; token: string })
+      .catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+    if (endpoint) {
+      await fetch(`${endpoint.url}/shutdown`, { method: 'POST', headers: { authorization: `Bearer ${endpoint.token}` } });
+    }
   }
 }
 await assertRuntimeBuildUnchanged(buildFiles);

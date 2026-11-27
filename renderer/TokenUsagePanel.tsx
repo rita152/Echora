@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { UsageAgentRole, UsageReport, UsageReportQuery } from '../desktop/contracts.js';
 import { Icon } from './Icon';
 import './settings-accounts-usage.css';
@@ -102,9 +102,13 @@ export function TokenUsagePanel({
     };
   }, [clientScope, currentClientId, specificClientId, timePreset, customFrom, customTo, deviceFilter, roleFilter]);
 
+  const reportRequestId = useRef(0);
+
   const loadReport = useCallback(async () => {
+    const requestId = ++reportRequestId.current;
     if (query.from && query.to && query.from > query.to) {
       setError('起始日期不能晚于结束日期');
+      setLoading(false);
       return;
     }
     setLoading(true);
@@ -123,11 +127,12 @@ export function TokenUsagePanel({
         const qs = params.toString();
         next = await window.echora.request<UsageReport>('GET', qs ? `/usage/report?${qs}` : '/usage/report');
       }
+      if (reportRequestId.current !== requestId) return;
       setReport(next);
     } catch (cause) {
-      setError(String(cause));
+      if (reportRequestId.current === requestId) setError(String(cause));
     } finally {
-      setLoading(false);
+      if (reportRequestId.current === requestId) setLoading(false);
     }
   }, [query]);
 

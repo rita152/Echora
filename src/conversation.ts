@@ -344,7 +344,7 @@ export function projectConversation(events: EventRecord[]): ConversationView {
   return projector.view();
 }
 
-export const taskLabels: Record<TaskStatus, string> = {
+const taskLabels: Record<TaskStatus, string> = {
   queued: '排队中',
   running: '运行中',
   completed: '已完成',

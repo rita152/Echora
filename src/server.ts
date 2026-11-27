@@ -135,6 +135,15 @@ function mapWorkspaceDirectoryError(cause: unknown): unknown {
   if (code === 'ENAMETOOLONG') return new HttpError(400, 'Workspace directory path is too long');
   return cause;
 }
+
+function mapSessionDirectoryError(cause: unknown): unknown {
+  const code = (cause as NodeJS.ErrnoException).code;
+  if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EACCES') {
+    return new HttpError(400, `Cannot open cwd: ${errorMessage(cause)}`);
+  }
+  if (code === 'ELOOP' || code === 'ENAMETOOLONG') return mapWorkspaceDirectoryError(cause);
+  return cause;
+}
 const sessionInput = z.object({
   cwd: workspaceCwdSchema,
   model: z.object({ provider: identifier, modelId: identifier }).optional(),
@@ -266,7 +275,6 @@ export async function createServer(options: ServerOptions) {
     device: serverDevice,
   });
   const scheduler = new SchedulerService(store, runtime, {
-    dataDir,
     device: serverDevice,
     worktreeService: worktrees,
   });
@@ -523,7 +531,8 @@ export async function createServer(options: ServerOptions) {
   app.get('/models', async () => runtime.listModels());
   app.post('/sessions', async (request, reply) => {
     const input = sessionInput.parse(request.body);
-    const session = await runtime.createSession(input.cwd, input.model ?? null, {
+    const cwd = await assertDeviceDirectoryAccess(input.cwd, serverDevice, undefined, mapSessionDirectoryError);
+    const session = await runtime.createSession(cwd, input.model ?? null, {
       title: input.title, kind: input.kind, parentSessionId: input.parentSessionId,
     }, {
       thinkingLevel: input.thinkingLevel,

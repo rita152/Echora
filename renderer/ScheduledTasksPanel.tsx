@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Bell,
@@ -176,6 +176,7 @@ export function ScheduledTasksPanel({
   });
   const [runs, setRuns] = useState<ScheduledTaskRunRecord[]>([]);
   const [runsLoading, setRunsLoading] = useState(false);
+  const runsRequestId = useRef(0);
   const [expandedRunIds, setExpandedRunIds] = useState<Record<string, boolean>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [showNotifications, setShowNotifications] = useState(false);
@@ -198,23 +199,27 @@ export function ScheduledTasksPanel({
   );
 
   const loadRuns = useCallback(async (scheduleId: string) => {
+    const requestId = ++runsRequestId.current;
     setRunsLoading(true);
     try {
       const data = await window.echora.request<ScheduledTaskRunRecord[]>(
         'GET',
         `/schedules/${encodeURIComponent(scheduleId)}/runs?limit=50`,
       );
+      if (runsRequestId.current !== requestId) return;
       setRuns(data);
     } catch (cause) {
-      onNotify?.('无法加载运行历史', 'error', String(cause));
+      if (runsRequestId.current === requestId) onNotify?.('无法加载运行历史', 'error', String(cause));
     } finally {
-      setRunsLoading(false);
+      if (runsRequestId.current === requestId) setRunsLoading(false);
     }
   }, [onNotify]);
 
   useEffect(() => {
     if (!activeSchedule) {
+      runsRequestId.current += 1;
       setRuns([]);
+      setRunsLoading(false);
       return;
     }
     void loadRuns(activeSchedule.id);
@@ -258,8 +263,9 @@ export function ScheduledTasksPanel({
     try {
       const action = item.status === 'active' ? 'pause' : 'resume';
       await window.echora.request<ScheduledTaskRecord>('POST', `/schedules/${encodeURIComponent(item.id)}/${action}`);
-      await onRefresh();
-      onNotify?.(action === 'pause' ? '已暂停定时任务' : '已恢复定时任务', 'success', item.title);
+      let refreshed = true;
+      try { await onRefresh(); } catch (cause) { refreshed = false; onNotify?.('操作已完成，但刷新失败', 'error', String(cause)); }
+      if (refreshed) onNotify?.(action === 'pause' ? '已暂停定时任务' : '已恢复定时任务', 'success', item.title);
     } catch (cause) {
       onNotify?.('操作失败', 'error', String(cause));
     } finally {
@@ -271,11 +277,12 @@ export function ScheduledTasksPanel({
     setBusyId(item.id);
     try {
       await window.echora.request<ScheduledTaskRunRecord>('POST', `/schedules/${encodeURIComponent(item.id)}/run`);
-      await onRefresh();
+      let refreshed = true;
+      try { await onRefresh(); } catch (cause) { refreshed = false; onNotify?.('已触发执行，但刷新失败', 'error', String(cause)); }
       if (activeSchedule?.id === item.id) {
         await loadRuns(item.id);
       }
-      onNotify?.('已触发立即执行', 'success', item.title);
+      if (refreshed) onNotify?.('已触发立即执行', 'success', item.title);
     } catch (cause) {
       onNotify?.('立即执行失败', 'error', String(cause));
     } finally {
@@ -288,8 +295,9 @@ export function ScheduledTasksPanel({
     try {
       await window.echora.request<{ id: string; deleted: true }>('POST', `/schedules/${encodeURIComponent(item.id)}/delete`);
       if (activeScheduleId === item.id) setActiveScheduleId(null);
-      await onRefresh();
-      onNotify?.('已删除定时任务', 'info', item.title);
+      let refreshed = true;
+      try { await onRefresh(); } catch (cause) { refreshed = false; onNotify?.('已删除，但刷新失败', 'error', String(cause)); }
+      if (refreshed) onNotify?.('已删除定时任务', 'info', item.title);
     } catch (cause) {
       onNotify?.('删除失败', 'error', String(cause));
     } finally {
@@ -888,7 +896,9 @@ function ScheduleEditorDialog({
   });
   const [delayValue, setDelayValue] = useState(() => {
     if (editing?.rule.kind === 'delay') {
-      return editing.rule.delaySeconds % 60 === 0 ? editing.rule.delaySeconds / 60 : editing.rule.delaySeconds;
+      if (editing.rule.delaySeconds % 3600 === 0) return editing.rule.delaySeconds / 3600;
+      if (editing.rule.delaySeconds % 60 === 0) return editing.rule.delaySeconds / 60;
+      return editing.rule.delaySeconds;
     }
     return 10;
   });

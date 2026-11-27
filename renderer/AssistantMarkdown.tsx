@@ -292,6 +292,12 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
         onClick={(event) => {
           event.preventDefault();
           if (!href) return;
+          if (href.startsWith('#')) {
+            setLinkError(null);
+            const root = containerRef?.current ?? internalRef.current;
+            findMarkdownAnchorElement(root, href)?.scrollIntoView({ block: 'start' });
+            return;
+          }
           if (activateLinkRef.current) {
             activateLinkRef.current(href);
             return;
@@ -299,11 +305,6 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
           if (/^https?:\/\//i.test(href)) {
             setLinkError(null);
             void window.echora.openExternal(href).catch((cause) => setLinkError(String(cause)));
-            return;
-          }
-          if (href.startsWith('#')) {
-            const root = containerRef?.current ?? internalRef.current;
-            findMarkdownAnchorElement(root, href)?.scrollIntoView({ block: 'start' });
           }
         }}
       >

@@ -14,6 +14,7 @@ artifacts/**/empty-codex-home/
 artifacts/**/*-actual/
 artifacts/**/*-reference/
 artifacts/**/.git/
+artifacts/visual-native-*/
 __pycache__/
 
 .DS_Store

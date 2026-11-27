@@ -369,11 +369,11 @@ test('parallel worker instances bind to isolated worktrees under orchestrator wh
 
   // Built-in worktree_worker tool enforces orchestrator-only role
   const blockedTool = createWorktreeWorkerToolDefinition({
-    sessionId: workerA.worker.session.id,
     sessionKind: 'worker',
     invoke: async () => ({ ok: true }),
   });
   const blockedOut = await blockedTool.execute('call-1', { action: 'list' }, undefined, undefined, undefined as never);
+  assert.equal(blockedOut.isError, true);
   assert.match((blockedOut.content[0] as { text: string }).text, /only available to orchestrator/);
 });
 

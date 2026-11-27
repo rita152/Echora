@@ -1611,11 +1611,6 @@
   white-space: nowrap;
 }
 
-.tasks-prompt-slash {
-  color: var(--tasks-muted);
-  font-size: 14px;
-}
-
 .tasks-prompt-suggestion-empty {
   padding: 10px;
   color: var(--tasks-muted);

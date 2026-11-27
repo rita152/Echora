@@ -24,7 +24,6 @@ import './pages.css';
 import './custom-page.css';
 
 export interface CustomPageProjectOption {
-  id: string;
   name: string;
   path: string;
 }
@@ -311,7 +310,6 @@ export function CustomPage({
     const map = new Map<string, CustomPageProjectOption>();
     if (session?.cwd) {
       map.set(session.cwd, {
-        id: `session:${session.id}`,
         name: `当前会话 (${session.title})`,
         path: session.cwd,
       });
@@ -322,7 +320,7 @@ export function CustomPage({
       }
     }
     if (activeCwd && !map.has(activeCwd)) {
-      map.set(activeCwd, { id: `active:${activeCwd}`, name: activeCwd.split(/[\\/]/).at(-1) || activeCwd, path: activeCwd });
+      map.set(activeCwd, { name: activeCwd.split(/[\\/]/).at(-1) || activeCwd, path: activeCwd });
     }
     return [...map.values()];
   }, [session?.id, session?.cwd, session?.title, projects, activeCwd]);

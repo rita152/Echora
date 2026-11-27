@@ -164,11 +164,3 @@ export function fileReferenceKey(
     reference.label ?? '',
   ]);
 }
-
-export const commands = [
-  { name: '/new', description: '在当前项目新建会话' },
-  { name: '/continue', description: '继续上一次未完成的工作' },
-  { name: '/compact', description: '压缩当前会话上下文' },
-  { name: '/side', description: '开启独立讨论' },
-  { name: '/model', description: '切换当前会话模型与思考强度' },
-] as const;

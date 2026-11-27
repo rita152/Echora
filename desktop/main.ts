@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import originalFs from 'original-fs';
 import { z } from 'zod';
 import { readInstalledBrandFont } from './brand-font.js';
-import { BrowserAgentBridge, BrowserCdpController, type ManagedBrowserEntry } from './browser-cdp.js';
+import { BrowserAgentBridge, BrowserCdpController, webUrlSchema, type ManagedBrowserEntry } from './browser-cdp.js';
 import { BrowserCookieBridge, importCookiesText } from './browser-cookies.js';
 import { importFromLocalChrome, listLocalChromeProfiles } from './chrome-local-cookies.js';
 import type {
@@ -56,7 +56,6 @@ import {
   runProjectGitAction,
 } from './project-repository.js';
 import { InteractiveTerminals } from './interactive-terminal.js';
-import { prepareTaskWorkspace } from './task-workspace.js';
 
 // Reference assets and theme colors use sRGB; keep their values stable across display profiles.
 app.commandLine.appendSwitch('force-color-profile', 'srgb');
@@ -86,10 +85,6 @@ const boundsSchema = z.object({
 const browserTabIdSchema = z.string().min(1).max(128);
 const terminalIdSchema = z.string().min(1).max(128);
 const resourceSessionIdSchema = z.string().min(1).max(32_768);
-const webUrlSchema = z.url().refine(value => {
-  const url = new URL(value);
-  return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password;
-}, 'Only HTTP and HTTPS URLs without embedded credentials are supported');
 const pullRequestTargetSchema = z.object({
   path: projectRepositoryPathSchema,
   number: z.number().int().positive(),
@@ -638,48 +633,27 @@ function registerDesktopApi(): void {
       projectId: z.string().max(1000).nullable().optional(),
     }).strict().parse(raw);
     if (input.environment === 'local') {
-      return { cwd: input.path, branch: null, deviceId: input.deviceId ?? 'local' };
+      return { cwd: input.path, branch: null };
     }
-    try {
-      const local = await connectedServer();
-      const created = await requestForDevice<WorktreeCreateResult>(local, deviceRegistry, {
-        method: 'POST',
-        path: '/worktrees',
-        deviceId: input.deviceId,
-        body: {
-          repoPath: input.path,
-          mode: input.mode ?? (input.reusePath ? 'reuse' : 'create'),
-          ...(input.baseRef ? { baseRef: input.baseRef } : {}),
-          ...(input.branchName ? { branchName: input.branchName } : {}),
-          ...(input.worktreePath ? { worktreePath: input.worktreePath } : {}),
-          ...(input.reusePath ? { reusePath: input.reusePath } : {}),
-          ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
-        },
-      });
-      return {
-        cwd: created.worktree.path,
-        branch: created.worktree.branch,
-        deviceId: created.worktree.device.id,
-        reused: created.reused,
-      };
-    } catch (cause) {
-      if (input.deviceId && input.deviceId !== 'local') throw cause;
-      // Fallback only if local server is not yet connected
-      if (cause instanceof Error && cause.message.includes('Connect the desktop before requesting server data')) {
-        return prepareTaskWorkspace(
-          input.path,
-          input.environment,
-          join(app.getPath('userData'), 'worktrees'),
-          input.baseRef,
-          {
-            branchName: input.branchName,
-            worktreePath: input.worktreePath,
-            reusePath: input.reusePath,
-          },
-        );
-      }
-      throw cause;
-    }
+    const local = await connectedServer();
+    const created = await requestForDevice<WorktreeCreateResult>(local, deviceRegistry, {
+      method: 'POST',
+      path: '/worktrees',
+      deviceId: input.deviceId,
+      body: {
+        repoPath: input.path,
+        mode: input.mode ?? (input.reusePath ? 'reuse' : 'create'),
+        ...(input.baseRef ? { baseRef: input.baseRef } : {}),
+        ...(input.branchName ? { branchName: input.branchName } : {}),
+        ...(input.worktreePath ? { worktreePath: input.worktreePath } : {}),
+        ...(input.reusePath ? { reusePath: input.reusePath } : {}),
+        ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+      },
+    });
+    return {
+      cwd: created.worktree.path,
+      branch: created.worktree.branch,
+    };
   });
   ipcMain.handle('desktop:devices:list', async (event) => {
     assertSender(event);
@@ -720,7 +694,6 @@ function registerDesktopApi(): void {
         const data = await health.json() as { device?: { id?: string; name?: string; platform?: string } };
         if (!detectedId && data.device?.id && data.device.id !== 'local') detectedId = data.device.id;
         if (data.device?.platform && !input.platform) detectedPlatform = data.device.platform;
-        if (data.device?.name && !input.name.trim()) detectedName = data.device.name;
       }
     } catch {
       // Allow registering offline devices so user can configure them beforehand.
@@ -1069,10 +1042,6 @@ function registerDesktopApi(): void {
     const tabId = browserTabIdSchema.parse(raw);
     const browser = browsers.get(tabId);
     return browser ? browserState(tabId, browser.view) : null;
-  });
-  ipcMain.handle('desktop:browser:list-tabs', event => {
-    assertSender(event);
-    return ensureBrowserCdpController().listTabs();
   });
   ipcMain.handle('desktop:browser:chrome-profiles', async event => {
     assertSender(event);

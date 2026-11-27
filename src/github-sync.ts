@@ -33,6 +33,12 @@ import type { Store, UpsertGitHubLinkInput } from './store.js';
 
 const DEFAULT_BRANCHES = new Set(['main', 'master', 'develop', 'trunk']);
 const WATCHER_TTL_MS = 3 * 60_000;
+const EMPTY_GIT_BRANCH_STATUS: GitBranchStatus = {
+  isRepository: false,
+  rootPath: null,
+  currentBranch: null,
+  dirtyFileCount: 0,
+};
 
 export function summarizeChecks(checks: readonly GitHubCheck[]): GitHubChecksSummary {
   let success = 0;
@@ -135,15 +141,11 @@ export interface LinkSessionGitHubInput {
 
 interface WatchedRepo {
   cwd: string;
-  host: string;
-  label: string;
   lastWatchedAt: number;
 }
 
 interface WatchedItem {
   cwd: string;
-  host: string;
-  label: string;
   kind: 'pullRequest' | 'issue';
   number: number;
   lastWatchedAt: number;
@@ -340,8 +342,6 @@ export class GitHubSyncService {
   private rememberRepo(repo: ResolvedGitHubRepository, cwd: string): void {
     this.watchedRepos.set(`${repo.host}/${repo.label.toLowerCase()}`, {
       cwd,
-      host: repo.host,
-      label: repo.label,
       lastWatchedAt: Date.now(),
     });
   }
@@ -349,8 +349,6 @@ export class GitHubSyncService {
   private rememberItem(repo: ResolvedGitHubRepository, cwd: string, kind: 'pullRequest' | 'issue', number: number): void {
     this.watchedItems.set(`${repo.host}/${repo.label.toLowerCase()}:${kind}:${number}`, {
       cwd,
-      host: repo.host,
-      label: repo.label,
       kind,
       number,
       lastWatchedAt: Date.now(),
@@ -586,7 +584,7 @@ export class GitHubSyncService {
     for (const link of links) {
       const session = this.store.getSession(link.sessionId);
       if (!session) continue;
-      const git = branchByCwd.get(session.cwd) ?? { isRepository: false, rootPath: null, currentBranch: null, dirtyFileCount: 0 };
+      const git = branchByCwd.get(session.cwd) ?? EMPTY_GIT_BRANCH_STATUS;
       const latestTask = latestTasks.get(session.id) ?? null;
       const stage = deriveLifecycleStage(link, git.dirtyFileCount, latestTask?.status ?? null);
       results.push({
@@ -615,9 +613,7 @@ export class GitHubSyncService {
     }))];
     const branchPairs = await Promise.all(uniqueCwds.map(async sessionCwd => [
       sessionCwd,
-      await readGitBranchStatus(sessionCwd).catch(() => ({
-        isRepository: false, rootPath: null, currentBranch: null, dirtyFileCount: 0,
-      })),
+      await readGitBranchStatus(sessionCwd).catch(() => EMPTY_GIT_BRANCH_STATUS),
     ] as const));
     const branchByCwd = new Map<string, GitBranchStatus>(branchPairs);
     const latestTasks = this.store.listLatestTasksBySession();
@@ -649,9 +645,7 @@ export class GitHubSyncService {
     const session = this.runtime.getSession(sessionId);
     const [repoResolution, gitStatus] = await Promise.all([
       resolveGitRepository(session.cwd).catch(() => ({ status: 'not-repository' as const })),
-      readGitBranchStatus(session.cwd).catch(() => ({
-        isRepository: false, rootPath: null, currentBranch: null, dirtyFileCount: 0,
-      })),
+      readGitBranchStatus(session.cwd).catch(() => EMPTY_GIT_BRANCH_STATUS),
     ]);
 
     const repo = repoResolution.status === 'ready' ? repoResolution : null;

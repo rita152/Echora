@@ -39,7 +39,7 @@ React renderer
 
 内置浏览器为每个标签使用独立的 `WebContentsView` 和共享的 `persist:echora-browser` Session，支持 HTTP/HTTPS、前进、后退、刷新与持久化登录。它不加载应用 preload。网页的系统权限申请和弹出窗口会被拒绝，文件下载由主进程记录并发布列表；跨出 HTTP/HTTPS 的导航被阻止。浏览器标签隐藏时从窗口移除视图，恢复时重新挂载；关闭窗口时明确关闭网页的 `webContents`。
 
-桌面只连接本机设备。远端部署、连接和凭据管理按第 17 阶段实现；cookies 导入和 agent CDP 控制按第 5 阶段扩展。这里的 Chromium renderer sandbox 仅隔离页面，与第 11 阶段限制 agent 文件和命令访问的 OS sandbox 是两项能力。
+桌面支持本机设备与手动登记的远端设备；自动 SSH / Tailscale 接入与远程安装按第 18 阶段推进。Cookie 导入和 Agent CDP 控制已接入。这里的 Chromium renderer sandbox 仅隔离页面，与第 12 阶段限制 agent 文件和命令访问的 OS sandbox 是两项能力。
 
 ## 原版页面与主题
 
@@ -65,9 +65,9 @@ Echora 使用启动事件 ID 保持区块和工具行的身份。思考摘要只
 
 主基线保留原生截图 fixture 的真实内容。模型标签、系统技能、常规设置功能，以及原生空会话与 Electron 真实会话的差异都写入 `stateDifferences`；报告不能将这些场景判定为相同状态的 1:1 通过。原 PNG、`.render.json`、全部差异像素图、绝对差图和各项数值都保留，透明通道不铺底。
 
-另有两条独立脚本验证真实持久线程：`visual-native-session.py` 在隔离 `CODEX_HOME` 中通过 Codex app-server 创建项目和会话，连接本地 Responses 服务，实际运行读取文件和命令，再释放线程占用，以原生 `--resume-thread` 恢复。这四张原图会生成本地文件 `artifacts/visual-native-saved-v2`（未纳入版本控制）；原生 resume 的截图就绪条件不等待权限读取，首张仍可能显示加载状态，工作过程也保持原生默认折叠。这些原图单独存放，不替换主基线，也不接触用户运行实例。脚本默认保留 `session-evidence/` 中的 JSONL 和配置证据并清理运行时 Codex 目录；需要继续原生交互捕获时显式传入 `--keep-runtime`。
+另有两条独立脚本验证真实持久线程：`visual-native-session.py` 在隔离 `CODEX_HOME` 中通过 Codex app-server 创建项目和会话，连接本地 Responses 服务，实际运行读取文件和命令，再释放线程占用，以原生 `--resume-thread` 恢复。这四张原图会生成本地文件 `artifacts/visual-native-session`（未纳入版本控制）；原生 resume 的截图就绪条件不等待权限读取，首张仍可能显示加载状态，工作过程也保持原生默认折叠。这些原图单独存放，不替换主基线，也不接触用户运行实例。脚本默认保留 `session-evidence/` 中的 JSONL 和配置证据并清理运行时 Codex 目录；需要继续原生交互捕获时显式传入 `--keep-runtime`。
 
-`visual-native-resume.py --session <生成的manifest.json>` 尝试通过原生可访问性控件等待并展开工作过程，再调用应用自己的截图快捷键。本次运行在一次控件定位修复后仍未获得稳定的工作过程控件，命令明确失败，未产生展开状态的验收原图。失败记录会生成本地文件 `artifacts/visual-native-stable-v2`（未纳入版本控制），没有改成按坐标猜测点击或继续重复尝试。
+`visual-native-resume.py --session <生成的manifest.json>` 尝试通过原生可访问性控件等待并展开工作过程，再调用应用自己的截图快捷键。本次运行在一次控件定位修复后仍未获得稳定的工作过程控件，命令明确失败，未产生展开状态的验收原图。失败记录会生成本地文件 `artifacts/visual-native-stable`（未纳入版本控制），没有改成按坐标猜测点击或继续重复尝试。
 
 Codex CLI 的 `exec` 来源默认不出现在原生侧栏的 `thread/list` 结果中，仅能被 `thread/read` 读取，因此直接执行 `codex exec` 后截图会等待侧栏超时。使用 app-server 的 `thread/start` 和 `turn/start` 生成可正常列出的线程解决这一点。捕获前必须关闭创建线程的 app-server，释放真实会话占用；否则原生恢复会显示另一 app-server 正在使用该会话的错误。
 
