@@ -21,7 +21,6 @@ import { Icon } from '../Icon.js';
 import type { SidebarProject } from '../sidebar-state.js';
 import { BoardInspector } from './inspector/BoardInspector.js';
 import { BoardSidebar, type BoardCreateModeChoice } from './BoardSidebar.js';
-import { migrateLegacyBoardStorage } from './board-migration.js';
 import {
   BOARD_INSPECTOR_TABS,
   filterBoardItems,
@@ -148,7 +147,6 @@ export function BoardPage({
   }, []);
 
   const loadSnapshot = useCallback(async () => {
-    if (!window.echora?.request) return;
     const requestId = ++snapshotRequestRef.current;
     setRefreshing(true);
     try {
@@ -156,8 +154,8 @@ export function BoardPage({
       if (repoPathsKey) params.set('repoPaths', repoPathsKey);
       const [snapshotList, devList, wtList] = await Promise.all([
         window.echora.request<BoardItemSnapshot[]>('GET', `/board/snapshot?${params.toString()}`),
-        window.echora.listDevices?.().catch(() => []) ?? Promise.resolve([]),
-        window.echora.listAllWorktrees?.(repoPaths).catch(() => []) ?? Promise.resolve([]),
+        window.echora.listDevices().catch(() => []),
+        window.echora.listAllWorktrees(repoPaths).catch(() => []),
       ]);
       if (requestId !== snapshotRequestRef.current) return;
       setItems(snapshotList);
@@ -188,20 +186,10 @@ export function BoardPage({
   }, [loadSnapshot]);
 
   useEffect(() => {
-    let active = true;
-    void (async () => {
-      try {
-        await migrateLegacyBoardStorage(localStorage);
-      } catch {
-        // Retry on next launch if backend wasn't ready
-      }
-      if (active) await loadSnapshot();
-    })();
-    return () => { active = false; };
+    void loadSnapshot();
   }, [loadSnapshot]);
 
   useEffect(() => {
-    if (!window.echora?.subscribeBoard) return;
     let disposed = false;
     let connectedOnce = false;
     let retryTimer: number | null = null;
@@ -369,8 +357,12 @@ export function BoardPage({
 
   async function copyText(text: string, label: string) {
     if (!text) return;
-    await navigator.clipboard?.writeText(text).catch(() => {});
-    notify(`已复制${label}`);
+    try {
+      await navigator.clipboard.writeText(text);
+      notify(`已复制${label}`);
+    } catch (cause) {
+      notify(String(cause), 'error');
+    }
   }
 
   useEffect(() => {

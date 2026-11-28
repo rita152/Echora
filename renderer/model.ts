@@ -49,7 +49,7 @@ const maxPromptCharacters = 1_000_000;
 const maxRequestBodyBytes = 4 * 1024 * 1024;
 const requestBodyOverheadBytes = 256;
 
-export function toPromptImages(images: readonly ComposerImage[]): PromptImagePayload[] {
+function toPromptImages(images: readonly ComposerImage[]): PromptImagePayload[] {
   return images.map(({ mimeType, data, assetId }) => ({
     type: 'image',
     mimeType,
@@ -78,7 +78,7 @@ export function collectPromptImages(
   return combined;
 }
 
-export function imageOnlyPromptText(images: readonly ComposerImage[]): string {
+function imageOnlyPromptText(images: readonly ComposerImage[]): string {
   return images.length > 0 ? `请查看附件图片：${images[0]!.name}` : '';
 }
 

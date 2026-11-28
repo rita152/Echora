@@ -51,7 +51,7 @@ export function InspectorChangesTab({
   const [creatingPr, setCreatingPr] = useState(false);
 
   const loadDiff = useCallback(async () => {
-    if ((!worktreePath && !item.sessionId) || !cwd || !window.echora?.request) {
+    if ((!worktreePath && !item.sessionId) || !cwd) {
       setWtDiff(null);
       setWsDiff(null);
       return;
@@ -91,7 +91,7 @@ export function InspectorChangesTab({
   }, [loadDiff]);
 
   useEffect(() => {
-    if (!cwd || !window.echora?.request) return;
+    if (!cwd) return;
     void window.echora.request<WorktreeRefsSnapshot>(
       'GET',
       `/worktrees/refs?${new URLSearchParams({ cwd })}`,

@@ -6,7 +6,7 @@ import type {
 } from '../src/domain.js';
 import { commandsRequest } from './workspace-request.js';
 
-export const fallbackBuiltinCommands: ReadonlyArray<SlashCommandEntry> = [
+const fallbackBuiltinCommands: ReadonlyArray<SlashCommandEntry> = [
   {
     name: 'new',
     invocation: '/new',
@@ -67,7 +67,7 @@ export function notifyCommandCatalogInvalidated(): void {
   for (const listener of catalogListeners) listener();
 }
 
-export function subscribeCommandCatalogInvalidation(listener: () => void): () => void {
+function subscribeCommandCatalogInvalidation(listener: () => void): () => void {
   catalogListeners.add(listener);
   return () => {
     catalogListeners.delete(listener);

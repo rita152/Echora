@@ -4,14 +4,12 @@ import {
   annotationBounds,
   annotationsEqual,
   annotationsSvg,
-  commentsEqual,
   eraserHitsAnnotation,
   hitTestAnnotation,
   hitTestAnnotationBoundary,
   translateAnnotation,
   trianglePoints,
   type Annotation,
-  type ImageComment,
 } from '../renderer/image-viewer-editor.js';
 
 test('annotationBounds computes accurate bounds for strokes, text, and shapes', () => {
@@ -214,7 +212,7 @@ test('annotationsSvg renders single-point strokes as circles and text with middl
   assert.match(svg, /dominant-baseline="middle">A&amp;B<\/text>/);
 });
 
-test('annotationsEqual and commentsEqual compare vector annotations and pins by value', () => {
+test('annotationsEqual compares vector annotations by value', () => {
   const arrow: Annotation = {
     id: 'a-1',
     kind: 'shape',
@@ -226,8 +224,4 @@ test('annotationsEqual and commentsEqual compare vector annotations and pins by 
   };
   assert.equal(annotationsEqual([arrow], [{ ...arrow, start: { ...arrow.start }, end: { ...arrow.end } }]), true);
   assert.equal(annotationsEqual([arrow], [{ ...arrow, end: { x: 61, y: 80 } }]), false);
-
-  const comment: ImageComment = { id: 'c-1', x: 120, y: 140, text: '对齐间距' };
-  assert.equal(commentsEqual([comment], [{ ...comment }]), true);
-  assert.equal(commentsEqual([comment], [{ ...comment, text: '修改对齐间距' }]), false);
 });

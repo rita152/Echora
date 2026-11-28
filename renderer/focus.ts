@@ -36,11 +36,6 @@ export function useFocusRefresh(onRefresh: () => void, intervalMs: number): void
   }, [intervalMs]);
 }
 
-export function menuItems(container: Element | null): HTMLElement[] {
-  return [...(container?.querySelectorAll<HTMLElement>('[role^="menuitem"]:not([disabled])') ?? [])]
-    .filter(element => element.getClientRects().length > 0);
-}
-
 /** Moves focus within an open menu; returns whether the key was handled. */
 export function moveMenuFocus(items: readonly HTMLElement[], key: string): boolean {
   if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key)) return false;

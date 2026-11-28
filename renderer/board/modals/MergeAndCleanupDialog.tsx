@@ -54,7 +54,7 @@ export function MergeAndCleanupDialog({
 
   useEffect(() => {
     const cwd = effectiveRepoPath || effectiveWorktreePath;
-    if (!cwd || !window.echora?.request) return;
+    if (!cwd) return;
     void window.echora.request<WorktreeRefsSnapshot>(
       'GET',
       `/worktrees/refs?${new URLSearchParams({ cwd })}`,

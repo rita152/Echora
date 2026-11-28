@@ -205,7 +205,7 @@ export function UnifiedCreateModal({
 
   useEffect(() => {
     const needWorktreeMeta = mode === 'worktree' || (mode === 'task' && environment === 'worktree');
-    if (!needWorktreeMeta || !currentProject?.hasSources || !window.echora?.request) {
+    if (!needWorktreeMeta || !currentProject?.hasSources) {
       setProjectWorktrees([]);
       setProjectRefs(null);
       return;
@@ -227,7 +227,7 @@ export function UnifiedCreateModal({
   }, [currentProject?.hasSources, currentProject?.path, deviceId, environment, mode]);
 
   useEffect(() => {
-    if (mode !== 'github' || !currentProject?.hasSources || !window.echora?.request) {
+    if (mode !== 'github' || !currentProject?.hasSources) {
       setGhItems([]);
       return;
     }

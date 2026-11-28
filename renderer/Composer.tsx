@@ -393,7 +393,7 @@ function ComposerEditor({
         deviceId,
       )
       .then((list) => {
-        if (!disposed) setWorktrees(Array.isArray(list) ? list : []);
+        if (!disposed) setWorktrees(list);
       })
       .catch(() => {
         if (!disposed) setWorktrees([]);

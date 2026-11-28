@@ -118,15 +118,6 @@
   background: #ef4444;
 }
 
-.custom-status-dot.muted {
-  background: var(--ref-text-secondary);
-  opacity: 0.55;
-}
-
-.custom-status-dot.warn {
-  background: #f59e0b;
-}
-
 .custom-action-bar {
   display: flex;
   flex-wrap: wrap;

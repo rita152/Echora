@@ -9,9 +9,6 @@ const tabSchema = z.union([fileTabSchema, browserTabSchema,
   imageTabSchema,
   z.object({ ...commonTab, kind: z.enum(['terminal', 'diff', 'side']) })]);
 const stateSchema = z.object({ version: z.literal(2), tabs: z.array(tabSchema), activeId: z.string() });
-const previousStateSchema = z.object({ version: z.literal(1), activeId: z.string(), tabs: z.array(z.object({
-  ...commonTab, kind: z.enum(['files', 'terminal', 'diff', 'side', 'browser']), path: z.string().nullable(),
-})) });
 type WorkspaceTab = z.infer<typeof tabSchema>;
 export interface PanelState { tabs: WorkspaceTab[]; activeId: string }
 export function newPanelTab(kind: 'files'): z.infer<typeof fileTabSchema>;
@@ -31,11 +28,6 @@ export function loadPanelState(storage: Pick<Storage, 'getItem'>, sessionId: str
   if (raw !== null) {
     let decoded: unknown;
     try { decoded = JSON.parse(raw); } catch { decoded = undefined; }
-    const previous = previousStateSchema.safeParse(decoded);
-    if (previous.success) decoded = { version: 2, activeId: previous.data.activeId, tabs: previous.data.tabs.map(tab =>
-      tab.kind === 'files' ? { id: tab.id, kind: tab.kind, title: tab.title, path: tab.path }
-        : tab.kind === 'browser' ? { id: tab.id, kind: tab.kind, title: tab.title, url: tab.path }
-          : { id: tab.id, kind: tab.kind, title: tab.title }) };
     const parsed = stateSchema.safeParse(decoded);
     if (parsed.success && new Set(parsed.data.tabs.map(item => item.id)).size === parsed.data.tabs.length
       && (parsed.data.tabs.length === 0 || parsed.data.tabs.some(item => item.id === parsed.data.activeId))) return { tabs: parsed.data.tabs, activeId: parsed.data.activeId };

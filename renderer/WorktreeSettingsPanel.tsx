@@ -21,7 +21,6 @@ export function WorktreeSettingsPanel() {
   const [remoteRepoRoot, setRemoteRepoRoot] = useState('');
 
   const loadDevices = useCallback(async () => {
-    if (!window.echora?.listDevices) return;
     try {
       const list = await window.echora.listDevices();
       setDevices(list);
@@ -34,7 +33,6 @@ export function WorktreeSettingsPanel() {
   }, [selectedDeviceId]);
 
   const loadConfig = useCallback(async (deviceId: string) => {
-    if (!window.echora) return;
     setLoading(true);
     setError(null);
     try {

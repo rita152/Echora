@@ -43,7 +43,7 @@ export function isImageViewerOverlayOpen(): boolean {
 let localDeviceMetadata: ImageDeviceMetadata = {
   id: 'local',
   name: '本机',
-  platform: typeof navigator !== 'undefined' ? navigator.platform : 'local',
+  platform: navigator.platform,
   mode: 'local',
 };
 
@@ -156,7 +156,6 @@ export async function fetchImageAssetFromServer(query: {
   lookupKey?: string;
   deviceId?: string;
 }): Promise<ImageAssetDetail | null> {
-  if (typeof window === 'undefined' || !window.echora) return null;
   const deviceId = query.deviceId;
   try {
     let asset: ImageAssetDetail;
@@ -196,7 +195,6 @@ export async function persistImageAssetToServer(input: {
   metadata?: ImageSourceMetadata;
   deviceId?: string;
 }): Promise<ImageAssetDetail | null> {
-  if (typeof window === 'undefined' || !window.echora) return null;
   const deviceId = input.deviceId ?? input.metadata?.device.id;
   if (input.id && clientAssetsById.has(input.id)) {
     try {

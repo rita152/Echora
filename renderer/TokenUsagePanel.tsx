@@ -114,19 +114,7 @@ export function TokenUsagePanel({
     setLoading(true);
     setError(null);
     try {
-      let next: UsageReport;
-      if (window.echora?.getUsageReport) {
-        next = await window.echora.getUsageReport(query);
-      } else {
-        const params = new URLSearchParams();
-        if (query.clientId) params.set('clientId', query.clientId);
-        if (query.from) params.set('from', query.from);
-        if (query.to) params.set('to', query.to);
-        if (query.deviceId) params.set('deviceId', query.deviceId);
-        if (query.agentRole) params.set('agentRole', query.agentRole);
-        const qs = params.toString();
-        next = await window.echora.request<UsageReport>('GET', qs ? `/usage/report?${qs}` : '/usage/report');
-      }
+      const next = await window.echora.getUsageReport(query);
       if (reportRequestId.current !== requestId) return;
       setReport(next);
     } catch (cause) {

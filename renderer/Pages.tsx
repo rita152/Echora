@@ -470,7 +470,7 @@ export function SettingsPage({
               <CustomPage session={session} projects={projects} activeCwd={activeCwd} embedded />
             ) : page === 'agent' ? (
               <>
-                <ProviderAccountsPanel localDeviceName={bootstrap.device.name} />
+                <ProviderAccountsPanel />
                 <section className="reference-settings-section">
                   <h2>设备与数据</h2>
                   <div className="reference-settings-card">

@@ -56,7 +56,7 @@ export function lifecycleStageLabel(stage: GitHubLifecycleStage): string {
   }
 }
 
-export function lifecycleStageTone(stage: GitHubLifecycleStage): 'neutral' | 'running' | 'success' | 'danger' | 'merged' {
+function lifecycleStageTone(stage: GitHubLifecycleStage): 'neutral' | 'running' | 'success' | 'danger' | 'merged' {
   if (stage === 'ready_to_merge') return 'success';
   if (stage === 'merged') return 'merged';
   if (stage === 'failed' || stage === 'checks_failed' || stage === 'closed') return 'danger';

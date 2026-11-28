@@ -575,17 +575,6 @@ export function annotationsEqual(left: readonly Annotation[], right: readonly An
   return true;
 }
 
-export function commentsEqual(left: readonly ImageComment[], right: readonly ImageComment[]): boolean {
-  if (left === right) return true;
-  if (left.length !== right.length) return false;
-  for (let index = 0; index < left.length; index++) {
-    const a = left[index]!;
-    const b = right[index]!;
-    if (a.id !== b.id || a.x !== b.x || a.y !== b.y || a.text !== b.text) return false;
-  }
-  return true;
-}
-
 const persistedDataUrlPattern = /^data:(image\/(?:png|jpeg|webp|gif|avif));base64,([A-Za-z0-9+/=]+)$/i;
 const promptDataUrlPattern = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i;
 const maximumComposerImageDataUrlLength = 2_800_000;

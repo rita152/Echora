@@ -193,7 +193,7 @@ export function CodeReviewView({
   }, [activeProjectId, items, projects, worktrees]);
 
   const loadInbox = useCallback(async () => {
-    if (sourceProjects.length === 0 || !window.echora?.listGitHubInbox) {
+    if (sourceProjects.length === 0) {
       setInboxItems([]);
       return;
     }
@@ -309,7 +309,7 @@ export function CodeReviewView({
   const localDeviceId = localItem?.worktree?.device.id === 'local' ? undefined : localItem?.worktree?.device.id;
 
   const loadLocalDiff = useCallback(async () => {
-    if ((!localWorktreePath && !localSessionId) || !localCwd || !window.echora?.request) {
+    if ((!localWorktreePath && !localSessionId) || !localCwd) {
       setLocalDiff(null);
       return;
     }
@@ -345,7 +345,7 @@ export function CodeReviewView({
     setLocalPrTitle(localItem?.title ?? '');
     setLocalPrOpen(false);
     setLocalCommitMsg('');
-    if (localCwd && window.echora?.request) {
+    if (localCwd) {
       void window.echora.request<WorktreeRefsSnapshot>(
         'GET',
         `/worktrees/refs?${new URLSearchParams({ cwd: localCwd })}`,

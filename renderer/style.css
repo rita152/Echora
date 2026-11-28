@@ -146,9 +146,6 @@ button svg {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.muted {
-  color: var(--ref-text-tertiary);
-}
 .spin {
   animation: spin 1.2s linear infinite;
 }
@@ -164,8 +161,6 @@ button svg {
   border-radius: 50%;
   background: var(--ref-text-tertiary);
   flex-shrink: 0;
-}
-.live-dot {
   animation: pulse 2s infinite;
 }
 @keyframes pulse {

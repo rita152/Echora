@@ -262,7 +262,7 @@ export function App() {
     };
   }, [draftProject?.path, draftProject?.hasSources, draftDeviceId]);
   useEffect(() => {
-    if (!bootstrap || !window.echora?.listDevices) return;
+    if (!bootstrap) return;
     void window.echora.listDevices().then(setDevices).catch(() => {});
   }, [bootstrap, page]);
   useEffect(() => {
@@ -783,7 +783,7 @@ export function App() {
     }
   }, [selectedId, feed.id, feed.loading, feed.entries, sessionModelUrls, page, openUrlInSidePanel]);
   useEffect(() => {
-    if (!window.echora?.onBrowserAgentEvent) return;
+    if (!window.echora) return;
     return window.echora.onBrowserAgentEvent(event => {
       updateStandaloneBrowser(current => {
         if (event.kind === 'close') {
@@ -834,7 +834,7 @@ export function App() {
     });
   }, [selectedId, updateStandaloneBrowser]);
   useEffect(() => {
-    if (!window.echora?.onBrowserOpenTab) return;
+    if (!window.echora) return;
     return window.echora.onBrowserOpenTab(event => {
       updateStandaloneBrowser(current => {
         const sourceIndex = current.tabs.findIndex(entry => entry.id === event.sourceTabId);

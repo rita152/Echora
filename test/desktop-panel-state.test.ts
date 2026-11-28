@@ -22,8 +22,8 @@ test('moving tabs preserves their active identity and per-chat storage preserves
   assert.equal(loadPanelState(storage, 'chat-b').tabs[0]!.kind, 'browser');
 });
 test('storage rejects invalid tab identities and active selections at the boundary', () => {
-  for (const raw of ['{', JSON.stringify({ version: 1, tabs: [tab('files', 'a')], activeId: 'missing' }),
-    JSON.stringify({ version: 1, tabs: [tab('files', 'a'), tab('browser', 'a')], activeId: 'a' })]) {
+  for (const raw of ['{', JSON.stringify({ version: 2, tabs: [tab('files', 'a')], activeId: 'missing' }),
+    JSON.stringify({ version: 2, tabs: [tab('files', 'a'), tab('browser', 'a')], activeId: 'a' })]) {
     const restored = loadPanelState({ getItem: () => raw }, 'chat');
     assert.equal(restored.tabs.length, 1);
     assert.equal(restored.tabs[0]!.kind, 'browser');

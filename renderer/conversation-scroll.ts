@@ -17,7 +17,7 @@ export function createConversationScrollState(): ConversationScrollState {
   return { follow: true, lastScrollTop: 0, programmaticScrollTop: null };
 }
 
-export function distanceFromBottom(metrics: ConversationScrollMetrics): number {
+function distanceFromBottom(metrics: ConversationScrollMetrics): number {
   return Math.max(0, metrics.scrollHeight - metrics.scrollTop - metrics.clientHeight);
 }
 

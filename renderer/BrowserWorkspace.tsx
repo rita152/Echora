@@ -15,7 +15,7 @@ import type { PanelTab } from './panel-state';
 import type { ModelOutputUrl } from './browser-urls';
 import './workspace-browser.css';
 
-export interface BrowserVisit {
+interface BrowserVisit {
   url: string;
   title: string;
   visits: number;
@@ -32,7 +32,7 @@ export interface StandaloneBrowserTab {
 const BROWSER_VISITS_STORAGE_KEY = 'echora.browser.visits';
 const BROWSER_WORKSPACE_STORAGE_KEY = 'echora.browser.workspace.v1';
 
-export function browserVisits(): BrowserVisit[] {
+function browserVisits(): BrowserVisit[] {
   const raw = localStorage.getItem(BROWSER_VISITS_STORAGE_KEY);
   if (!raw) return [];
   let value: unknown;
@@ -86,7 +86,7 @@ export function saveStandaloneBrowserState(tabs: readonly StandaloneBrowserTab[]
   localStorage.setItem(BROWSER_WORKSPACE_STORAGE_KEY, JSON.stringify({ tabs, activeId }));
 }
 
-export function normalizeBrowserAddress(raw: string): string | null {
+function normalizeBrowserAddress(raw: string): string | null {
   const text = raw.trim();
   if (!text) return null;
   if (/^https?:\/\//i.test(text)) return text;

@@ -15,7 +15,7 @@ import {
   type BoardMode,
 } from '../board-model.js';
 
-export function BoardCardItem({
+function BoardCardItem({
   item,
   column,
   selected = false,

@@ -39,11 +39,7 @@ function formatExpiry(expiresAt: number | null): string | null {
   });
 }
 
-export function ProviderAccountsPanel({
-  localDeviceName,
-}: {
-  localDeviceName: string;
-}) {
+export function ProviderAccountsPanel() {
   const refreshModelCatalog = useRefreshModelCatalog();
   const [deviceSnapshots, setDeviceSnapshots] = useState<DeviceAccountSnapshotResult[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('all');
@@ -81,21 +77,7 @@ export function ProviderAccountsPanel({
   const loadAll = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      let next: DeviceAccountSnapshotResult[];
-      if (window.echora?.listAllAccounts) {
-        next = await window.echora.listAllAccounts();
-      } else {
-        const local = await window.echora.request<AccountSnapshot>('GET', '/account');
-        next = [{
-          deviceId: local.device?.id ?? 'local',
-          deviceName: local.device?.name ?? localDeviceName,
-          platform: local.device?.platform ?? '',
-          mode: 'local',
-          connected: true,
-          error: null,
-          snapshot: local,
-        }];
-      }
+      const next = await window.echora.listAllAccounts();
       setDeviceSnapshots(next);
       setError(null);
     } catch (cause) {
@@ -103,7 +85,7 @@ export function ProviderAccountsPanel({
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [localDeviceName]);
+  }, []);
 
   useEffect(() => {
     void loadAll();

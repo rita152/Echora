@@ -13,7 +13,7 @@ import { sidebarProjectForPath, type SidebarProject } from '../sidebar-state.js'
 
 export { deriveBoardLifecycle };
 
-export const BOARD_PREFERENCES_STORAGE_KEY = 'echora.board.preferences.v1';
+const BOARD_PREFERENCES_STORAGE_KEY = 'echora.board.preferences.v1';
 
 export type BoardLens = 'kanban' | 'list' | 'review' | 'worktrees' | 'scheduled';
 export type BoardMode = 'attention' | 'classic';
@@ -76,7 +76,7 @@ export const BOARD_PRIORITY_LABELS: Record<BoardPriority, string> = {
   urgent: '紧急',
 };
 
-export const BOARD_PRIORITY_RANKS: Record<BoardPriority, number> = {
+const BOARD_PRIORITY_RANKS: Record<BoardPriority, number> = {
   none: 0,
   low: 1,
   medium: 2,
@@ -101,7 +101,7 @@ export const BOARD_INSPECTOR_TABS: ReadonlyArray<{ id: BoardInspectorTab; label:
   { id: 'timeline', label: '动态' },
 ];
 
-export function defaultBoardPreferences(initialProjectId: string | null = null): BoardPreferences {
+function defaultBoardPreferences(initialProjectId: string | null = null): BoardPreferences {
   return {
     version: 1,
     lens: 'kanban',
@@ -167,11 +167,7 @@ export function saveBoardPreferences(
   storage: Pick<Storage, 'setItem'>,
   prefs: BoardPreferences,
 ): void {
-  try {
-    storage.setItem(BOARD_PREFERENCES_STORAGE_KEY, JSON.stringify(prefs));
-  } catch {
-    // Ignore storage quota errors cleanly.
-  }
+  storage.setItem(BOARD_PREFERENCES_STORAGE_KEY, JSON.stringify(prefs));
 }
 
 function normalizePath(path: string): string {
@@ -226,13 +222,13 @@ export function resolveWorktreeProjectId(
   );
 }
 
-export function isNeedsYouItem(item: Pick<BoardItemSnapshot, 'column' | 'attentionReasons'>): boolean {
+function isNeedsYouItem(item: Pick<BoardItemSnapshot, 'column' | 'attentionReasons'>): boolean {
   return item.column === 'needs_attention'
     || item.column === 'in_review'
     || item.attentionReasons.includes('unseen_review');
 }
 
-export function isActiveItem(item: Pick<BoardItemSnapshot, 'column' | 'workers'>): boolean {
+function isActiveItem(item: Pick<BoardItemSnapshot, 'column' | 'workers'>): boolean {
   return item.column === 'in_progress' || item.workers.running > 0;
 }
 

@@ -162,7 +162,7 @@ export function WorktreesView({
   }, [onSelectWorktreePath, selected, selectedWorktreePath]);
 
   const loadSelectedDiff = useCallback(async () => {
-    if (!selectedPath || !window.echora?.request) {
+    if (!selectedPath) {
       setDiffResult(null);
       return;
     }
@@ -184,7 +184,7 @@ export function WorktreesView({
   }, [diffScope, selectedDeviceId, selectedPath]);
 
   const loadSelectedAux = useCallback(async () => {
-    if (!selectedPath || !window.echora?.request) {
+    if (!selectedPath) {
       setRefs(null);
       setSyncRecords([]);
       return;
@@ -223,7 +223,7 @@ export function WorktreesView({
   ]);
 
   const loadWorkers = useCallback(async () => {
-    if (!workerParentId || !window.echora?.request) {
+    if (!workerParentId) {
       setWorkers([]);
       return;
     }

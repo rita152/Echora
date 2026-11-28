@@ -947,7 +947,7 @@ export function ImageViewer({
   function endAnnotation(event: ReactPointerEvent<HTMLDivElement>) {
     if (busy !== null || activeResource.readOnly) return;
     if (selectionDragRef.current) {
-      event.currentTarget.releasePointerCapture?.(event.pointerId);
+      event.currentTarget.releasePointerCapture(event.pointerId);
       const completedDrag = selectionDragRef.current;
       selectionDragRef.current = null;
       if (completedDrag.moved) {
@@ -959,7 +959,7 @@ export function ImageViewer({
       return;
     }
     if (!draft) return;
-    event.currentTarget.releasePointerCapture?.(event.pointerId);
+    event.currentTarget.releasePointerCapture(event.pointerId);
     const completed = draft;
     setDraft(null);
     if (completed.kind === 'eraser') {
@@ -1421,7 +1421,7 @@ export function ImageViewer({
 
   function endToolbarDrag(event: ReactPointerEvent<HTMLButtonElement>) {
     toolbarDrag.current = null;
-    event.currentTarget.releasePointerCapture?.(event.pointerId);
+    event.currentTarget.releasePointerCapture(event.pointerId);
   }
 
   function moveToolbarWithKeyboard(event: React.KeyboardEvent<HTMLButtonElement>) {

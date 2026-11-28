@@ -236,7 +236,7 @@ export const Conversation = memo(function Conversation({
   const userEntryCount = entries.filter(entry => entry.kind === 'user').length;
 
   useEffect(() => {
-    if (!sessionId || typeof window === 'undefined' || !window.echora) {
+    if (!sessionId) {
       setSessionImages(null);
       return;
     }

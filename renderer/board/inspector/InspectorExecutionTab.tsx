@@ -41,7 +41,7 @@ export function InspectorExecutionTab({
   const worktreePath = item.worktree?.path ?? null;
 
   const loadWorkers = useCallback(async () => {
-    if (!item.sessionId || !window.echora?.request) {
+    if (!item.sessionId) {
       setWorkers([]);
       return;
     }
@@ -57,7 +57,7 @@ export function InspectorExecutionTab({
   }, [item.sessionId]);
 
   const loadSyncHistory = useCallback(async () => {
-    if (!worktreePath || !window.echora?.request) {
+    if (!worktreePath) {
       setSyncHistory([]);
       return;
     }

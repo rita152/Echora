@@ -284,7 +284,6 @@ export function CustomPage({
   }, [session?.cwd, activeCwd, selectedDeviceId]);
 
   const loadDevices = useCallback(async () => {
-    if (!window.echora?.listDevices) return;
     try {
       const list = await window.echora.listDevices();
       setDevices(list);
