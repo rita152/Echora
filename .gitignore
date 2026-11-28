@@ -8,13 +8,7 @@ dist-renderer/
 *.tsbuildinfo
 playwright-report/
 test-results/
-artifacts/**/codex-home/
-artifacts/**/browser-data/
-artifacts/**/empty-codex-home/
-artifacts/**/*-actual/
-artifacts/**/*-reference/
-artifacts/**/.git/
-artifacts/visual-native-*/
+artifacts/
 __pycache__/
 
 .DS_Store
