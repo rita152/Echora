@@ -880,9 +880,9 @@ try {
   });
   await check('the top navigation changes pages and new conversation returns to a draft without creating a chat', async () => {
     const before = await page.evaluate(() => window.echora.request<SessionRecord[]>('GET', '/sessions'));
-    await page.getByRole('button', { name: '任务面板', exact: true }).click();
-    await expect(page.getByRole('heading', { name: 'Kanban', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: '任务面板', exact: true })).toHaveClass(/active/);
+    await page.getByRole('button', { name: '看板', exact: true }).click();
+    await expect(page.getByRole('heading', { name: '看板总览', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '看板', exact: true })).toHaveClass(/active/);
     await page.getByRole('button', { name: '插件', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Custom', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: '插件', exact: true })).toHaveClass(/active/);
@@ -928,29 +928,29 @@ try {
     await page.getByRole('button', { name: '在 Echora 中开始新聊天', exact: true }).click();
     await expect(page.locator('.home-page')).toBeVisible();
     await expect(page.getByRole('button', { name: '切换项目：Echora', exact: true })).toHaveText('Echora');
-    await page.getByRole('button', { name: '任务面板', exact: true }).click();
-    await expect(page.getByRole('heading', { name: 'Kanban', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: '看板', exact: true }).click();
+    await expect(page.getByRole('heading', { name: '看板总览', exact: true })).toBeVisible();
     await page.getByRole('button', { name: '插件', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Custom', exact: true })).toBeVisible();
     const back = page.getByRole('button', { name: '返回', exact: true });
     const forward = page.getByRole('button', { name: '前进', exact: true });
     await expect(forward).toBeDisabled();
     await back.click();
-    await expect(page.getByRole('heading', { name: 'Kanban', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: '任务面板', exact: true })).toHaveClass(/active/);
+    await expect(page.getByRole('heading', { name: '看板总览', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '看板', exact: true })).toHaveClass(/active/);
     await back.click();
     await expect(page.locator('.home-page')).toBeVisible();
     await expect(page.getByRole('button', { name: '切换项目：Echora', exact: true })).toHaveText('Echora');
     await expect(projectGroup().locator('.project-row')).toHaveClass(/active/);
     await expect(page.locator('.sidebar [aria-current="page"]')).toHaveCount(0);
     await forward.click();
-    await expect(page.getByRole('heading', { name: 'Kanban', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '看板总览', exact: true })).toBeVisible();
     await forward.click();
     await expect(page.getByRole('heading', { name: 'Custom', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: '插件', exact: true })).toHaveClass(/active/);
     await expect(forward).toBeDisabled();
     await back.click();
-    await expect(page.getByRole('heading', { name: 'Kanban', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '看板总览', exact: true })).toBeVisible();
     await back.click();
     await expect(page.locator('.home-page')).toBeVisible();
     assert.deepEqual((await page.evaluate(() => window.echora.request<SessionRecord[]>('GET', '/sessions'))).map(session => session.id),
@@ -958,13 +958,13 @@ try {
   });
   await check('pull requests navigation opens a real project-backed code review page and returns through history', async () => {
     const sessionsBefore = await page.evaluate(() => window.echora.request<SessionRecord[]>('GET', '/sessions'));
-    await page.getByRole('button', { name: '拉取请求', exact: true }).click();
-    await expect(page.getByRole('button', { name: '拉取请求', exact: true })).toHaveClass(/active/);
-    await expect(page.getByRole('heading', { name: 'Code review', exact: true })).toBeVisible();
-    await page.getByLabel('Projects', { exact: true }).selectOption(projectPath);
-    await expect(page.locator('#pull-requests-page [role="status"]')).toHaveCount(0);
+    await page.getByRole('button', { name: '看板', exact: true }).click();
+    await expect(page.getByRole('button', { name: '看板', exact: true })).toHaveClass(/active/);
+    await page.locator('.board-sidebar').getByRole('button', { name: /代码审查/ }).click();
+    await expect(page.getByRole('heading', { name: '代码审查与 PR', exact: true })).toBeVisible();
+    await page.locator('.board-sidebar').getByRole('button', { name: /Echora|Widgets|全部项目/ }).first().click();
     await page.getByRole('button', { name: '返回', exact: true }).click();
-    await expect(page.locator('#pull-requests-page')).toHaveCount(0);
+    await expect(page.locator('.board-page')).toHaveCount(0);
     assert.deepEqual((await page.evaluate(() => window.echora.request<SessionRecord[]>('GET', '/sessions'))).map(session => session.id),
       sessionsBefore.map(session => session.id));
   });

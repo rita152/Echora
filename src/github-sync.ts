@@ -1,5 +1,7 @@
 import { hostname } from 'node:os';
 import type {
+  CheckoutPullRequestWorktreeResult,
+  CreatePullRequestResult,
   EventRecord,
   GitHubCheck,
   GitHubChecksSummary,
@@ -30,6 +32,7 @@ import {
 import { GitHubCredentials } from './github-credentials.js';
 import type { Runtime } from './runtime.js';
 import type { Store, UpsertGitHubLinkInput } from './store.js';
+import type { WorktreeService } from './worktree.js';
 
 const DEFAULT_BRANCHES = new Set(['main', 'master', 'develop', 'trunk']);
 const WATCHER_TTL_MS = 3 * 60_000;
@@ -168,6 +171,7 @@ export class GitHubSyncService {
   private readonly pendingCheckItems = new Set<string>();
   private readonly debounceTimers = new Map<string, NodeJS.Timeout>();
   private readonly taskListener: (event: EventRecord) => void;
+  private onLinkChangedHandler: ((link: GitHubSessionLinkRecord) => void) | null = null;
   private pollTimer: NodeJS.Timeout | null = null;
   private polling = false;
   private closed = false;
@@ -199,6 +203,10 @@ export class GitHubSyncService {
       }
     };
     this.runtime.globalEvents.on('event', this.taskListener);
+  }
+
+  setOnLinkChanged(handler: (link: GitHubSessionLinkRecord) => void): void {
+    this.onLinkChangedHandler = handler;
   }
 
   start(): void {
@@ -317,7 +325,7 @@ export class GitHubSyncService {
       const sessionIds = new Set<string>([
         ...this.activeStreams.keys(),
         ...this.watchedSessions.keys(),
-        ...this.store.listAllActiveGitHubLinks().map(link => link.sessionId),
+        ...this.store.listAllActiveGitHubLinks().flatMap(link => (link.sessionId ? [link.sessionId] : [])),
       ]);
       for (const sessionId of this.pendingCheckSessions) {
         if (!sessionIds.has(sessionId)) this.pendingCheckSessions.delete(sessionId);
@@ -420,6 +428,7 @@ export class GitHubSyncService {
       if (!issue && !pr) continue;
       const res = this.store.upsertGitHubLink({
         sessionId: link.sessionId,
+        worktreeId: link.worktreeId ?? null,
         repository: repo.label,
         host: repo.host,
         issueNumber: link.issueNumber,
@@ -443,7 +452,10 @@ export class GitHubSyncService {
         linkSource: link.linkSource,
         syncedAt,
       });
-      if (res.changed) changedSessions.add(link.sessionId);
+      if (res.changed) {
+        if (link.sessionId) changedSessions.add(link.sessionId);
+        if (res.record) this.onLinkChangedHandler?.(res.record);
+      }
     }
 
     for (const sessionId of changedSessions) {
@@ -468,6 +480,7 @@ export class GitHubSyncService {
 
       const res = this.store.upsertGitHubLink({
         sessionId: link.sessionId,
+        worktreeId: link.worktreeId ?? null,
         repository: repo.label,
         host: repo.host,
         issueNumber: link.issueNumber,
@@ -487,7 +500,10 @@ export class GitHubSyncService {
         linkSource: matchesClosingIssue ? 'closing_reference' : link.linkSource,
         syncedAt,
       });
-      if (res.changed) changedSessions.add(link.sessionId);
+      if (res.changed) {
+        if (link.sessionId) changedSessions.add(link.sessionId);
+        if (res.record) this.onLinkChangedHandler?.(res.record);
+      }
     }
 
     for (const sessionId of changedSessions) {
@@ -504,6 +520,7 @@ export class GitHubSyncService {
       if (link.issueNumber !== detail.number) continue;
       const res = this.store.upsertGitHubLink({
         sessionId: link.sessionId,
+        worktreeId: link.worktreeId ?? null,
         repository: repo.label,
         host: repo.host,
         issueNumber: detail.number,
@@ -514,7 +531,10 @@ export class GitHubSyncService {
         linkSource: link.linkSource,
         syncedAt,
       });
-      if (res.changed) changedSessions.add(link.sessionId);
+      if (res.changed) {
+        if (link.sessionId) changedSessions.add(link.sessionId);
+        if (res.record) this.onLinkChangedHandler?.(res.record);
+      }
     }
     for (const sessionId of changedSessions) {
       this.emitSessionGitHubUpdated(sessionId, repo.label, syncedAt);
@@ -551,9 +571,13 @@ export class GitHubSyncService {
     const repo = await resolveGitRepository(cwd);
     if (repo.status === 'ready') {
       const syncedAt = new Date().toISOString();
-      const sessions = new Set(this.store.listRepositoryGitHubLinks(repo.label, repo.host).map(link => link.sessionId));
+      const links = this.store.listRepositoryGitHubLinks(repo.label, repo.host);
+      const sessions = new Set(links.flatMap(link => (link.sessionId ? [link.sessionId] : [])));
       for (const sessionId of sessions) {
         this.emitSessionGitHubUpdated(sessionId, repo.label, syncedAt);
+      }
+      for (const link of links) {
+        this.onLinkChangedHandler?.(link);
       }
     }
   }
@@ -575,24 +599,26 @@ export class GitHubSyncService {
     }
   }
 
-  private enrichLifecycleItems(
+  enrichLifecycleItems(
     links: readonly GitHubSessionLinkRecord[],
     branchByCwd: Map<string, GitBranchStatus>,
     latestTasks: Map<string, TaskSummary>,
   ): GitHubLifecycleItem[] {
     const results: GitHubLifecycleItem[] = [];
     for (const link of links) {
-      const session = this.store.getSession(link.sessionId);
-      if (!session) continue;
-      const git = branchByCwd.get(session.cwd) ?? EMPTY_GIT_BRANCH_STATUS;
-      const latestTask = latestTasks.get(session.id) ?? null;
+      const session = link.sessionId ? this.store.getSession(link.sessionId) : undefined;
+      const worktree = link.worktreeId ? this.store.getWorktreeById(link.worktreeId) : undefined;
+      if (!session && !worktree) continue;
+      const cwd = session?.cwd ?? worktree!.path;
+      const git = branchByCwd.get(cwd) ?? EMPTY_GIT_BRANCH_STATUS;
+      const latestTask = session ? (latestTasks.get(session.id) ?? null) : null;
       const stage = deriveLifecycleStage(link, git.dirtyFileCount, latestTask?.status ?? null);
       results.push({
         ...link,
-        sessionTitle: session.title,
-        sessionKind: session.kind,
-        sessionCwd: session.cwd,
-        branch: git.currentBranch,
+        sessionTitle: session?.title ?? worktree?.title ?? (link.prTitle ?? link.issueTitle ?? 'Worktree'),
+        sessionKind: session?.kind ?? null,
+        sessionCwd: cwd,
+        branch: git.currentBranch ?? worktree?.branch ?? link.prHeadRef ?? null,
         dirtyFileCount: git.dirtyFileCount,
         taskStatus: latestTask?.status ?? null,
         taskTitle: latestTask?.title ?? null,
@@ -608,8 +634,10 @@ export class GitHubSyncService {
     const links = this.store.listRepositoryGitHubLinks(repo.label, repo.host);
     if (!links.length) return [];
     const uniqueCwds = [...new Set(links.flatMap(link => {
-      const session = this.store.getSession(link.sessionId);
-      return session ? [session.cwd] : [];
+      const session = link.sessionId ? this.store.getSession(link.sessionId) : undefined;
+      if (session) return [session.cwd];
+      const wt = link.worktreeId ? this.store.getWorktreeById(link.worktreeId) : undefined;
+      return wt ? [wt.path] : [];
     }))];
     const branchPairs = await Promise.all(uniqueCwds.map(async sessionCwd => [
       sessionCwd,
@@ -924,5 +952,190 @@ export class GitHubSyncService {
     const repo = await resolveGitRepository(session.cwd).catch(() => ({ status: 'not-repository' as const }));
     this.emitSessionGitHubUpdated(sessionId, repo.status === 'ready' ? repo.label : null, new Date().toISOString());
     return this.getSessionEnvironment(sessionId, false);
+  }
+
+  async createPullRequest(input: {
+    cwd: string;
+    title: string;
+    body?: string;
+    head?: string;
+    base: string;
+    draft?: boolean;
+    push?: boolean;
+    sessionId?: string | null;
+    worktreeId?: string | null;
+    boardItemId?: string | null;
+    closesIssueNumber?: number | null;
+    projectId?: string | null;
+  }): Promise<CreatePullRequestResult> {
+    const repo = await this.client.requireRepository(input.cwd);
+    const gitStatus = await readGitBranchStatus(input.cwd).catch(() => EMPTY_GIT_BRANCH_STATUS);
+    const headBranch = input.head?.trim() || gitStatus.currentBranch;
+    if (!headBranch) {
+      throw new HttpError(400, 'Cannot determine head branch to create a pull request');
+    }
+    if (input.push !== false) {
+      await this.client.pushBranch(input.cwd, headBranch);
+    }
+    let body = input.body?.trim() ?? '';
+    if (input.closesIssueNumber && !new RegExp(`#${input.closesIssueNumber}\\b`).test(body)) {
+      body = body ? `${body}\n\nCloses #${input.closesIssueNumber}` : `Closes #${input.closesIssueNumber}`;
+    }
+    const detail = await this.client.createPullRequest(input.cwd, {
+      title: input.title.trim(),
+      body,
+      head: headBranch,
+      base: input.base.trim(),
+      draft: input.draft,
+    });
+    const matchedWorktree = input.worktreeId
+      ? this.store.getWorktreeById(input.worktreeId)
+      : this.store.getWorktreeByPath(input.cwd);
+    const resolvedWorktreeId = input.worktreeId ?? matchedWorktree?.id ?? null;
+    const resolvedSessionId = input.sessionId ?? null;
+    const syncedAt = detail.syncedAt ?? new Date().toISOString();
+
+    let savedLink: GitHubSessionLinkRecord | null = null;
+    if (resolvedSessionId || resolvedWorktreeId) {
+      const upsert = this.store.upsertGitHubLink({
+        sessionId: resolvedSessionId,
+        worktreeId: resolvedWorktreeId,
+        repository: repo.label,
+        host: repo.host,
+        issueNumber: input.closesIssueNumber ?? null,
+        prNumber: detail.number,
+        prTitle: detail.title,
+        prUrl: detail.url,
+        prState: detail.state,
+        prIsDraft: detail.isDraft,
+        prHeadRef: detail.headRefName,
+        prBaseRef: detail.baseRefName,
+        prHeadOid: detail.headRefOid ?? null,
+        prMergeable: detail.mergeable,
+        prReviewDecision: detail.reviewDecision,
+        checksSummary: summarizeChecks(detail.checks),
+        commentCount: detail.commentCount,
+        commitCount: detail.commits.length,
+        linkSource: 'manual',
+        syncedAt,
+      });
+      savedLink = upsert.record;
+      if (savedLink) this.onLinkChangedHandler?.(savedLink);
+      if (resolvedSessionId) {
+        this.emitSessionGitHubUpdated(resolvedSessionId, repo.label, syncedAt);
+      }
+    }
+
+    let boardItem = input.boardItemId ? this.store.getBoardItem(input.boardItemId) ?? null : null;
+    if (!boardItem && resolvedSessionId) {
+      boardItem = this.store.getBoardItemBySessionId(resolvedSessionId) ?? null;
+    }
+    if (!boardItem && resolvedWorktreeId) {
+      boardItem = this.store.getBoardItemByWorktreeId(resolvedWorktreeId) ?? null;
+    }
+    if (boardItem && savedLink) {
+      boardItem = this.store.updateBoardItem(boardItem.id, {
+        githubLinkId: savedLink.id,
+        ...(resolvedWorktreeId && !boardItem.worktreeId ? { worktreeId: resolvedWorktreeId } : {}),
+        ...(resolvedSessionId && !boardItem.sessionId ? { sessionId: resolvedSessionId } : {}),
+      }) ?? boardItem;
+    } else if (!boardItem && savedLink) {
+      boardItem = this.store.createBoardItem({
+        projectId: input.projectId ?? matchedWorktree?.projectId ?? null,
+        title: detail.title,
+        sessionId: resolvedSessionId,
+        worktreeId: resolvedWorktreeId,
+        githubLinkId: savedLink.id,
+      });
+    }
+
+    return { pullRequest: detail, link: savedLink, boardItem };
+  }
+
+  async checkoutPullRequestToWorktree(
+    worktrees: WorktreeService,
+    input: {
+      repoPath: string;
+      number: number;
+      branchName?: string;
+      worktreePath?: string;
+      projectId?: string | null;
+    },
+  ): Promise<CheckoutPullRequestWorktreeResult> {
+    const repo = await this.client.requireRepository(input.repoPath);
+    const detail = await this.client.getPullRequest(input.repoPath, input.number);
+    const fetchedRef = await this.client.fetchPullRequestHead(input.repoPath, input.number, detail.headRefName);
+    const branchName = input.branchName?.trim() || `echora/pr-${detail.number}`;
+    const existingList = await worktrees.listWorktrees([input.repoPath]);
+    const existingByBranch = existingList.find(
+      wt => !wt.isMain && (wt.branch === branchName || wt.branch === detail.headRefName),
+    );
+
+    const created = existingByBranch
+      ? await worktrees.createOrReuseWorktree({
+          repoPath: input.repoPath,
+          mode: 'reuse',
+          reusePath: existingByBranch.path,
+          title: `PR #${detail.number}: ${detail.title}`,
+          projectId: input.projectId ?? null,
+        })
+      : await worktrees.createOrReuseWorktree({
+          repoPath: input.repoPath,
+          mode: 'create',
+          baseRef: fetchedRef,
+          branchName,
+          ...(input.worktreePath ? { worktreePath: input.worktreePath } : {}),
+          title: `PR #${detail.number}: ${detail.title}`,
+          projectId: input.projectId ?? null,
+        });
+
+    const closingIssues = extractClosingIssueNumbers(detail.title, detail.body, repo.label);
+    const syncedAt = detail.syncedAt ?? new Date().toISOString();
+    const upsert = this.store.upsertGitHubLink({
+      worktreeId: created.worktree.id,
+      repository: repo.label,
+      host: repo.host,
+      issueNumber: closingIssues[0] ?? null,
+      prNumber: detail.number,
+      prTitle: detail.title,
+      prUrl: detail.url,
+      prState: detail.state,
+      prIsDraft: detail.isDraft,
+      prHeadRef: detail.headRefName,
+      prBaseRef: detail.baseRefName,
+      prHeadOid: detail.headRefOid ?? null,
+      prMergeable: detail.mergeable,
+      prReviewDecision: detail.reviewDecision,
+      checksSummary: summarizeChecks(detail.checks),
+      commentCount: detail.commentCount,
+      commitCount: detail.commits.length,
+      linkSource: 'manual',
+      syncedAt,
+    });
+    const link = upsert.record!;
+    this.onLinkChangedHandler?.(link);
+
+    const existingBoardItem = this.store.getBoardItemByWorktreeId(created.worktree.id)
+      ?? this.store.getBoardItemByGitHubLinkId(link.id);
+    const boardItem = existingBoardItem
+      ? (this.store.updateBoardItem(existingBoardItem.id, {
+          worktreeId: created.worktree.id,
+          githubLinkId: link.id,
+          ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+        }) ?? existingBoardItem)
+      : this.store.createBoardItem({
+          projectId: input.projectId ?? created.worktree.projectId ?? null,
+          title: `PR #${detail.number}: ${detail.title}`,
+          notes: detail.url,
+          worktreeId: created.worktree.id,
+          githubLinkId: link.id,
+        });
+
+    return {
+      worktree: created.worktree,
+      reused: created.reused,
+      link,
+      boardItem,
+    };
   }
 }

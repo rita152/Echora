@@ -105,8 +105,8 @@ for (const theme of ['light', 'dark'] as const) {
     await page.waitForFunction(() => !(document.querySelector('button[aria-label="新建会话"]') as HTMLButtonElement).disabled);
     manifest.electronVersion = await desktop.evaluate(() => process.versions.electron);
     await capture(page, `home-${theme}`, ['原生模型标签为“6.1 Sol 轻度”，Electron 展示真实 Pi 配置的“Pi 默认模型”。']);
-    await page.getByRole('button', { name: '任务面板', exact: true }).click();
-    await page.locator('.tasks-page').waitFor();
+    await page.getByRole('button', { name: '看板', exact: true }).click();
+    await page.locator('.board-page').waitFor();
     await capture(page, `tasks-${theme}`);
     await page.getByRole('navigation', { name: '应用导航', exact: true }).getByRole('button', { name: '插件', exact: true }).click();
     await capture(page, `custom-plugins-${theme}`);

@@ -111,7 +111,10 @@ export class Runtime {
     return session;
   }
 
-  async createSession(cwd: string, model: ModelSelection | null, details: Pick<SessionRecord, 'title' | 'kind' | 'parentSessionId'> = {
+  async createSession(cwd: string, model: ModelSelection | null, details: Pick<SessionRecord, 'title' | 'kind' | 'parentSessionId'> & {
+    projectId?: string | null;
+    worktreeId?: string | null;
+  } = {
     title: '新会话', kind: 'orchestrator', parentSessionId: null,
   }, preferences: {
     thinkingLevel?: PiThinkingLevel;
@@ -139,6 +142,9 @@ export class Runtime {
       preferences.modelOverride ??= parent.modelOverride;
       preferences.thinkingLevel ??= parent.thinkingLevel ?? undefined;
     }
+    const matchedWorktree = this.store.getWorktreeByPath(directory);
+    const worktreeId = details.worktreeId !== undefined ? details.worktreeId : (matchedWorktree?.id ?? null);
+    const projectId = details.projectId !== undefined ? details.projectId : (matchedWorktree?.projectId ?? null);
     const timestamp = new Date().toISOString();
     const session = this.store.createSession({
       id: randomUUID(),
@@ -147,9 +153,13 @@ export class Runtime {
       modelOverride: preferences.modelOverride ?? null,
       thinkingLevel: preferences.thinkingLevel ?? null,
       sessionFile: null,
+      projectId,
+      worktreeId,
       createdAt: timestamp,
       updatedAt: timestamp,
-      ...details,
+      title: details.title,
+      kind: details.kind,
+      parentSessionId: details.parentSessionId,
     });
     this.publish(session.id, null, 'session.created', session);
     return session;

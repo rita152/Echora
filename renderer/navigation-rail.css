@@ -23,11 +23,22 @@
   margin-top: 46px;
 }
 .navigation-rail-item {
+  position: relative;
   width: 36px;
   height: 36px;
   flex: none;
   border-radius: 8px;
   color: var(--ref-sidebar-icon-muted);
+}
+.navigation-rail-badge {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #d97706;
+  box-shadow: 0 0 0 1.5px var(--ref-sidebar-surface);
 }
 .navigation-rail-item:hover {
   background: transparent;

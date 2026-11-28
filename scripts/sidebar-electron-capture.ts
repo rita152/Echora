@@ -215,9 +215,12 @@ for (const theme of ['light', 'dark']) {
       await page.clock.setFixedTime(new Date(referenceManifest.scenes.find(referenceScene => referenceScene.name === `${scene}-${theme}`)!.capturedAt));
       const echora = page.locator('.project-group').filter({ has: page.getByRole('button', { name: 'Echora', exact: true }) }).first();
       if (scene === 'nav-tasks' || scene === 'nav-plugins' || scene === 'nav-pull-requests') {
-        const label = scene === 'nav-tasks' ? '任务面板' : scene === 'nav-plugins' ? '插件' : '拉取请求';
+        const label = scene === 'nav-plugins' ? '插件' : '看板';
         await click(cdp, page.getByRole('button', { name: label, exact: true }));
         await expect(page.getByRole('button', { name: label, exact: true })).toHaveClass(/active/);
+        if (scene === 'nav-pull-requests') {
+          await click(cdp, page.locator('.board-sidebar').getByRole('button', { name: /代码审查/ }));
+        }
       }
       if (scene === 'sidebar-collapsed') {
         await click(cdp, page.getByRole('button', { name: '切换侧边栏', exact: true }));

@@ -1081,6 +1081,27 @@ export class DirectGitHubApi {
     });
     this.invalidateRepository(repo.host, repo.label);
   }
+
+  async createPullRequest(
+    repo: ResolvedGitHubRepository,
+    input: { title: string; body?: string; head: string; base: string; draft?: boolean },
+    token: string,
+  ): Promise<PullRequestDetail> {
+    const prefix = `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
+    const res = await this.requestJson<unknown>(repo.host, `${prefix}/pulls`, token, {
+      method: 'POST',
+      body: {
+        title: input.title,
+        ...(input.body !== undefined ? { body: input.body } : {}),
+        head: input.head,
+        base: input.base,
+        ...(input.draft !== undefined ? { draft: input.draft } : {}),
+      },
+    });
+    const created = restPullSchema.parse(res.data);
+    this.invalidateRepository(repo.host, repo.label);
+    return this.getPullRequest(repo, created.number, token);
+  }
 }
 
 // ---------- gh CLI fallback adapter ----------
@@ -1511,6 +1532,87 @@ export class GitHubClient {
     const args = ghApiArgs(repo, '--method', 'POST', `repos/${repo.label}/pulls/${number}/requested_reviewers`);
     for (const reviewer of unique) args.push('-f', `reviewers[]=${reviewer}`);
     await ghExec(args, repo.rootPath);
+  }
+
+  async pushBranch(cwd: string, branch?: string | null): Promise<string> {
+    const targetBranch = branch?.trim()
+      || (await run('git', ['-C', cwd, 'symbolic-ref', '--quiet', '--short', 'HEAD'], { timeout: 5_000 }))
+        .stdout.trim();
+    if (!targetBranch) {
+      throw new HttpError(400, 'Cannot push from a detached HEAD without specifying a branch');
+    }
+    try {
+      await run('git', ['-C', cwd, 'push', '-u', 'origin', targetBranch], {
+        timeout: 60_000,
+        maxBuffer: 4 * 1024 * 1024,
+      });
+    } catch (cause) {
+      const failure = cause as { stderr?: string; stdout?: string; message?: string };
+      throw new HttpError(400, failure.stderr?.trim() || failure.stdout?.trim() || failure.message || 'git push failed');
+    }
+    return targetBranch;
+  }
+
+  async fetchPullRequestHead(cwd: string, number: number, headRefName?: string | null): Promise<string> {
+    const localRef = `refs/remotes/origin/pr-${number}`;
+    try {
+      await run('git', ['-C', cwd, 'fetch', 'origin', `pull/${number}/head:${localRef}`], {
+        timeout: 60_000,
+        maxBuffer: 4 * 1024 * 1024,
+      });
+      return localRef;
+    } catch {
+      if (headRefName?.trim()) {
+        const branchRef = headRefName.trim();
+        const remoteTracking = `refs/remotes/origin/${branchRef}`;
+        try {
+          await run('git', ['-C', cwd, 'fetch', 'origin', `${branchRef}:${remoteTracking}`], {
+            timeout: 60_000,
+            maxBuffer: 4 * 1024 * 1024,
+          });
+          return remoteTracking;
+        } catch (fallbackCause) {
+          const failure = fallbackCause as { stderr?: string; stdout?: string; message?: string };
+          throw new HttpError(400, failure.stderr?.trim() || failure.stdout?.trim() || failure.message || 'Failed to fetch PR branch');
+        }
+      }
+      throw new HttpError(400, `Failed to fetch pull request #${number} from origin`);
+    }
+  }
+
+  async createPullRequest(
+    cwd: string,
+    input: { title: string; body?: string; head: string; base: string; draft?: boolean },
+  ): Promise<PullRequestDetail> {
+    const repo = await this.requireRepository(cwd);
+    const { mode, token } = await this.resolveMode(repo.host);
+    if (mode === 'api') {
+      if (!token && !this.api.hasBaseUrlOverride) {
+        throw new HttpError(401, `Configure a GitHub token for ${repo.host} before creating a pull request`);
+      }
+      return this.api.createPullRequest(repo, input, token ?? '');
+    }
+    const args = [
+      'pr', 'create', '--repo', repo.argument,
+      '--title', input.title,
+      '--body', input.body ?? '',
+      '--head', input.head,
+      '--base', input.base,
+    ];
+    if (input.draft) args.push('--draft');
+    const urlOut = (await ghExec(args, repo.rootPath)).trim();
+    const match = /\/pull\/(\d+)/.exec(urlOut);
+    if (match) {
+      return this.getPullRequest(cwd, Number(match[1]));
+    }
+    const inbox = await this.listInbox(cwd);
+    if (inbox.status === 'ready') {
+      const found = inbox.items.find(
+        item => item.kind === 'pullRequest' && item.headRefName === input.head && item.state === 'OPEN',
+      );
+      if (found) return this.getPullRequest(cwd, found.number);
+    }
+    throw new HttpError(502, `Pull request created (${urlOut}), but failed to fetch details`);
   }
 
   private async listInboxViaGh(repo: ResolvedGitHubRepository): Promise<GitHubInboxList> {

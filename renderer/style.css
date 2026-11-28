@@ -197,19 +197,16 @@ button svg {
 .app.sidebar-hidden > .navigation-rail {
   background: var(--ref-surface);
 }
-.app.page-pullRequests:has(.pull-requests-page.has-mobile-selection) > .navigation-rail {
-  background: var(--ref-surface);
-}
 .app.sidebar-hidden.panel-open {
   grid-template-columns: var(--navigation-rail-width) 0 0 minmax(384px, 1fr) 0 var(--panel-width, minmax(320px, 30vw));
 }
-.app:is(.page-tasks, .page-worktrees, .page-custom, .page-pullRequests, .page-files, .page-browser) > .sidebar,
-.app:is(.page-tasks, .page-worktrees, .page-custom, .page-pullRequests, .page-files, .page-browser) > .left-handle {
+.app:is(.page-board, .page-custom, .page-files, .page-browser) > .sidebar,
+.app:is(.page-board, .page-custom, .page-files, .page-browser) > .left-handle {
   visibility: hidden;
   pointer-events: none;
   transition: none;
 }
-.app:is(.page-tasks, .page-worktrees, .page-custom, .page-pullRequests, .page-files, .page-browser) > .workspace {
+.app:is(.page-board, .page-custom, .page-files, .page-browser) > .workspace {
   grid-column: 2 / -1;
 }
 @keyframes panel-content-enter {
@@ -222,14 +219,10 @@ button svg {
 }
 .app.page-chat > .sidebar > *,
 .app.page-chat > .workspace > :not(.global-error),
-.tasks-page-sidebar > *,
-.tasks-page-main > *,
-.worktrees-sidebar > *,
-.worktrees-main > *,
+.board-sidebar > *,
+.board-main > *,
 .custom-page-sidebar > *,
 .custom-page-main > *,
-.cr-list-pane > *,
-.cr-detail-pane > *,
 .file-page-sidebar > *,
 .file-page-main > *,
 .browser-page-sidebar > *,
@@ -276,8 +269,7 @@ button svg {
   display: flex;
   gap: 6px;
 }
-.app.sidebar-hidden .titlebar-history,
-.app.page-pullRequests:has(.pull-requests-page.has-mobile-selection) .titlebar-history {
+.app.sidebar-hidden .titlebar-history {
   display: none;
 }
 .titlebar-actions {
@@ -1885,12 +1877,10 @@ button svg {
   .app, .sidebar, .titlebar-leading, .chat-header { transition: none; }
   .app.page-chat > .sidebar > *,
   .app.page-chat > .workspace > :not(.global-error),
-  .tasks-page-sidebar > *,
-  .tasks-page-main > *,
+  .board-sidebar > *,
+  .board-main > *,
   .custom-page-sidebar > *,
   .custom-page-main > *,
-  .cr-list-pane > *,
-  .cr-detail-pane > *,
   .file-page-sidebar > *,
   .file-page-main > *,
   .spin,

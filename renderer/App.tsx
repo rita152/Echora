@@ -21,7 +21,6 @@ import type {
   ScheduledNotificationRecord,
   ScheduledTaskRecord,
   SessionRecord,
-  TaskRecord,
   TaskSummary,
 } from '../src/domain.js';
 import { Composer } from './Composer';
@@ -40,7 +39,8 @@ import {
   type DraftFileReference,
 } from './model';
 import { CustomPage, SettingsPage } from './Pages';
-import { TasksPage, type CreateTaskInput, type CreateTaskResult } from './TasksPage';
+import { BoardPage } from './board/BoardPage';
+import type { BoardRouteTarget, CodeReviewChatHandoff } from './board/board-model';
 import { SidePanel, type PanelTab } from './SidePanel';
 import { FilePanel } from './WorkspaceFiles';
 import {
@@ -57,9 +57,7 @@ import { SidebarProjects } from './SidebarProjects';
 import { ChatSearch, type ChatSearchMode } from './ChatSearch';
 import { NavigationRail } from './NavigationRail';
 import { SidebarTooltipLayer } from './SidebarTooltip';
-import { PullRequestsPage, type CodeReviewChatHandoff, type RequestedReviewSelection } from './PullRequestsPage';
 import { HomeContextBar, defaultHomeWorktreeDraft, type HomeWorktreeDraft } from './HomeContextBar';
-import { WorktreesPage } from './WorktreesPage';
 import { EnvironmentPanel, type OpenReviewTarget } from './ChatEnvironmentBar';
 import { ImageViewer } from './ImageViewer';
 import {
@@ -72,10 +70,10 @@ import {
 } from './image-viewer-context';
 import { assignSidebarSession, deriveSidebar, defaultSidebarPreferences, loadSidebarPreferences, moveSidebarItem, orderSidebarProjects, reconcileSidebarProjects, saveSidebarPreferences, sidebarProjectForPath, sidebarProjectName, SIDEBAR_STORAGE_KEY, type SidebarPreferences, type SidebarProject } from './sidebar-state';
 
-type Page = 'chat' | 'tasks' | 'worktrees' | 'custom' | 'files' | 'browser' | 'pullRequests' | 'settings';
+type Page = 'chat' | 'board' | 'custom' | 'files' | 'browser' | 'settings';
 type NavigationLocation = { page: 'chat'; sessionId: string }
   | { page: 'chat'; sessionId: null; projectId: string | null; sectionId: string | null; cwd: string }
-  | { page: 'tasks' | 'worktrees' | 'custom' | 'files' | 'browser' | 'pullRequests' };
+  | { page: 'board' | 'custom' | 'files' | 'browser' };
 
 function sameNavigationLocation(left: NavigationLocation | undefined, right: NavigationLocation): boolean {
   if (!left || left.page !== right.page) return false;
@@ -83,13 +81,6 @@ function sameNavigationLocation(left: NavigationLocation | undefined, right: Nav
   if (left.sessionId !== null || right.sessionId !== null) return left.sessionId === right.sessionId;
   return left.projectId === right.projectId && left.sectionId === right.sectionId && left.cwd === right.cwd;
 }
-
-const promptImages = (images: ReadonlyArray<{ dataUrl: string; assetId?: string }>) => images.flatMap(image => {
-  const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,(.+)$/.exec(image.dataUrl);
-  return match
-    ? [{ type: 'image' as const, mimeType: match[1]!, data: match[2]!, ...(image.assetId ? { assetId: image.assetId } : {}) }]
-    : [];
-});
 
 function sameModelPreference(
   left: ComposerModelPreference | null,
@@ -116,7 +107,12 @@ export function App() {
   const [schedules, setSchedules] = useState<ScheduledTaskRecord[]>([]);
   const [scheduleNotifications, setScheduleNotifications] = useState<ScheduledNotificationRecord[]>([]);
   const [activeScheduleToast, setActiveScheduleToast] = useState<ScheduledNotificationRecord | null>(null);
-  const [requestedScheduleId, setRequestedScheduleId] = useState<string | null>(null);
+  const [boardRouteTarget, setBoardRouteTarget] = useState<BoardRouteTarget | null>(null);
+  const [boardAttentionCount, setBoardAttentionCount] = useState(0);
+  const openBoard = useCallback((target?: BoardRouteTarget) => {
+    if (target) setBoardRouteTarget(target);
+    setPage('board');
+  }, []);
   const [sidebarPreferences, setSidebarPreferences] = useState(defaultSidebarPreferences);
   const latestSidebar = useRef(sidebarPreferences);
   const [sidebarOverlayOpen, setSidebarOverlayOpen] = useState(false);
@@ -156,10 +152,6 @@ export function App() {
     () => localStorage.getItem('echora.environment.showEditor') !== 'false',
   );
   const [environmentPanelOpen, setEnvironmentPanelOpen] = useState(environmentDefaultOpen);
-  const [requestedReview, setRequestedReview] = useState<RequestedReviewSelection | null>(null);
-  useEffect(() => {
-    if (page !== 'pullRequests') setRequestedReview(null);
-  }, [page]);
   const [rightPanel, setRightPanel] = useState(environmentDefaultOpen);
   const [panelTab, setPanelTab] = useState<PanelTab>('browser');
   const [panelTabRequest, setPanelTabRequest] = useState<{ tab: PanelTab; id: number } | null>(null);
@@ -179,7 +171,6 @@ export function App() {
   const browserAgentEventSequence = useRef(0);
   const browserOpenTabSequence = useRef(0);
   const seenModelUrlsBySession = useRef(new Map<string, Set<string>>());
-  const reviewRequestSequence = useRef(0);
   const pendingHomeHandoffs = useRef<Map<string, CodeReviewChatHandoff>>(new Map());
   const latestDraftProjectPath = useRef<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -538,8 +529,7 @@ export function App() {
         setSelectedId(sessionId);
         setPage('chat');
       } else {
-        setRequestedScheduleId(scheduleId);
-        setPage('tasks');
+        openBoard({ lens: 'scheduled', scheduleId });
       }
     });
     return () => {
@@ -578,10 +568,21 @@ export function App() {
         event.preventDefault();
         startDraft(draftProject ?? null);
       }
+      if (
+        (event.metaKey || event.ctrlKey)
+        && !event.shiftKey
+        && !event.altKey
+        && event.key.toLowerCase() === 'b'
+        && !searchOpen
+        && !(event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable="true"]'))
+      ) {
+        event.preventDefault();
+        openBoard();
+      }
     };
     window.addEventListener('keydown', shortcuts);
     return () => window.removeEventListener('keydown', shortcuts);
-  }, [bootstrap, draftProjectId, sidebarPreferences, searchOpen]);
+  }, [bootstrap, draftProjectId, openBoard, sidebarPreferences, searchOpen]);
   useEffect(() => {
     if (!bootstrap) return;
     const current = latestSidebar.current;
@@ -642,7 +643,7 @@ export function App() {
     setPage('chat');
     setRenaming(false);
   }
-  function openChatDraft(input: CodeReviewChatHandoff | { projectId: string | null; text: string }) {
+  async function openChatDraft(input: CodeReviewChatHandoff | { projectId: string | null; text: string }): Promise<void> {
     const project = input.projectId
       ? latestSidebar.current.projects.find(candidate => candidate.id === input.projectId) ?? null
       : null;
@@ -666,77 +667,11 @@ export function App() {
       setDraftSectionId(null);
       selectProject(project);
     }
-    const requestId = reviewRequestSequence.current + 1;
-    reviewRequestSequence.current = requestId;
-    setRequestedReview({ ...target, requestId });
-    setPage('pullRequests');
-  }
-  async function createPanelTask(input: CreateTaskInput): Promise<CreateTaskResult> {
-    if (!bootstrap) throw new Error('Desktop runtime is not ready');
-    const project = input.projectId
-      ? latestSidebar.current.projects.find(candidate => candidate.id === input.projectId) ?? null
-      : null;
-    const projectCwd = project?.hasSources ? project.path : workspaceCwd;
-    if (!projectCwd) throw new Error('Choose a project before creating a task');
-    const requestedPrompt = input.prompt.trim()
-      || (input.images.length > 0 ? `Inspect the attached image: ${input.images[0]!.name}` : '');
-    if (!requestedPrompt) throw new Error('Describe the task before creating it');
-    const modeInstruction = input.mode === 'plan'
-      ? 'Plan first. Inspect the workspace and propose a concrete implementation plan before editing files.'
-      : input.mode === 'debug'
-        ? 'Debug this systematically: reproduce the issue, identify the root cause, make the smallest safe fix, and verify it.'
-        : '';
-    const permissionInstruction = input.permission === 'read-only'
-      ? 'Do not modify files. Inspect the workspace and report findings only.'
-      : input.permission === 'workspace'
-        ? `Only read or modify files inside ${projectCwd}.`
-        : '';
-    const goalInstruction = input.sendAsGoal
-      ? 'Treat this as a durable goal and continue until it is complete or you need user input.'
-      : '';
-    const prompt = [modeInstruction, permissionInstruction, goalInstruction, requestedPrompt]
-      .filter(Boolean).join('\n\n');
-    const separator = input.model?.indexOf('/') ?? -1;
-    const model = separator > 0 && input.model
-      ? {
-          provider: input.model.slice(0, separator),
-          modelId: input.model.slice(separator + 1),
-        }
-      : null;
-    const workspace = await window.echora.prepareTaskWorkspace(
-      projectCwd,
-      input.environment,
-      input.environment === 'worktree'
-        ? {
-            deviceId: input.deviceId,
-            mode: input.worktreeMode,
-            baseRef: input.worktreeBaseRef,
-            branchName: input.worktreeBranchName,
-            worktreePath: input.worktreePath,
-            reusePath: input.worktreeReusePath,
-            projectId: input.projectId,
-          }
-        : undefined,
-    );
-    const session = await window.echora.request<SessionRecord>('POST', '/sessions', {
-      cwd: workspace.cwd,
-      title: prompt.slice(0, 60),
-      ...(model ? { model, explicitModel: true } : {}),
-      ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
+    openBoard({
+      lens: 'review',
+      projectId: project?.id ?? undefined,
+      reviewTarget: { cwd: target.projectPath, kind: target.kind, number: target.number },
     });
-    placeNewSession(session, input.projectId);
-    if (input.sendAsDraft) {
-      composerDrafts.update(session.id, current => ({ ...current, text: prompt, references: [] }));
-      try { await refreshSessions(); } catch (cause) { setError(String(cause)); }
-      return { sessionId: session.id, branch: workspace.branch };
-    }
-    const task = await window.echora.request<TaskRecord>('POST', `/sessions/${session.id}/prompts`, {
-      clientId: bootstrap.clientId,
-      text: prompt,
-      images: promptImages(input.images),
-    });
-    try { await refreshSessions(); } catch (cause) { setError(String(cause)); }
-    return { sessionId: session.id, taskId: task.id, branch: workspace.branch };
   }
   function setPanelOpen(open: boolean) {
     setRightPanel(open);
@@ -1068,13 +1003,11 @@ export function App() {
       ? '.file-page-sidebar'
       : page === 'browser'
         ? '.browser-page-sidebar'
-        : page === 'pullRequests'
-          ? '.cr-list-pane'
-          : page === 'tasks'
-            ? '.tasks-page-sidebar'
-            : page === 'custom'
-              ? '.custom-page-sidebar'
-              : '.sidebar';
+        : page === 'board'
+          ? '.board-sidebar'
+          : page === 'custom'
+            ? '.custom-page-sidebar'
+            : '.sidebar';
     const sidebarElement = app.querySelector(sidebarSelector);
     const sidebarWidth = sidebarVisible && sidebarElement ? sidebarElement.getBoundingClientRect().width : 0;
     const initialWidth = draggingSidebar ? sidebarWidth : app.querySelector('.side-panel')!.getBoundingClientRect().width;
@@ -1171,6 +1104,7 @@ export function App() {
     }
     const session = pending?.session ?? (await window.echora.request<SessionRecord>('POST', '/sessions', {
       cwd: sessionCwd,
+      projectId: draftProjectId,
       title: text.trim().slice(0, 60) || images[0]?.name || '新会话',
       ...(preference && { model: preference.model, thinkingLevel: preference.thinkingLevel, explicitModel: preference.explicit }),
     }));
@@ -1286,11 +1220,10 @@ export function App() {
       </div>
       <NavigationRail
         page={page}
+        boardAttentionCount={boardAttentionCount}
         onHome={() => startDraft(draftProject ?? null)}
-        onTasks={() => setPage('tasks')}
-        onWorktrees={() => setPage('worktrees')}
+        onBoard={() => openBoard()}
         onPlugins={() => setPage('custom')}
-        onPullRequests={() => setPage('pullRequests')}
         onFiles={() => setPage('files')}
         onBrowser={() => { setBrowserReturnToChat(false); setPage('browser'); }}
         onSettings={() => setPage('settings')}
@@ -1415,53 +1348,29 @@ export function App() {
               }))
             }
           />
-        ) : page === 'pullRequests' ? (
-          <PullRequestsPage projects={sidebarPreferences.projects} sessions={sessions} clientId={bootstrap?.clientId ?? ''} selectedProjectId={draftProjectId}
-            requestedSelection={requestedReview}
-            listOpen={sidebarOpen}
-            onResizeSidebar={(event) => resize(event, 'left')}
-            onProjectChange={id => {
-              setDraftSectionId(null);
-              selectProject(sidebarPreferences.projects.find(project => project.id === id));
-            }}
-            onOpenSession={sessionId => openSession(sessionId)}
-            onOpenInChat={openChatDraft} />
-        ) : page === 'tasks' ? (
-          <TasksPage
-            projects={sidebarPreferences.projects}
+        ) : page === 'board' ? (
+          <BoardPage
+            projects={orderedProjects}
             sessions={sessions.filter(session => !sidebarPreferences.archived.includes(session.id))}
-            tasks={tasks}
+            archivedSessionIds={sidebarPreferences.archived}
             schedules={schedules}
             scheduleNotifications={scheduleNotifications}
-            clientId={bootstrap?.clientId ?? ''}
-            device={bootstrap ? { id: bootstrap.device.id, name: bootstrap.device.name } : { id: 'local', name: 'local' }}
-            requestedScheduleId={requestedScheduleId}
-            onClearRequestedSchedule={() => setRequestedScheduleId(null)}
-            onRefreshSchedules={refreshSchedules}
-            onMarkScheduleNotificationRead={markScheduleNotificationRead}
-            onMarkAllScheduleNotificationsRead={markAllScheduleNotificationsRead}
-            initialProjectId={draftProjectId}
+            clientId={bootstrap?.clientId ?? 'desktop'}
+            device={bootstrap
+              ? {
+                  id: bootstrap.device.id,
+                  name: bootstrap.device.name,
+                  platform: bootstrap.device.platform,
+                }
+              : { id: 'local', name: 'local', platform: 'darwin' }}
             sidebarOpen={sidebarOpen}
+            initialProjectId={draftProjectId}
+            routeTarget={boardRouteTarget}
+            onConsumeRouteTarget={() => setBoardRouteTarget(null)}
             onResizeSidebar={(event) => resize(event, 'left')}
-            onRefresh={async () => {
-              await Promise.all([refreshSessions(), refreshSchedules()]);
-            }}
-            onOpen={openSession}
-            onCreateTask={createPanelTask}
-            onOpenDraft={openChatDraft}
-            onSendToSession={async (sessionId, text, images) => {
-              if (!bootstrap) throw new Error('Desktop runtime is not ready');
-              await window.echora.request('POST', `/sessions/${sessionId}/prompts`, {
-                clientId: bootstrap.clientId,
-                text,
-                images: promptImages(images),
-              });
-            }}
+            onOpenSession={sessionId => openSession(sessionId)}
+            onOpenChatDraft={openChatDraft}
             onStopTask={taskId => window.echora.request('POST', `/tasks/${taskId}/abort`).then(() => undefined)}
-            onRenameSession={async (sessionId, title) => {
-              await window.echora.request('PATCH', `/sessions/${sessionId}`, { title });
-              await refreshSessions();
-            }}
             onArchiveSession={async sessionId => {
               await abortPendingTasks(tasks.filter(task => task.sessionId === sessionId));
               const current = latestSidebar.current;
@@ -1473,26 +1382,13 @@ export function App() {
                 unread: current.unread.filter(id => id !== sessionId),
               });
             }}
-          />
-        ) : page === 'worktrees' ? (
-          <WorktreesPage
-            projects={orderedProjects}
-            sessions={sessions}
-            clientId={bootstrap?.clientId ?? 'desktop'}
-            sidebarOpen={sidebarOpen}
-            onResizeSidebar={(event) => resize(event, 'left')}
-            onOpenSession={openSession}
-            onReuseWorktreeInNewSession={async (wt) => {
-              const session = await window.echora.request<SessionRecord>('POST', '/sessions', {
-                cwd: wt.path,
-                title: wt.branch ? `Worktree: ${wt.branch}` : 'Worktree 会话',
-              });
-              const matchedProject = sidebarProjectForPath(orderedProjects, wt.repoRoot);
-              const placed = placeNewSession(session, matchedProject?.id ?? null);
-              await refreshSessions();
-              openSession(session.id, placed);
+            onRefresh={async () => {
+              await Promise.all([refreshSessions(), refreshSchedules()]);
             }}
-            onRefreshSessions={refreshSessions}
+            onRefreshSchedules={refreshSchedules}
+            onMarkScheduleNotificationRead={markScheduleNotificationRead}
+            onMarkAllScheduleNotificationsRead={markAllScheduleNotificationsRead}
+            onAttentionCountChange={setBoardAttentionCount}
           />
         ) : page === 'custom' ? (
           <CustomPage
@@ -1562,7 +1458,7 @@ export function App() {
                   existingWorktrees={draftProjectWorktrees}
                   gitRefs={draftGitRefs}
                   defaultWorktreeRoot={devices.find(d => d.id === draftDeviceId)?.defaultWorktreeRoot ?? null}
-                  onOpenWorktreeManager={() => setPage('worktrees')}
+                  onOpenWorktreeManager={() => openBoard({ lens: 'worktrees' })}
                   onSelectProject={selectHomeProject}
                   onCreateProject={() => setCreateProjectRequest(value => value + 1)}
                   onCheckoutBranch={checkoutDraftBranch}
@@ -1664,7 +1560,7 @@ export function App() {
             }}
             onOpenWorktrees={() => {
               setEnvironmentPanelOpen(false);
-              setPage('worktrees');
+              openBoard({ lens: 'worktrees' });
             }}
             onOpenReviewItem={target => {
               setEnvironmentPanelOpen(false);
@@ -1672,7 +1568,7 @@ export function App() {
             }}
             onOpenCodeReview={() => {
               setEnvironmentPanelOpen(false);
-              setPage('pullRequests');
+              openBoard({ lens: 'review' });
             }}
             onOpenUrl={url => {
               setEnvironmentPanelOpen(false);
@@ -1785,8 +1681,7 @@ export function App() {
               const target = activeScheduleToast;
               setActiveScheduleToast(null);
               void markScheduleNotificationRead(target.id).catch(() => {});
-              setRequestedScheduleId(target.scheduleId);
-              setPage('tasks');
+              openBoard({ lens: 'scheduled', scheduleId: target.scheduleId });
             }}
           >
             查看详情

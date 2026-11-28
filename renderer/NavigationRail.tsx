@@ -1,30 +1,34 @@
 import { Icon } from './Icon';
 import './navigation-rail.css';
 
-type RailPage = 'chat' | 'tasks' | 'worktrees' | 'custom' | 'files' | 'browser' | 'pullRequests' | 'settings';
+type RailPage = 'chat' | 'board' | 'custom' | 'files' | 'browser' | 'settings';
 
 export function NavigationRail({
   page,
+  boardAttentionCount = 0,
   onHome,
-  onTasks,
-  onWorktrees,
+  onBoard,
   onPlugins,
-  onPullRequests,
   onFiles,
   onBrowser,
   onSettings,
 }: {
   page: RailPage;
+  boardAttentionCount?: number;
   onHome(): void;
-  onTasks(): void;
-  onWorktrees(): void;
+  onBoard(): void;
   onPlugins(): void;
-  onPullRequests(): void;
   onFiles(): void;
   onBrowser(): void;
   onSettings(): void;
 }) {
-  function item(pageName: RailPage, label: string, icon: string, onClick: () => void) {
+  function item(
+    pageName: RailPage,
+    label: string,
+    icon: string,
+    onClick: () => void,
+    attentionDot = false,
+  ) {
     const selected = page === pageName;
     return (
       <button
@@ -35,6 +39,7 @@ export function NavigationRail({
         onClick={onClick}
       >
         <Icon name={icon} size={20} />
+        {attentionDot ? <span className="navigation-rail-badge" aria-hidden="true" /> : null}
       </button>
     );
   }
@@ -43,10 +48,8 @@ export function NavigationRail({
     <nav className="navigation-rail" aria-label="应用导航">
       <div className="navigation-rail-primary">
         {item('chat', '首页', 'navigation-home', onHome)}
-        {item('tasks', '任务面板', 'navigation-scheduled', onTasks)}
-        {item('worktrees', '工作树', 'home-worktree', onWorktrees)}
+        {item('board', '看板', 'navigation-board', onBoard, boardAttentionCount > 0)}
         {item('custom', '插件', 'navigation-plugins', onPlugins)}
-        {item('pullRequests', '拉取请求', 'pull-request', onPullRequests)}
         {item('files', '文件', 'panel-files', onFiles)}
         {item('browser', '浏览器', 'panel-browser', onBrowser)}
       </div>

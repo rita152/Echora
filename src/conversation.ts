@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import {
-  imageSourceMetadataSchema,
+  fileReferenceSchema,
   type EventRecord,
   type ImageSourceMetadata,
   type TaskRecord,
@@ -372,26 +372,10 @@ export interface FileReference {
 }
 const referencePromptStart = '<echora_prompt>\n';
 const referencePromptEnd = '\n</echora_prompt>';
-const referenceItemSchema = z
-  .object({
-    path: z.string(),
-    content: z.string(),
-    kind: z.enum(['text', 'image', 'snippet']).optional(),
-    lineStart: z.number().int().positive().optional(),
-    lineEnd: z.number().int().positive().optional(),
-    language: z.string().max(64).optional(),
-    label: z.string().max(500).optional(),
-    deviceId: z.string().max(200).optional(),
-    worktree: z.string().max(4096).optional(),
-    mimeType: z.string().optional(),
-    assetId: z.string().optional(),
-    metadata: imageSourceMetadataSchema.optional(),
-  })
-  .strict();
 const referencePromptSchema = z
   .object({
     prompt: z.string(),
-    references: z.array(referenceItemSchema),
+    references: z.array(fileReferenceSchema),
   })
   .strict();
 

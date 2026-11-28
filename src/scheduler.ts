@@ -889,6 +889,7 @@ export class SchedulerService {
         }
         let effectiveCwd = await this.validateNewSessionDirectory(schedule.cwd, schedule.deviceId);
         let branch: string | null = null;
+        let worktreeId: string | null = null;
         if (schedule.workspaceMode === 'worktree') {
           logs.push(logEntry(`Creating isolated git worktree from ${effectiveCwd} (base=${schedule.worktreeBaseRef ?? 'HEAD'}).`));
           const created = await this.options.worktreeService.createOrReuseWorktree({
@@ -901,6 +902,7 @@ export class SchedulerService {
           });
           effectiveCwd = created.worktree.path;
           branch = created.worktree.branch;
+          worktreeId = created.worktree.id;
           logs.push(logEntry(`Created worktree ${effectiveCwd} on branch ${branch}.`));
         }
 
@@ -909,13 +911,31 @@ export class SchedulerService {
         const createdSession = await this.runtime.createSession(
           effectiveCwd,
           schedule.model,
-          { title: sessionTitle, kind: 'orchestrator', parentSessionId: null },
+          {
+            title: sessionTitle,
+            kind: 'orchestrator',
+            parentSessionId: null,
+            projectId: schedule.projectId ?? null,
+            worktreeId,
+          },
           {
             thinkingLevel: schedule.thinkingLevel ?? undefined,
             modelOverride: schedule.model,
           },
         );
         logs.push(logEntry(`Created new orchestrator session ${createdSession.id} in ${effectiveCwd}.`));
+
+        try {
+          this.store.createBoardItem({
+            projectId: schedule.projectId ?? null,
+            title: sessionTitle,
+            sessionId: createdSession.id,
+            worktreeId,
+            scheduleId: schedule.id,
+          });
+        } catch {
+          // Do not abort scheduled execution if optional board card creation fails
+        }
 
         const triggerEvent = this.store.appendEvent(createdSession.id, null, 'scheduled_task.triggered', {
           scheduleId: schedule.id,

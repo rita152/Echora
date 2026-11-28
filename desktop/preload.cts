@@ -100,6 +100,26 @@ const bridge: DesktopBridge = {
       ipcRenderer.send('desktop:schedules:unsubscribe', subscriptionId);
     };
   },
+  subscribeBoard(onEvent, onStatus) {
+    const subscriptionId = globalThis.crypto.randomUUID();
+    const eventChannel = `desktop:board:event:${subscriptionId}`;
+    const statusChannel = `desktop:board:status:${subscriptionId}`;
+    const eventListener = (_event: Electron.IpcRendererEvent, value: Parameters<typeof onEvent>[0]) => onEvent(value);
+    const statusListener = (_event: Electron.IpcRendererEvent, value: Parameters<NonNullable<typeof onStatus>>[0]) => onStatus?.(value);
+    let active = true;
+    ipcRenderer.on(eventChannel, eventListener);
+    ipcRenderer.on(statusChannel, statusListener);
+    void ipcRenderer.invoke('desktop:board:subscribe', { subscriptionId }).catch((error: Error) => {
+      if (active) onStatus?.({ state: 'disconnected', error: error.message });
+    });
+    return () => {
+      active = false;
+      ipcRenderer.removeListener(eventChannel, eventListener);
+      ipcRenderer.removeListener(statusChannel, statusListener);
+      ipcRenderer.send('desktop:board:unsubscribe', subscriptionId);
+    };
+  },
+  dispatchBoardItem: (itemId, body) => ipcRenderer.invoke('desktop:board:dispatch', { itemId, body }),
   onScheduleNotificationClick(callback) {
     const listener = (_event: Electron.IpcRendererEvent, payload: Parameters<typeof callback>[0]) => callback(payload);
     ipcRenderer.on('desktop:schedules:notification-click', listener);

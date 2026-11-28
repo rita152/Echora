@@ -4,7 +4,7 @@ import type { SessionRecord, TaskSummary } from '../src/domain.js';
 import type { ProjectRepository } from '../desktop/contracts.js';
 import { Icon } from './Icon';
 import { abortPendingTasks, isPending } from './model';
-import { latestTaskBySession } from './tasks-state';
+import { latestTaskBySession } from './board/board-model';
 import {
   addSidebarProject, assignSidebarSession, removeSidebarProject,
   reorderSidebarProject, reorderSidebarThread,

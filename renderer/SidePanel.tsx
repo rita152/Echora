@@ -566,6 +566,8 @@ function SideChat({ tabId, session, sessions, clientId, refreshSessions, onHasMe
     try {
       const created = await window.echora.request<SessionRecord>('POST', '/sessions', {
         cwd: session.cwd, kind: 'side_chat', parentSessionId: parentId, title: '侧边聊天',
+        ...(session.projectId ? { projectId: session.projectId } : {}),
+        ...(session.worktreeId ? { worktreeId: session.worktreeId } : {}),
         ...(session.model ? { model: session.model } : {}),
       });
       localStorage.setItem(`echora.discussion.${tabId}`, created.id);

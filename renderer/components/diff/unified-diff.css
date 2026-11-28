@@ -1,0 +1,202 @@
+.udv-toolbar-root {
+  position: relative;
+  flex: none;
+}
+
+.udv-source-static {
+  padding: 0 10px;
+  font-size: 13px;
+  color: var(--ref-text);
+  line-height: 28px;
+}
+
+.udv-popup-left {
+  left: 8px;
+  right: auto;
+}
+
+.udv-select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ref-text-secondary);
+  cursor: pointer;
+  user-select: none;
+  padding: 0 6px;
+}
+
+.udv-select-all input,
+.udv-file-checkbox {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--ref-accent);
+  cursor: pointer;
+  flex: none;
+}
+
+.udv-file-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.udv-file-actions button {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--ref-text-tertiary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.udv-file-actions button:hover {
+  background: var(--ref-sidebar-hover);
+  color: var(--ref-text);
+}
+
+.udv-truncated-banner {
+  padding: 6px 12px;
+  font-size: 12px;
+  background: color-mix(in srgb, var(--ref-warning) 12%, transparent);
+  color: var(--ref-warning);
+  border-bottom: 1px solid var(--ref-border);
+}
+
+/* True 4-column split diff layout */
+.changes-diffs.split .udv-split-row > span.new-line {
+  border-left: 1px solid var(--ref-border);
+}
+
+.changes-diffs.split .udv-split-row > code.udv-split-old,
+.changes-diffs.split .udv-split-row > code.udv-split-new {
+  flex: 1 0 0;
+  min-width: 0;
+  width: 50%;
+}
+
+.changes-diffs.split .udv-split-row.added > code.udv-split-old {
+  background: transparent;
+}
+
+.changes-diffs.split .udv-split-row.deleted > code.udv-split-new {
+  background: transparent;
+}
+
+/* Inline PR Review Threads */
+.udv-inline-thread {
+  margin: 6px 12px;
+  border: 1px solid var(--ref-border);
+  border-radius: 10px;
+  background: var(--ref-surface);
+  overflow: hidden;
+  font-family: var(--ref-ui-font-family);
+  white-space: normal;
+}
+
+.udv-inline-thread.is-resolved {
+  opacity: 0.72;
+}
+
+.udv-inline-thread-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--ref-sidebar-hover);
+  border-bottom: 1px solid var(--ref-border);
+  font-size: 12px;
+}
+
+.udv-inline-thread-badge {
+  font-weight: 500;
+  color: var(--ref-text-secondary);
+}
+
+.udv-inline-thread-actions {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.udv-inline-thread-actions button {
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--ref-text-secondary);
+  background: var(--ref-control);
+  border: 1px solid var(--ref-border);
+}
+
+.udv-inline-thread-actions button:hover {
+  color: var(--ref-text);
+}
+
+.udv-inline-thread-comments {
+  display: flex;
+  flex-direction: column;
+}
+
+.udv-inline-comment {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--ref-border);
+  font-size: 13px;
+}
+
+.udv-inline-comment:last-child {
+  border-bottom: none;
+}
+
+.udv-inline-comment-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-size: 12px;
+  color: var(--ref-text-tertiary);
+}
+
+.udv-inline-comment-meta strong {
+  color: var(--ref-text);
+  font-weight: 500;
+}
+
+.udv-inline-thread-error {
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--ref-warning);
+}
+
+.udv-inline-reply-form {
+  padding: 8px 10px;
+  border-top: 1px solid var(--ref-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.udv-inline-reply-form textarea {
+  width: 100%;
+  resize: vertical;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--ref-border);
+  background: var(--ref-surface-under);
+  color: var(--ref-text);
+  font-size: 13px;
+}
+
+.udv-inline-reply-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.udv-inline-reply-actions button {
+  padding: 4px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  background: var(--ref-button);
+  color: var(--ref-button-text);
+}

@@ -67,8 +67,8 @@ curl -fsS "$ECHORA_URL/health"
 
 | 方法与路径 | 请求内容或查询 | 响应 |
 | --- | --- | --- |
-| `GET /health` | 无需 token | 运行状态、`apiVersion`（当前 `8`）、运行模式、`device` 信息、SDK 名称和版本 |
-| `POST /sessions` | `{cwd, model?: {provider, modelId}, thinkingLevel?, explicitModel?, title?, kind?, parentSessionId?}` | `201`，SessionRecord |
+| `GET /health` | 无需 token | 运行状态、`apiVersion`（当前 `9`）、运行模式、`device` 信息、SDK 名称和版本 |
+| `POST /sessions` | `{cwd, model?: {provider, modelId}, thinkingLevel?, explicitModel?, title?, kind?, parentSessionId?, projectId?, worktreeId?}` | `201`，SessionRecord |
 | `GET /sessions` | 无 | SessionRecord 数组 |
 | `GET /sessions/:id` | 无 | `{session, runtime, lastEventId}` |
 | `POST /sessions/:id/prompts` | `{clientId, text, images?: [{type, data, mimeType, assetId?}]}` | `202`，TaskRecord（传 `assetId` 时同时写入 `session_task_images` 绑定） |
@@ -239,7 +239,7 @@ curl -fsS "$ECHORA_URL/usage?clientId=api-example" \
 | `client-id` | 默认 CLI 客户端 UUID，重启后保持一致 |
 | `github-credentials.json` | 独立 GitHub API 凭据及传输/刷新偏好，权限 `0600`（不返回原始 token） |
 | `server.lock.sqlite` | 数据目录的进程独占锁；文件保留，锁在 server 退出时自动释放 |
-| `server.sqlite` 及 WAL 文件 | 会话索引、任务、事件、用量、`github_links`、`image_assets`/`session_task_images`、定时任务调度表与 Worktree/同步验证表（`user_version = 12`） |
+| `server.sqlite` 及 WAL 文件 | 会话索引、任务、事件、用量、`github_links`、`board_items`、`image_assets`/`session_task_images`、定时任务调度表与 Worktree/同步验证表（`user_version = 13`） |
 | `image-assets/<assetId>/` | 按资产 ID 隔离存放原图与合成图二进制文件，权限 `0600`（删除会话时清理独占目录） |
 | `sessions/<sessionId>/` | Pi JSONL 历史和 runtime.log |
 
@@ -413,6 +413,21 @@ server 内置 `WorktreeService`（`src/worktree.ts`、`src/worktree-worker-tool.
 | `GET /sessions/:id/workers` | 无 | 列出 `orchestrator` 会话下的全部并行 Worktree Worker 及其任务与 Worktree 状态 |
 | `POST /sessions/:id/workers` / `/workers/batch` | `{title?, prompt, clientId, worktreeMode?, baseRef?, branchName?, worktreePath?, reusePath?}` | `201`，将并行 `worker` 绑定到隔离 Worktree 并派发执行（用户直接向 `worker` 发送 prompt 仍返回 `403`） |
 | `POST /sessions/:id/workers/:workerId/stop` / `collect` | `{handoffToOrchestrator?, clientId?}` | 停止并行 Worker 或汇总其结果/改动统计并可选交接回主会话 |
+
+## 统一看板 API（`apiVersion: 9`）
+
+看板工作项与五列生命周期由 `BoardService`（`src/board.ts`）聚合；`board_items` 通过外键关联本地会话、Worktree、GitHub link 与定时任务。
+
+| 方法与路径 | 请求内容或查询 | 响应与说明 |
+| --- | --- | --- |
+| `GET /board/snapshot` | `?projectId=&deviceId=&includeArchived=1&repoPaths=` | 聚合工作项、会话/任务、Worker 计数、Worktree 与 GitHub 生命周期 |
+| `GET /board/stream` | SSE | `board.item_updated` / `board.item_deleted` 实时事件 |
+| `POST /board/items` | `{title, projectId?, notes?, priority?, draftConfig?, githubImport?, ...}` | `201`，创建工作项或从 GitHub Issue/PR 导入 |
+| `PATCH /board/items/:id` | 属性、列覆盖、置顶、审阅标记等 | 更新工作项；`markReviewed` 写入 `review_seen_at` |
+| `POST /board/items/reorder` | `{entries:[{id, sortOrder}]}` | 批量更新看板列内排序 |
+| `POST /board/items/:id/dispatch` | `{clientId, prompt?, environment?, deviceId?, worktree..., model?...}` | 原子准备 Worktree、创建会话并提交任务 |
+| `DELETE /board/items/:id` | `?mode=archive\|delete&removeWorktree=&deleteBranch=&forceWorktree=` | 归档/删除工作项；会话派生卡片以归档 tombstone 隐藏 |
+| `POST /board/migrate-local` | 旧版 `localStorage` 看板数据 | 幂等导入本地草稿、覆盖属性与隐藏会话 |
 
 ## 多 Provider 订阅 / API 管理与多维 Token 用量统计（`apiVersion: 7`）
 

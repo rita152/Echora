@@ -9,10 +9,13 @@ import { z, ZodError } from 'zod';
 import { Store } from './store.js';
 import { Runtime } from './runtime.js';
 import {
+  boardColumnSchema,
+  boardPrioritySchema,
   customMcpExposureSchema,
   customMcpTransportSchema,
   customResourceScopeSchema,
   defaultContinuePrompt,
+  draftTaskConfigSchema,
   imageAnnotationSchema,
   imageCommentSchema,
   imageDeviceMetadataSchema,
@@ -25,9 +28,11 @@ import {
   thinkingLevelSchema,
   usageAgentRoleSchema,
   worktreeSyncStrategySchema,
+  type BoardStreamEvent,
   type EventRecord,
   type ScheduleStreamEvent,
 } from './domain.js';
+import { BoardService } from './board.js';
 import { HttpError, errorMessage } from './errors.js';
 import { acquireServerLock } from './server-lock.js';
 import {
@@ -152,6 +157,8 @@ const sessionInput = z.object({
   title: z.string().trim().min(1).max(200).default('新会话'),
   kind: z.enum(['orchestrator', 'side_chat', 'worker']).default('orchestrator'),
   parentSessionId: z.uuid().nullable().default(null),
+  projectId: z.string().max(1000).nullable().optional(),
+  worktreeId: z.string().max(200).nullable().optional(),
 }).strict();
 const scheduleModelSchema = z.object({ provider: identifier, modelId: identifier }).strict();
 const createScheduleBody = z.object({
@@ -278,6 +285,7 @@ export async function createServer(options: ServerOptions) {
     device: serverDevice,
     worktreeService: worktrees,
   });
+  const board = new BoardService(store, runtime, worktrees, githubSync, imageAssets, serverDevice);
   const customResources = new CustomResourceService({
     agentDir: resolve(options.agentDir),
     device: serverDevice,
@@ -496,6 +504,46 @@ export async function createServer(options: ServerOptions) {
     await githubSync.requestReviewers(await parseWorkspaceDirectory(input.cwd, input.deviceId), input.number, input.reviewers);
     return { ok: true };
   });
+  app.post('/github/pull-requests', async (request, reply) => {
+    const input = workspaceInput.extend({
+      title: z.string().trim().min(1).max(500),
+      body: z.string().max(100_000).optional(),
+      head: z.string().trim().min(1).max(500).optional(),
+      base: z.string().trim().min(1).max(500),
+      draft: z.boolean().optional(),
+      push: z.boolean().optional(),
+      sessionId: z.uuid().nullable().optional(),
+      worktreeId: z.string().max(200).nullable().optional(),
+      boardItemId: z.string().max(200).nullable().optional(),
+      closesIssueNumber: z.number().int().positive().nullable().optional(),
+      projectId: z.string().max(1000).nullable().optional(),
+    }).strict().parse(request.body);
+    const directory = await parseWorkspaceDirectory(input.cwd, input.deviceId);
+    const created = await githubSync.createPullRequest({
+      ...input,
+      cwd: directory,
+    });
+    return reply.code(201).send(created);
+  });
+  app.post('/github/pull-request/checkout-worktree', async (request, reply) => {
+    const input = z.object({
+      repoPath: workspaceCwdSchema,
+      number: z.number().int().positive(),
+      branchName: z.string().trim().min(1).max(500).optional(),
+      worktreePath: workspaceCwdSchema.optional(),
+      projectId: z.string().max(1000).nullable().optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body);
+    const directory = await parseWorkspaceDirectory(input.repoPath, input.deviceId);
+    const result = await githubSync.checkoutPullRequestToWorktree(worktrees, {
+      repoPath: directory,
+      number: input.number,
+      branchName: input.branchName,
+      worktreePath: input.worktreePath,
+      projectId: input.projectId,
+    });
+    return reply.code(201).send(result);
+  });
   app.get('/github/links', async request => {
     const input = workspaceInput.strict().parse(request.query);
     return githubSync.listRepositoryLifecycle(await parseWorkspaceDirectory(input.cwd, input.deviceId));
@@ -533,7 +581,11 @@ export async function createServer(options: ServerOptions) {
     const input = sessionInput.parse(request.body);
     const cwd = await assertDeviceDirectoryAccess(input.cwd, serverDevice, undefined, mapSessionDirectoryError);
     const session = await runtime.createSession(cwd, input.model ?? null, {
-      title: input.title, kind: input.kind, parentSessionId: input.parentSessionId,
+      title: input.title,
+      kind: input.kind,
+      parentSessionId: input.parentSessionId,
+      projectId: input.projectId,
+      worktreeId: input.worktreeId,
     }, {
       thinkingLevel: input.thinkingLevel,
       modelOverride: input.explicitModel === true ? input.model ?? null : null,
@@ -1515,8 +1567,184 @@ export async function createServer(options: ServerOptions) {
     });
   });
 
+  // Board panel aggregation, CRUD, atomic dispatch, migration & SSE stream
+  app.get('/board/snapshot', async (request) => {
+    const query = z.object({
+      projectId: z.string().max(1000).optional(),
+      deviceId: deviceIdSchema.optional(),
+      includeArchived: z.enum(['0', '1', 'true', 'false']).optional(),
+      repoPaths: z.string().max(32_768).optional(),
+    }).strict().parse(request.query);
+    const repoPaths = query.repoPaths
+      ? query.repoPaths.split('\n').map(p => p.trim()).filter(Boolean)
+      : undefined;
+    return board.getSnapshot({
+      projectId: query.projectId,
+      deviceId: query.deviceId,
+      includeArchived: query.includeArchived === '1' || query.includeArchived === 'true',
+      repoPaths,
+    });
+  });
+
+  app.get('/board/stream', async (_request, reply) => {
+    reply.hijack();
+    const output = reply.raw;
+    output.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    output.write(': connected\n\n');
+    let closed = false;
+    const onEvent = (event: BoardStreamEvent) => {
+      if (closed) return;
+      output.write(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    };
+    const heartbeat = setInterval(() => {
+      if (!closed && !output.writableNeedDrain) output.write(': heartbeat\n\n');
+    }, 15_000);
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(heartbeat);
+      board.streamEvents.off('event', onEvent);
+      streams.delete(close);
+      output.end();
+    };
+    output.on('close', close);
+    streams.add(close);
+    board.streamEvents.on('event', onEvent);
+  });
+
+  app.post('/board/items', async (request, reply) => {
+    const input = z.object({
+      id: z.string().min(1).max(200).optional(),
+      projectId: z.string().max(1000).nullable().optional(),
+      title: z.string().trim().min(1).max(500),
+      notes: z.string().max(100_000).optional(),
+      columnOverride: boardColumnSchema.nullable().optional(),
+      sortOrder: z.number().finite().optional(),
+      priority: boardPrioritySchema.optional(),
+      dueDate: z.string().max(40).nullable().optional(),
+      goal: z.string().max(2_000).nullable().optional(),
+      pinned: z.boolean().optional(),
+      sessionId: z.uuid().nullable().optional(),
+      worktreeId: z.string().max(200).nullable().optional(),
+      githubLinkId: z.string().max(200).nullable().optional(),
+      scheduleId: z.string().max(200).nullable().optional(),
+      draftConfig: draftTaskConfigSchema.nullable().optional(),
+      githubImport: z.object({
+        cwd: workspaceCwdSchema,
+        kind: z.enum(['issue', 'pullRequest']),
+        number: z.number().int().positive(),
+      }).strict().optional(),
+    }).strict().parse(request.body);
+    const created = await board.createItem(input);
+    return reply.code(201).send(created);
+  });
+
+  app.patch<{ Params: { id: string } }>('/board/items/:id', async (request) => {
+    const input = z.object({
+      projectId: z.string().max(1000).nullable().optional(),
+      title: z.string().trim().min(1).max(500).optional(),
+      notes: z.string().max(100_000).optional(),
+      columnOverride: boardColumnSchema.nullable().optional(),
+      sortOrder: z.number().finite().optional(),
+      priority: boardPrioritySchema.optional(),
+      dueDate: z.string().max(40).nullable().optional(),
+      goal: z.string().max(2_000).nullable().optional(),
+      pinned: z.boolean().optional(),
+      archived: z.boolean().optional(),
+      sessionId: z.uuid().nullable().optional(),
+      worktreeId: z.string().max(200).nullable().optional(),
+      githubLinkId: z.string().max(200).nullable().optional(),
+      draftConfig: draftTaskConfigSchema.nullable().optional(),
+      reviewSeenAt: z.string().max(100).nullable().optional(),
+      markReviewed: z.boolean().optional(),
+      completedAt: z.string().max(100).nullable().optional(),
+    }).strict().parse(request.body);
+    return board.updateItem(request.params.id, input);
+  });
+
+  app.post('/board/items/reorder', async (request) => {
+    const input = z.object({
+      entries: z.array(z.object({
+        id: z.string().min(1).max(200),
+        sortOrder: z.number().finite(),
+      }).strict()).max(1_000),
+    }).strict().parse(request.body);
+    return board.reorderItems(input.entries);
+  });
+
+  app.post<{ Params: { id: string } }>('/board/items/:id/dispatch', async (request, reply) => {
+    const input = z.object({
+      clientId: identifier,
+      cwd: workspaceCwdSchema.optional(),
+      prompt: z.string().max(1_000_000).optional(),
+      projectId: z.string().max(1000).nullable().optional(),
+      environment: z.enum(['local', 'worktree']).optional(),
+      deviceId: deviceIdSchema.optional(),
+      worktreeMode: z.enum(['create', 'reuse']).optional(),
+      baseRef: z.string().max(500).optional(),
+      branchName: z.string().max(500).optional(),
+      worktreePath: workspaceCwdSchema.optional(),
+      reusePath: workspaceCwdSchema.optional(),
+      model: z.object({ provider: identifier, modelId: identifier }).nullable().optional(),
+      thinkingLevel: thinkingLevelSchema.nullable().optional(),
+      mode: z.enum(['default', 'plan', 'debug']).optional(),
+      permission: z.enum(['full', 'workspace', 'read-only']).optional(),
+      sendAsGoal: z.boolean().optional(),
+      images: z.array(z.object({
+        type: z.literal('image'),
+        data: z.string().min(1),
+        mimeType: z.string().regex(/^image\/(?:png|jpeg|webp|gif)$/),
+        assetId: assetIdSchema.optional(),
+      }).strict()).max(8).optional(),
+    }).strict().parse(request.body);
+    const result = await board.dispatchItem(request.params.id, input);
+    return reply.code(202).send(result);
+  });
+
+  app.delete<{ Params: { id: string } }>('/board/items/:id', async (request) => {
+    const query = z.object({
+      mode: z.enum(['archive', 'delete']).optional(),
+      removeWorktree: z.enum(['0', '1', 'true', 'false']).optional(),
+      deleteBranch: z.enum(['0', '1', 'true', 'false']).optional(),
+      forceWorktree: z.enum(['0', '1', 'true', 'false']).optional(),
+    }).strict().parse(request.query);
+    const body = request.body && typeof request.body === 'object'
+      ? z.object({
+          mode: z.enum(['archive', 'delete']).optional(),
+          removeWorktree: z.boolean().optional(),
+          deleteBranch: z.boolean().optional(),
+          forceWorktree: z.boolean().optional(),
+        }).strict().parse(request.body)
+      : {};
+    const flag = (q: string | undefined, b: boolean | undefined) =>
+      b !== undefined ? b : (q === '1' || q === 'true');
+    return board.deleteItem(request.params.id, {
+      mode: body.mode ?? query.mode ?? 'delete',
+      removeWorktree: flag(query.removeWorktree, body.removeWorktree),
+      deleteBranch: flag(query.deleteBranch, body.deleteBranch),
+      forceWorktree: flag(query.forceWorktree, body.forceWorktree),
+    });
+  });
+
+  app.post('/board/migrate-local', { bodyLimit: 64 * 1024 * 1024 }, async (request) => {
+    const input = z.object({
+      localTasks: z.array(z.any()).max(2_000).optional(),
+      overrides: z.record(z.string(), z.any()).optional(),
+      draftOrderByProject: z.record(z.string(), z.array(z.string())).optional(),
+      pinned: z.array(z.string()).optional(),
+      hiddenSessionIds: z.array(z.string()).optional(),
+    }).passthrough().parse(request.body ?? {});
+    return board.migrateLocal(input);
+  });
+
   app.addHook('preClose', async () => {
     for (const close of streams) close();
+    board.close();
     await Promise.all([scheduler.close(), accounts.close(), terminals.close(), runtime.close(), githubSync.close()]);
   });
   app.addHook('onClose', async () => {
@@ -1526,5 +1754,5 @@ export async function createServer(options: ServerOptions) {
   runtime.start();
   githubSync.start();
   scheduler.start();
-  return { app, store, runtime, scheduler, worktrees, customResources, token, githubCredentials, githubClient, githubSync };
+  return { app, store, runtime, scheduler, worktrees, board, customResources, token, githubCredentials, githubClient, githubSync };
 }

@@ -10,6 +10,15 @@ import type {
   AccountPrompt,
   AccountPromptOption,
   AccountSnapshot,
+  BoardAttentionReason,
+  BoardColumn,
+  BoardItemRecord,
+  BoardItemSnapshot,
+  BoardPriority,
+  BoardStreamEvent,
+  BoardWorkerCounts,
+  CheckoutPullRequestWorktreeResult,
+  CreatePullRequestResult,
   CustomDeviceDescriptor,
   CustomDiagnosticItem,
   CustomExtensionCommandInfo,
@@ -27,6 +36,7 @@ import type {
   CustomResourcesSnapshot,
   CustomSkillContent,
   CustomSkillItem,
+  DraftTaskConfig,
   EventRecord,
   GitHubAccountsSnapshot,
   GitHubActor,
@@ -56,6 +66,8 @@ import type {
   ImageSourceMetadata,
   ImageSourceOrigin,
   ImageWorktreeMetadata,
+  ModelSelection,
+  PiThinkingLevel,
   PullRequestAction,
   PullRequestDetail,
   PullRequestDiff,
@@ -79,11 +91,14 @@ import type {
   ScheduledTaskStatus,
   SessionEnvironmentSnapshot,
   SessionImagesSnapshot,
+  SessionRecord,
   SlashCommandCatalog,
   SlashCommandEntry,
   SlashCommandKind,
   SlashCommandScope,
   SlashCommandSkill,
+  TaskRecord,
+  TaskSummary,
   WorkspaceWorktreeEntry,
   WorktreeChangeEntry,
   WorktreeCommitResult,
@@ -134,6 +149,15 @@ export type {
   AccountPrompt,
   AccountPromptOption,
   AccountSnapshot,
+  BoardAttentionReason,
+  BoardColumn,
+  BoardItemRecord,
+  BoardItemSnapshot,
+  BoardPriority,
+  BoardStreamEvent,
+  BoardWorkerCounts,
+  CheckoutPullRequestWorktreeResult,
+  CreatePullRequestResult,
   CustomDeviceDescriptor,
   CustomDiagnosticItem,
   CustomExtensionCommandInfo,
@@ -151,6 +175,7 @@ export type {
   CustomResourcesSnapshot,
   CustomSkillContent,
   CustomSkillItem,
+  DraftTaskConfig,
   GitHubAccountsSnapshot,
   GitHubActor,
   GitHubChangedFile,
@@ -202,11 +227,14 @@ export type {
   ScheduledTaskStatus,
   SessionEnvironmentSnapshot,
   SessionImagesSnapshot,
+  SessionRecord,
   SlashCommandCatalog,
   SlashCommandEntry,
   SlashCommandKind,
   SlashCommandScope,
   SlashCommandSkill,
+  TaskRecord,
+  TaskSummary,
   WorkspaceWorktreeEntry,
   WorktreeChangeEntry,
   WorktreeCommitResult,
@@ -363,7 +391,7 @@ export interface TerminalSnapshot {
 }
 
 export type StreamStatus = { state: 'connected' } | { state: 'disconnected'; error: string };
-export type RequestMethod = 'GET' | 'POST' | 'PATCH';
+export type RequestMethod = 'GET' | 'POST' | 'PATCH' | 'DELETE';
 
 export interface PrepareProjectSourcesInput {
   name: string;
@@ -456,6 +484,38 @@ export interface DesktopBridge {
     onEvent: (event: ScheduleStreamEvent) => void,
     onStatus?: (status: StreamStatus) => void,
   ): () => void;
+  subscribeBoard(
+    onEvent: (event: BoardStreamEvent) => void,
+    onStatus?: (status: StreamStatus) => void,
+  ): () => void;
+  dispatchBoardItem(
+    itemId: string,
+    input: {
+      clientId: string;
+      title?: string;
+      cwd?: string;
+      prompt?: string;
+      projectId?: string | null;
+      environment?: 'local' | 'worktree';
+      deviceId?: string;
+      worktreeMode?: 'create' | 'reuse';
+      baseRef?: string;
+      branchName?: string;
+      worktreePath?: string;
+      reusePath?: string;
+      model?: ModelSelection | null;
+      thinkingLevel?: PiThinkingLevel | null;
+      mode?: 'default' | 'plan' | 'debug';
+      permission?: 'full' | 'workspace' | 'read-only';
+      sendAsGoal?: boolean;
+      images?: Array<{ type: 'image'; data: string; mimeType: string; assetId?: string }>;
+    },
+  ): Promise<{
+    item: BoardItemRecord;
+    session: SessionRecord;
+    task: TaskRecord;
+    worktree: WorktreeSummary | null;
+  }>;
   onScheduleNotificationClick(
     callback: (payload: { scheduleId: string; sessionId: string | null }) => void,
   ): () => void;

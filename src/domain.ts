@@ -34,6 +34,8 @@ export interface SessionRecord {
   model: ModelSelection | null;
   modelOverride: ModelSelection | null;
   thinkingLevel: PiThinkingLevel | null;
+  projectId?: string | null;
+  worktreeId?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -495,7 +497,8 @@ export type GitHubLinkSource = 'manual' | 'handoff' | 'branch' | 'closing_refere
 
 export interface GitHubSessionLinkRecord {
   id: string;
-  sessionId: string;
+  sessionId: string | null;
+  worktreeId?: string | null;
   repository: string;
   host: string;
   issueNumber: number | null;
@@ -523,7 +526,7 @@ export interface GitHubSessionLinkRecord {
 
 export interface GitHubLifecycleItem extends GitHubSessionLinkRecord {
   sessionTitle: string;
-  sessionKind: SessionRecord['kind'];
+  sessionKind: SessionRecord['kind'] | null;
   sessionCwd: string;
   branch: string | null;
   dirtyFileCount: number;
@@ -637,6 +640,21 @@ export const imageSourceMetadataSchema = z.object({
   sourceUrl: z.string().max(32_768).nullable(),
 }).strict();
 export type ImageSourceMetadata = z.infer<typeof imageSourceMetadataSchema>;
+
+export const fileReferenceSchema = z.object({
+  path: z.string().min(1).max(32_768),
+  content: z.string().max(1_000_000),
+  kind: z.enum(['text', 'image', 'snippet']).optional(),
+  lineStart: z.number().int().positive().optional(),
+  lineEnd: z.number().int().positive().optional(),
+  language: z.string().max(64).optional(),
+  label: z.string().max(500).optional(),
+  deviceId: z.string().max(200).optional(),
+  worktree: z.string().max(32_768).optional(),
+  mimeType: z.string().max(200).optional(),
+  assetId: z.string().max(200).optional(),
+  metadata: imageSourceMetadataSchema.optional(),
+}).strict();
 
 export interface ImageAssetSummary {
   id: string;
@@ -1259,4 +1277,110 @@ export interface CustomResourcesSnapshot {
   promptTemplates: CustomPromptTemplateItem[];
   diagnostics: CustomDiagnosticItem[];
   refreshedAt: string;
+}
+
+export const boardColumnSchema = z.enum(['draft', 'in_progress', 'needs_attention', 'in_review', 'done']);
+export type BoardColumn = z.infer<typeof boardColumnSchema>;
+
+export const boardPrioritySchema = z.enum(['none', 'low', 'medium', 'high', 'urgent']);
+export type BoardPriority = z.infer<typeof boardPrioritySchema>;
+
+export const draftTaskReferenceSchema = fileReferenceSchema;
+
+export const draftTaskConfigSchema = z.object({
+  prompt: z.string().max(1_000_000).optional(),
+  environment: z.enum(['local', 'worktree']).optional(),
+  deviceId: z.string().min(1).max(200).optional(),
+  worktreeMode: z.enum(['create', 'reuse']).optional(),
+  baseRef: z.string().max(500).nullable().optional(),
+  branchName: z.string().max(500).nullable().optional(),
+  worktreePath: z.string().max(32_768).nullable().optional(),
+  reusePath: z.string().max(32_768).nullable().optional(),
+  harness: z.string().max(100).nullable().optional(),
+  model: z.object({
+    provider: z.string().min(1).max(200),
+    modelId: z.string().min(1).max(200),
+  }).strict().nullable().optional(),
+  modelLabel: z.string().max(200).nullable().optional(),
+  thinkingLevel: thinkingLevelSchema.nullable().optional(),
+  fastMode: z.boolean().optional(),
+  mode: z.enum(['default', 'plan', 'debug']).optional(),
+  permission: z.enum(['full', 'workspace', 'read-only']).optional(),
+  references: z.array(draftTaskReferenceSchema).max(64).optional(),
+  imageAssetIds: z.array(z.string().min(1).max(200)).max(8).optional(),
+}).strict();
+export type DraftTaskConfig = z.infer<typeof draftTaskConfigSchema>;
+
+export interface BoardItemRecord {
+  id: string;
+  projectId: string | null;
+  title: string;
+  notes: string;
+  columnOverride: BoardColumn | null;
+  sortOrder: number;
+  priority: BoardPriority;
+  dueDate: string | null;
+  goal: string | null;
+  pinned: boolean;
+  archived: boolean;
+  sessionId: string | null;
+  worktreeId: string | null;
+  githubLinkId: string | null;
+  scheduleId: string | null;
+  draftConfig: DraftTaskConfig | null;
+  reviewSeenAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+}
+
+export interface BoardWorkerCounts {
+  total: number;
+  running: number;
+  completed: number;
+  failed: number;
+}
+
+export type BoardAttentionReason =
+  | 'task_failed'
+  | 'task_interrupted'
+  | 'pr_conflict'
+  | 'ci_failed'
+  | 'changes_requested'
+  | 'verify_failed'
+  | 'unseen_review';
+
+export interface BoardItemSnapshot extends BoardItemRecord {
+  column: BoardColumn;
+  derivedColumn: BoardColumn;
+  attentionReasons: BoardAttentionReason[];
+  session: SessionRecord | null;
+  latestTask: TaskSummary | null;
+  workers: BoardWorkerCounts;
+  worktree: WorktreeSummary | null;
+  worktreeStatus: WorktreeRecordStatus | null;
+  githubLink: GitHubLifecycleItem | null;
+  latestSync: WorktreeSyncRecord | null;
+  scheduleTitle: string | null;
+  synthetic?: boolean;
+}
+
+export interface BoardStreamEvent {
+  id: number;
+  type: 'board.item_updated' | 'board.item_deleted';
+  data: unknown;
+  createdAt: string;
+}
+
+export interface CreatePullRequestResult {
+  pullRequest: PullRequestDetail;
+  link: GitHubSessionLinkRecord | null;
+  boardItem: BoardItemRecord | null;
+}
+
+export interface CheckoutPullRequestWorktreeResult {
+  worktree: WorktreeSummary;
+  reused: boolean;
+  link: GitHubSessionLinkRecord;
+  boardItem: BoardItemRecord;
 }

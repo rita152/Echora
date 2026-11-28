@@ -4,6 +4,8 @@
 
 以下章节按实际推进与后续实现顺序排列，各功能先打通 `local`，再扩展到远端 `device` 与手机客户端。
 
+> **历史说明**：本文档保留原始路线图表述。第 7/8 节中的 `TasksPage`、`WorktreesPage`、`PullRequestsPage` 与 `ScheduledTasksPanel` 已在后续统一看板重构中合并为 Board 面板；当前界面与协议以源码及 README 为准。
+
 ## 进度总览
 
 | 顺序 | 模块 | 状态 | 摘要 |

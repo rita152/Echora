@@ -759,12 +759,54 @@ export class WorktreeService {
       timeout: 15_000,
       maxBuffer: MAX_DIFF_BYTES,
     });
+    let diff = stdout;
+    if (scope === 'uncommitted' || scope === 'unstaged') {
+      const untracked = summary.changes.filter(change => change.untracked).slice(0, 50);
+      const chunks: string[] = [];
+      for (const entry of untracked) {
+        if (isAbsolute(entry.path) || entry.path.startsWith('..') || entry.path.includes('\0')) continue;
+        const absPath = resolve(dir, entry.path);
+        if (!isPathInside(dir, absPath)) continue;
+        try {
+          const info = await stat(absPath);
+          if (!info.isFile() || info.size > 64 * 1024) continue;
+          const bytes = await readFile(absPath);
+          let text: string;
+          try {
+            text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+          } catch {
+            continue;
+          }
+          if (/[\u0000-\u0008\u000b\u000e-\u001f]/.test(text)) continue;
+          const lines = text.replace(/\r\n/g, '\n').split('\n');
+          if (lines.at(-1) === '') lines.pop();
+          const lineCount = lines.length;
+          const header = [
+            `diff --git a/${entry.path} b/${entry.path}`,
+            'new file mode 100644',
+            '--- /dev/null',
+            `+++ b/${entry.path}`,
+            `@@ -0,0 +1,${lineCount} @@`,
+          ];
+          const body = lines.map(line => `+${line}`);
+          chunks.push([...header, ...body].join('\n'));
+        } catch {
+          // Ignore unreadable untracked files
+        }
+      }
+      if (chunks.length > 0) {
+        const extra = `${chunks.join('\n')}\n`;
+        if (Buffer.byteLength(diff) + Buffer.byteLength(extra) <= MAX_DIFF_BYTES) {
+          diff = diff ? `${diff.replace(/\n?$/, '\n')}${extra}` : extra;
+        }
+      }
+    }
     return {
       path: summary.path,
       branch: summary.branch,
       scope,
       baseRef: scope === 'base' ? effectiveBaseRef : null,
-      diff: stdout,
+      diff,
       changes: summary.changes,
     };
   }
@@ -1318,6 +1360,8 @@ export class WorktreeService {
         title,
         kind: 'worker',
         parentSessionId: parent.id,
+        projectId: input.projectId ?? parent.projectId ?? null,
+        worktreeId: prepared.worktree.id,
       },
       {
         thinkingLevel: input.thinkingLevel ?? parent.thinkingLevel ?? undefined,

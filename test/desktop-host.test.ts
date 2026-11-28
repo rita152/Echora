@@ -50,10 +50,14 @@ test('desktop boundary permits supported API routes and rejects alternate origin
     '/worktrees/inspect?path=%2Ftmp%2Fwt', '/worktrees/diff?path=%2Ftmp%2Fwt&scope=uncommitted',
     '/worktrees/commit', '/worktrees/merge', '/worktrees/retention', '/worktrees/remove',
     '/worktrees/sync/export', '/worktrees/sync/import', '/worktrees/sync/verify', '/worktrees/sync/records',
+    '/board/snapshot', '/board/items', '/board/items/item-1', '/board/items/item-1/dispatch',
+    '/board/items/reorder', '/board/migrate-local',
+    '/github/pull-requests', '/github/pull-request/checkout-worktree',
     `/sessions/${sessionId}/workers`, `/sessions/${sessionId}/workers/batch`,
     `/sessions/${sessionId}/workers/${sessionId}/stop`, `/sessions/${sessionId}/workers/${sessionId}/collect`]) {
     assert.equal(desktopRequestSchema.safeParse({ method: 'GET', path }).success, true, path);
   }
+  assert.equal(desktopRequestSchema.safeParse({ method: 'DELETE', path: '/board/items/item-1?mode=delete' }).success, true);
   for (const path of ['https://example.com/sessions', '//example.com/sessions', '/shutdown', '/sessions/../shutdown', '/sessions\\..\\shutdown']) {
     assert.equal(desktopRequestSchema.safeParse({ method: 'POST', path }).success, false, path);
   }

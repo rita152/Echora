@@ -36,8 +36,8 @@
 .changes-popup button > .reference-icon:last-child:not(:first-child) { margin-left: auto; }
 .changes-popup input { width: 100%; padding: 8px; }
 .changes-file header { display: flex; align-items: center; min-width: 0; gap: 8px; height: 36px; padding: 0 8px; background: var(--ref-sidebar-hover); border-bottom: 1px solid var(--ref-border); position: sticky; top: 0; }
-.changes-file header button:first-child { flex: 1; min-width: 0; display: flex; justify-content: flex-start; gap: 6px; font-size: 13px; }
-.changes-file header button:first-child > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.changes-file header button:first-of-type { flex: 1; min-width: 0; display: flex; justify-content: flex-start; gap: 6px; font-size: 13px; }
+.changes-file header button:first-of-type > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .changes-code { font-family: var(--ref-code-font-family); font-size: 12px; line-height: 20px; }
 .changes-line { display: flex; min-width: max-content; white-space: pre; }
 .changes-line > span { flex: 0 0 36px; padding: 0 8px; text-align: right; user-select: none; color: var(--ref-text-tertiary); border-right: 1px solid var(--ref-border); }
@@ -50,6 +50,3 @@
   contain-intrinsic-block-size: auto calc(var(--changes-line-count) * 1lh);
 }
 .changes-diffs.wrap .changes-line { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.changes-diffs.split .changes-line code { width: 50%; flex: 1 0 0; min-width: 0; }
-.changes-diffs.split .changes-line.added > code:not(.split-copy) { visibility: hidden; }
-.changes-diffs.split .split-copy { border-left: 1px solid var(--ref-border); }

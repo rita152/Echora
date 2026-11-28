@@ -14,6 +14,7 @@ import { BrowserAgentBridge, BrowserCdpController, webUrlSchema, type ManagedBro
 import { BrowserCookieBridge, importCookiesText } from './browser-cookies.js';
 import { importFromLocalChrome, listLocalChromeProfiles } from './chrome-local-cookies.js';
 import type {
+  BoardItemRecord,
   BrowserAgentEvent,
   BrowserBounds,
   BrowserCaptureResult,
@@ -23,7 +24,9 @@ import type {
   DesktopBootstrap,
   RemoteDeviceSummary,
   ScheduledNotificationRecord,
+  SessionRecord,
   StreamStatus,
+  TaskRecord,
   WorktreeCreateResult,
   WorktreeDeviceConfig,
   WorktreeSummary,
@@ -32,6 +35,7 @@ import {
   aggregateUsageReport,
   desktopRequestSchema,
   DeviceEndpointRegistry,
+  followBoard,
   followSchedules,
   followSession,
   listAllDeviceAccounts,
@@ -1198,6 +1202,124 @@ function registerDesktopApi(): void {
     if (!id.success) return;
     subscriptions.get(id.data)?.abort();
     subscriptions.delete(id.data);
+  });
+  ipcMain.handle('desktop:board:subscribe', async (event, raw: unknown) => {
+    const owner = assertSender(event);
+    const input = z.object({ subscriptionId: z.uuid() }).strict().parse(raw);
+    if (subscriptions.has(input.subscriptionId)) throw new Error('Board subscription already exists');
+    const connection = connectedServer();
+    const controller = new AbortController();
+    subscriptions.set(input.subscriptionId, controller);
+    const publishStatus = (status: StreamStatus) => {
+      if (!controller.signal.aborted && !owner.isDestroyed()) {
+        owner.webContents.send(`desktop:board:status:${input.subscriptionId}`, status);
+      }
+    };
+    void connection.then(conn => followBoard(
+      conn,
+      controller.signal,
+      () => publishStatus({ state: 'connected' }),
+      record => {
+        if (!controller.signal.aborted && !owner.isDestroyed()) {
+          owner.webContents.send(`desktop:board:event:${input.subscriptionId}`, record);
+        }
+      },
+    )).catch((error: Error) => {
+      if (!controller.signal.aborted) publishStatus({ state: 'disconnected', error: error.message });
+    }).finally(() => {
+      if (subscriptions.get(input.subscriptionId) === controller) subscriptions.delete(input.subscriptionId);
+    });
+  });
+  ipcMain.on('desktop:board:unsubscribe', (event, raw: unknown) => {
+    if (!isTrustedSender(event)) return;
+    const id = z.uuid().safeParse(raw);
+    if (!id.success) return;
+    subscriptions.get(id.data)?.abort();
+    subscriptions.delete(id.data);
+  });
+  ipcMain.handle('desktop:board:dispatch', async (event, raw: unknown) => {
+    assertSender(event);
+    const input = z.object({
+      itemId: z.string().min(1).max(200),
+      body: z.record(z.string(), z.unknown()),
+    }).strict().parse(raw);
+    const local = await connectedServer();
+    const body = input.body;
+    const deviceId = typeof body.deviceId === 'string' && body.deviceId && body.deviceId !== 'local'
+      ? body.deviceId
+      : undefined;
+
+    if (!deviceId) {
+      const { title: _title, ...serverBody } = body;
+      return serverRequest(local, 'POST', `/board/items/${encodeURIComponent(input.itemId)}/dispatch`, serverBody);
+    }
+
+    // Remote device orchestration: prepare worktree -> create session -> submit prompt -> update local board item
+    const repoPath = typeof body.cwd === 'string' ? body.cwd : '';
+    if (!repoPath) throw new Error('Remote dispatch requires a project directory (cwd)');
+    const itemTitle = typeof body.title === 'string' && body.title.trim() ? body.title.trim() : 'Task';
+    let targetCwd = repoPath;
+    let worktree: WorktreeSummary | null = null;
+    if (body.environment === 'worktree') {
+      const created = await requestForDevice<WorktreeCreateResult>(local, deviceRegistry, {
+        method: 'POST',
+        path: '/worktrees',
+        deviceId,
+        body: {
+          repoPath,
+          mode: body.worktreeMode === 'reuse' ? 'reuse' : 'create',
+          ...(typeof body.baseRef === 'string' && body.baseRef ? { baseRef: body.baseRef } : {}),
+          ...(typeof body.branchName === 'string' && body.branchName ? { branchName: body.branchName } : {}),
+          ...(typeof body.worktreePath === 'string' && body.worktreePath ? { worktreePath: body.worktreePath } : {}),
+          ...(typeof body.reusePath === 'string' && body.reusePath ? { reusePath: body.reusePath } : {}),
+          ...(body.projectId !== undefined ? { projectId: body.projectId } : {}),
+        },
+      });
+      worktree = created.worktree;
+      targetCwd = created.worktree.path;
+    }
+
+    const promptText = typeof body.prompt === 'string' && body.prompt.trim()
+      ? body.prompt.trim()
+      : itemTitle;
+
+    const session = await requestForDevice<SessionRecord>(local, deviceRegistry, {
+      method: 'POST',
+      path: '/sessions',
+      deviceId,
+      body: {
+        cwd: targetCwd,
+        title: itemTitle.slice(0, 200),
+        ...(body.model ? { model: body.model, explicitModel: true } : {}),
+        ...(body.thinkingLevel ? { thinkingLevel: body.thinkingLevel } : {}),
+        ...(body.projectId !== undefined ? { projectId: body.projectId } : {}),
+        ...(worktree ? { worktreeId: worktree.id } : {}),
+      },
+    });
+
+    const task = await requestForDevice<TaskRecord>(local, deviceRegistry, {
+      method: 'POST',
+      path: `/sessions/${encodeURIComponent(session.id)}/prompts`,
+      deviceId,
+      body: {
+        clientId: String(body.clientId ?? 'desktop'),
+        text: promptText,
+        ...(Array.isArray(body.images) ? { images: body.images } : {}),
+      },
+    });
+
+    const updatedItem = await serverRequest<BoardItemRecord>(
+      local,
+      'PATCH',
+      `/board/items/${encodeURIComponent(input.itemId)}`,
+      {
+        sessionId: session.id,
+        ...(worktree ? { worktreeId: worktree.id } : {}),
+        columnOverride: null,
+      },
+    );
+
+    return { item: updatedItem, session, task, worktree };
   });
   ipcMain.handle('desktop:browser:navigate', async (event, raw: unknown) => {
     const owner = assertSender(event);

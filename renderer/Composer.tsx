@@ -1875,7 +1875,7 @@ function ComposerEditor({
             </button>
             <button
               className="permission-indicator"
-              title="当前工具使用本机用户权限；可在任务面板中按任务选择只读、工作区或完全访问权限"
+              title="当前工具使用本机用户权限；可在看板中按任务选择只读、工作区或完全访问权限"
               aria-label="当前权限：完全访问"
             >
               <Icon name="permission" />

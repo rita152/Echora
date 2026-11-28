@@ -318,7 +318,8 @@ test('migrates v1 session metadata without replacing the original history index'
     assert.deepEqual(store.getSession('old-session'), {
       id: 'old-session', cwd: '/workspace', title: '新会话', kind: 'orchestrator',
       parentSessionId: null, sessionFile: null, model: null, modelOverride: null,
-      thinkingLevel: null, createdAt: '2026-11-18', updatedAt: '2026-11-18',
+      thinkingLevel: null, projectId: null, worktreeId: null,
+      createdAt: '2026-11-18', updatedAt: '2026-11-18',
     });
     assert.deepEqual(store.listTerminals('old-session'), []);
   } finally { store.close(); }

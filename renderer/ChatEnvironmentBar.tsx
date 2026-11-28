@@ -864,8 +864,8 @@ export function EnvironmentPanel({
                       <button
                         type="button"
                         className="env-panel-icon-btn is-sm"
-                        aria-label="打开拉取请求面板"
-                        title="打开拉取请求面板"
+                        aria-label="打开看板代码审查"
+                        title="打开看板代码审查"
                         onClick={onOpenCodeReview}
                       >
                         <Icon name="pull-request" size={12} />

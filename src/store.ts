@@ -4,6 +4,10 @@ import { dirname } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { readStoredPrompt, type ConversationHistory } from './conversation.js';
 import type {
+  BoardColumn,
+  BoardItemRecord,
+  BoardPriority,
+  DraftTaskConfig,
   EventRecord,
   GitHubChecksSummary,
   GitHubLinkSource,
@@ -60,6 +64,8 @@ function sessionFromRow(row: Row): SessionRecord {
     model: row.model === null ? null : JSON.parse(row.model as string) as ModelSelection,
     modelOverride: row.model_override === null ? null : JSON.parse(row.model_override as string) as ModelSelection,
     thinkingLevel: row.thinking_level as SessionRecord['thinkingLevel'],
+    projectId: (row.project_id as string | null | undefined) ?? null,
+    worktreeId: (row.worktree_id as string | null | undefined) ?? null,
     createdAt: row.created_at as string,
     updatedAt: row.updated_at as string,
   };
@@ -149,7 +155,8 @@ function searchSnippet(text: string, needle: string): string {
 
 export interface UpsertGitHubLinkInput {
   id?: string;
-  sessionId: string;
+  sessionId?: string | null;
+  worktreeId?: string | null;
   repository: string;
   host: string;
   issueNumber?: number | null;
@@ -177,7 +184,8 @@ function gitHubLinkFromRow(row: Row): GitHubSessionLinkRecord {
   const checksRaw = row.checks_json as string | null;
   return {
     id: row.id as string,
-    sessionId: row.session_id as string,
+    sessionId: (row.session_id as string | null | undefined) ?? null,
+    worktreeId: (row.worktree_id as string | null | undefined) ?? null,
     repository: row.repository as string,
     host: row.host as string,
     issueNumber: row.issue_number as number | null,
@@ -201,6 +209,32 @@ function gitHubLinkFromRow(row: Row): GitHubSessionLinkRecord {
     createdAt: row.created_at as string,
     updatedAt: row.updated_at as string,
     syncedAt: row.synced_at as string | null,
+  };
+}
+
+function boardItemFromRow(row: Row): BoardItemRecord {
+  const draftRaw = row.draft_config_json as string | null;
+  return {
+    id: row.id as string,
+    projectId: (row.project_id as string | null | undefined) ?? null,
+    title: row.title as string,
+    notes: (row.notes as string | undefined) ?? '',
+    columnOverride: (row.column_override as BoardColumn | null | undefined) ?? null,
+    sortOrder: Number(row.sort_order ?? 0),
+    priority: (row.priority as BoardPriority | undefined) ?? 'none',
+    dueDate: (row.due_date as string | null | undefined) ?? null,
+    goal: (row.goal as string | null | undefined) ?? null,
+    pinned: Boolean(row.pinned),
+    archived: Boolean(row.archived),
+    sessionId: (row.session_id as string | null | undefined) ?? null,
+    worktreeId: (row.worktree_id as string | null | undefined) ?? null,
+    githubLinkId: (row.github_link_id as string | null | undefined) ?? null,
+    scheduleId: (row.schedule_id as string | null | undefined) ?? null,
+    draftConfig: draftRaw === null ? null : JSON.parse(draftRaw) as DraftTaskConfig,
+    reviewSeenAt: (row.review_seen_at as string | null | undefined) ?? null,
+    createdAt: row.created_at as string,
+    updatedAt: row.updated_at as string,
+    completedAt: (row.completed_at as string | null | undefined) ?? null,
   };
 }
 
@@ -422,7 +456,7 @@ export class Store {
       this.db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()!.user_version);
       if (version === 0) this.createSchema();
-      else if (version < 1 || version > 12) {
+      else if (version < 1 || version > 13) {
         throw new Error(`Unsupported database schema version: ${version}`);
       }
       if (version < 2) this.migrateDesktopSchema();
@@ -436,11 +470,168 @@ export class Store {
       if (version < 10) this.migrateScheduledTasks();
       if (version < 11) this.migrateWorktrees();
       if (version < 12) this.migrateUsageAttribution();
+      if (version < 13) this.migrateBoardSchema();
       this.db.function('has_visible_text', { deterministic: true },
         value => typeof value === 'string' && /\S/.test(value) ? 1 : 0);
     } catch (error) {
       this.db.close();
       throw error;
+    }
+  }
+
+  private migrateBoardSchema(): void {
+    const hasSessions = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sessions'").get() !== undefined;
+    const hasWorktrees = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'worktrees'").get() !== undefined;
+    const hasGitHubLinks = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'github_links'").get() !== undefined;
+
+    let rebuildGitHubLinks = false;
+    if (hasGitHubLinks) {
+      const ghCols = this.db.prepare('PRAGMA table_info(github_links)').all() as Array<{ name: string; notnull: number }>;
+      const hasWorktreeId = ghCols.some(col => col.name === 'worktree_id');
+      const sessionCol = ghCols.find(col => col.name === 'session_id');
+      if (!hasWorktreeId || sessionCol?.notnull !== 0) {
+        rebuildGitHubLinks = true;
+      }
+    }
+
+    if (rebuildGitHubLinks) {
+      this.db.exec('PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON;');
+    }
+    try {
+      this.transaction(() => {
+        if (hasSessions) {
+          const sessionCols = new Set(
+            (this.db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).map(col => col.name),
+          );
+          if (!sessionCols.has('project_id')) {
+            this.db.exec('ALTER TABLE sessions ADD COLUMN project_id TEXT');
+          }
+          if (!sessionCols.has('worktree_id')) {
+            this.db.exec('ALTER TABLE sessions ADD COLUMN worktree_id TEXT REFERENCES worktrees(id) ON DELETE SET NULL');
+          }
+          this.db.exec(`
+            CREATE INDEX IF NOT EXISTS sessions_project ON sessions(project_id);
+            CREATE INDEX IF NOT EXISTS sessions_worktree ON sessions(worktree_id);
+          `);
+          if (hasWorktrees) {
+            this.db.exec(`
+              UPDATE sessions
+              SET
+                worktree_id = COALESCE(
+                  worktree_id,
+                  (SELECT w.id FROM worktrees w WHERE w.path = sessions.cwd LIMIT 1)
+                ),
+                project_id = COALESCE(
+                  project_id,
+                  (SELECT w.project_id FROM worktrees w WHERE w.path = sessions.cwd LIMIT 1)
+                )
+              WHERE worktree_id IS NULL OR project_id IS NULL;
+            `);
+          }
+        }
+
+        if (rebuildGitHubLinks) {
+          this.db.exec(`
+            CREATE TABLE github_links_v13 (
+              id TEXT PRIMARY KEY,
+              session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+              worktree_id TEXT REFERENCES worktrees(id) ON DELETE SET NULL,
+              repository TEXT NOT NULL,
+              host TEXT NOT NULL,
+              issue_number INTEGER,
+              issue_title TEXT,
+              issue_url TEXT,
+              issue_state TEXT CHECK(issue_state IS NULL OR issue_state IN ('OPEN', 'CLOSED')),
+              pr_number INTEGER,
+              pr_title TEXT,
+              pr_url TEXT,
+              pr_state TEXT CHECK(pr_state IS NULL OR pr_state IN ('OPEN', 'CLOSED', 'MERGED')),
+              pr_is_draft INTEGER NOT NULL DEFAULT 0,
+              pr_head_ref TEXT,
+              pr_base_ref TEXT,
+              pr_head_oid TEXT,
+              pr_mergeable TEXT CHECK(pr_mergeable IS NULL OR pr_mergeable IN ('MERGEABLE', 'CONFLICTING', 'UNKNOWN')),
+              pr_review_decision TEXT CHECK(pr_review_decision IS NULL OR pr_review_decision IN ('APPROVED', 'CHANGES_REQUESTED', 'REVIEW_REQUIRED')),
+              checks_json TEXT,
+              comment_count INTEGER NOT NULL DEFAULT 0,
+              commit_count INTEGER NOT NULL DEFAULT 0,
+              link_source TEXT NOT NULL CHECK(link_source IN ('manual', 'handoff', 'branch', 'closing_reference')),
+              unlinked INTEGER NOT NULL DEFAULT 0,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              synced_at TEXT,
+              CHECK(session_id IS NOT NULL OR worktree_id IS NOT NULL),
+              CHECK(issue_number IS NOT NULL OR pr_number IS NOT NULL)
+            ) STRICT;
+            INSERT INTO github_links_v13 (
+              id, session_id, worktree_id, repository, host,
+              issue_number, issue_title, issue_url, issue_state,
+              pr_number, pr_title, pr_url, pr_state, pr_is_draft,
+              pr_head_ref, pr_base_ref, pr_head_oid, pr_mergeable, pr_review_decision,
+              checks_json, comment_count, commit_count, link_source, unlinked,
+              created_at, updated_at, synced_at
+            )
+            SELECT
+              gl.id,
+              gl.session_id,
+              ${hasSessions ? '(SELECT s.worktree_id FROM sessions s WHERE s.id = gl.session_id)' : 'NULL'},
+              gl.repository, gl.host,
+              gl.issue_number, gl.issue_title, gl.issue_url, gl.issue_state,
+              gl.pr_number, gl.pr_title, gl.pr_url, gl.pr_state, gl.pr_is_draft,
+              gl.pr_head_ref, gl.pr_base_ref, gl.pr_head_oid, gl.pr_mergeable, gl.pr_review_decision,
+              gl.checks_json, gl.comment_count, gl.commit_count, gl.link_source, gl.unlinked,
+              gl.created_at, gl.updated_at, gl.synced_at
+            FROM github_links gl;
+            DROP TABLE github_links;
+            ALTER TABLE github_links_v13 RENAME TO github_links;
+            CREATE INDEX IF NOT EXISTS github_links_session ON github_links(session_id, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS github_links_worktree ON github_links(worktree_id, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS github_links_issue ON github_links(host, repository, issue_number);
+            CREATE INDEX IF NOT EXISTS github_links_pr ON github_links(host, repository, pr_number);
+          `);
+        } else if (hasGitHubLinks) {
+          this.db.exec(`
+            CREATE INDEX IF NOT EXISTS github_links_session ON github_links(session_id, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS github_links_worktree ON github_links(worktree_id, updated_at DESC);
+          `);
+        }
+
+        this.db.exec(`
+          CREATE TABLE IF NOT EXISTS board_items (
+            id TEXT PRIMARY KEY,
+            project_id TEXT,
+            title TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            column_override TEXT CHECK(column_override IS NULL OR column_override IN (
+              'draft', 'in_progress', 'needs_attention', 'in_review', 'done'
+            )),
+            sort_order REAL NOT NULL DEFAULT 0,
+            priority TEXT NOT NULL DEFAULT 'none' CHECK(priority IN ('none', 'low', 'medium', 'high', 'urgent')),
+            due_date TEXT,
+            goal TEXT,
+            pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0, 1)),
+            archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
+            session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+            worktree_id TEXT REFERENCES worktrees(id) ON DELETE SET NULL,
+            github_link_id TEXT REFERENCES github_links(id) ON DELETE SET NULL,
+            schedule_id TEXT REFERENCES scheduled_tasks(id) ON DELETE SET NULL,
+            draft_config_json TEXT,
+            review_seen_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            completed_at TEXT
+          ) STRICT;
+          CREATE INDEX IF NOT EXISTS board_items_project_sort ON board_items(project_id, archived, sort_order);
+          CREATE INDEX IF NOT EXISTS board_items_session ON board_items(session_id);
+          CREATE INDEX IF NOT EXISTS board_items_worktree ON board_items(worktree_id);
+          CREATE INDEX IF NOT EXISTS board_items_github_link ON board_items(github_link_id);
+          PRAGMA user_version = 13;
+        `);
+      });
+    } finally {
+      if (rebuildGitHubLinks) {
+        this.db.exec('PRAGMA legacy_alter_table = OFF; PRAGMA foreign_keys = ON;');
+      }
     }
   }
 
@@ -883,15 +1074,17 @@ export class Store {
   }
 
   createSession(record: SessionRecord): SessionRecord {
+    const projectId = record.projectId ?? null;
+    const worktreeId = record.worktreeId ?? null;
     this.db.prepare(`INSERT INTO sessions
-      (id, cwd, session_file, model, model_override, thinking_level, created_at, updated_at, title, kind, parent_session_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      (id, cwd, session_file, model, model_override, thinking_level, project_id, worktree_id, created_at, updated_at, title, kind, parent_session_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(record.id, record.cwd, record.sessionFile,
         record.model === null ? null : JSON.stringify(record.model),
         record.modelOverride === null ? null : JSON.stringify(record.modelOverride),
-        record.thinkingLevel, record.createdAt, record.updatedAt, record.title, record.kind,
+        record.thinkingLevel, projectId, worktreeId, record.createdAt, record.updatedAt, record.title, record.kind,
         record.parentSessionId);
-    return record;
+    return { ...record, projectId, worktreeId };
   }
 
   getSession(id: string): SessionRecord | undefined {
@@ -988,7 +1181,8 @@ export class Store {
           WHERE mode = 'trigger' AND session_id IN (${placeholders}) AND status = 'active'`).run(pausedAt, ...deletedIds);
       }
       for (const sessionId of deletedIds) {
-        this.db.prepare('DELETE FROM github_links WHERE session_id = ?').run(sessionId);
+        this.db.prepare('DELETE FROM github_links WHERE session_id = ? AND worktree_id IS NULL').run(sessionId);
+        this.db.prepare('UPDATE github_links SET session_id = NULL WHERE session_id = ? AND worktree_id IS NOT NULL').run(sessionId);
         this.db.prepare('DELETE FROM events WHERE session_id = ?').run(sessionId);
         this.db.prepare('DELETE FROM usage WHERE session_id = ?').run(sessionId);
         this.db.prepare('DELETE FROM tasks WHERE session_id = ?').run(sessionId);
@@ -1524,6 +1718,11 @@ export class Store {
   }
 
   upsertGitHubLink(input: UpsertGitHubLinkInput): { record: GitHubSessionLinkRecord | null; changed: boolean } {
+    const sessionId = input.sessionId ?? null;
+    const worktreeId = input.worktreeId ?? null;
+    if (sessionId === null && worktreeId === null) {
+      throw new Error('GitHub link requires a sessionId or worktreeId');
+    }
     const issueNumber = input.issueNumber ?? null;
     const prNumber = input.prNumber ?? null;
     if (issueNumber === null && prNumber === null) {
@@ -1534,10 +1733,20 @@ export class Store {
     const isAuto = input.linkSource === 'branch' || input.linkSource === 'closing_reference';
 
     return this.transaction(() => {
+      const scopeClauses: string[] = [];
+      const scopeParams: SQLInputValue[] = [];
+      if (sessionId !== null) {
+        scopeClauses.push('session_id = ?');
+        scopeParams.push(sessionId);
+      }
+      if (worktreeId !== null) {
+        scopeClauses.push('worktree_id = ?');
+        scopeParams.push(worktreeId);
+      }
       const rows = this.db.prepare(`SELECT * FROM github_links
-        WHERE session_id = ? AND LOWER(host) = LOWER(?) AND LOWER(repository) = LOWER(?)
+        WHERE (${scopeClauses.join(' OR ')}) AND LOWER(host) = LOWER(?) AND LOWER(repository) = LOWER(?)
         ORDER BY updated_at DESC, rowid DESC`)
-        .all(input.sessionId, host, repository) as Array<Row & { unlinked: number }>;
+        .all(...scopeParams, host, repository) as Array<Row & { unlinked: number }>;
 
       if (isAuto) {
         const unlinkedConflict = rows.some(row => row.unlinked === 1 && (
@@ -1585,14 +1794,14 @@ export class Store {
         const id = input.id ?? randomUUID();
         const syncedAt = input.syncedAt ?? null;
         this.db.prepare(`INSERT INTO github_links (
-          id, session_id, repository, host,
+          id, session_id, worktree_id, repository, host,
           issue_number, issue_title, issue_url, issue_state,
           pr_number, pr_title, pr_url, pr_state, pr_is_draft,
           pr_head_ref, pr_base_ref, pr_head_oid, pr_mergeable, pr_review_decision,
           checks_json, comment_count, commit_count, link_source, unlinked,
           created_at, updated_at, synced_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`).run(
-          id, input.sessionId, repository, host,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`).run(
+          id, sessionId, worktreeId, repository, host,
           issueNumber, input.issueTitle ?? null, input.issueUrl ?? null, input.issueState ?? null,
           prNumber, input.prTitle ?? null, input.prUrl ?? null, input.prState ?? null, input.prIsDraft ? 1 : 0,
           input.prHeadRef ?? null, input.prBaseRef ?? null, input.prHeadOid ?? null,
@@ -1605,6 +1814,8 @@ export class Store {
       }
 
       const prev = gitHubLinkFromRow(existing);
+      const nextSessionId = sessionId ?? prev.sessionId;
+      const nextWorktreeId = worktreeId ?? prev.worktreeId ?? null;
       const nextIssueNumber = issueNumber ?? prev.issueNumber;
       const nextIssueTitle = input.issueTitle !== undefined ? input.issueTitle : prev.issueTitle;
       const nextIssueUrl = input.issueUrl !== undefined ? input.issueUrl : prev.issueUrl;
@@ -1628,6 +1839,8 @@ export class Store {
       const nextSyncedAt = input.syncedAt !== undefined ? input.syncedAt : prev.syncedAt;
 
       const substantiveChanged = existing.unlinked === 1
+        || nextSessionId !== prev.sessionId
+        || nextWorktreeId !== (prev.worktreeId ?? null)
         || repository !== prev.repository
         || host !== prev.host
         || nextIssueNumber !== prev.issueNumber
@@ -1651,6 +1864,7 @@ export class Store {
 
       const updatedAt = substantiveChanged ? now : prev.updatedAt;
       this.db.prepare(`UPDATE github_links SET
+        session_id = ?, worktree_id = ?,
         repository = ?, host = ?,
         issue_number = ?, issue_title = ?, issue_url = ?, issue_state = ?,
         pr_number = ?, pr_title = ?, pr_url = ?, pr_state = ?, pr_is_draft = ?,
@@ -1658,6 +1872,7 @@ export class Store {
         checks_json = ?, comment_count = ?, commit_count = ?,
         link_source = ?, unlinked = 0, updated_at = ?, synced_at = ?
         WHERE id = ?`).run(
+        nextSessionId, nextWorktreeId,
         repository, host,
         nextIssueNumber, nextIssueTitle, nextIssueUrl, nextIssueState,
         nextPrNumber, nextPrTitle, nextPrUrl, nextPrState, nextPrIsDraft ? 1 : 0,
@@ -1670,12 +1885,36 @@ export class Store {
     });
   }
 
+  getGitHubLink(id: string): GitHubSessionLinkRecord | undefined {
+    const row = this.db.prepare('SELECT * FROM github_links WHERE id = ? AND unlinked = 0').get(id);
+    return row ? gitHubLinkFromRow(row) : undefined;
+  }
+
   listSessionGitHubLinks(sessionId: string): GitHubSessionLinkRecord[] {
     return this.db.prepare(`SELECT * FROM github_links
       WHERE session_id = ? AND unlinked = 0
       ORDER BY updated_at DESC, rowid DESC`)
       .all(sessionId)
       .map(gitHubLinkFromRow);
+  }
+
+  listWorktreeGitHubLinks(worktreeId: string): GitHubSessionLinkRecord[] {
+    return this.db.prepare(`SELECT * FROM github_links
+      WHERE worktree_id = ? AND unlinked = 0
+      ORDER BY updated_at DESC, rowid DESC`)
+      .all(worktreeId)
+      .map(gitHubLinkFromRow);
+  }
+
+  bindGitHubLinkSession(linkId: string, sessionId: string, worktreeId?: string | null): GitHubSessionLinkRecord | undefined {
+    const existing = this.getGitHubLink(linkId);
+    if (!existing) return undefined;
+    const nextWorktreeId = worktreeId !== undefined ? worktreeId : (existing.worktreeId ?? null);
+    const row = this.db.prepare(`UPDATE github_links
+      SET session_id = ?, worktree_id = ?, updated_at = ?
+      WHERE id = ? RETURNING *`)
+      .get(sessionId, nextWorktreeId, new Date().toISOString(), linkId);
+    return row ? gitHubLinkFromRow(row) : undefined;
   }
 
   listRepositoryGitHubLinks(repository: string, host?: string): GitHubSessionLinkRecord[] {
@@ -2193,6 +2432,11 @@ export class Store {
     return row ? worktreeRecordFromRow(row) : undefined;
   }
 
+  getWorktreeById(id: string): WorktreeRecord | undefined {
+    const row = this.db.prepare('SELECT * FROM worktrees WHERE id = ?').get(id);
+    return row ? worktreeRecordFromRow(row) : undefined;
+  }
+
   listWorktreeRecords(filter?: { deviceId?: string; repoRoot?: string; status?: WorktreeRecordStatus }): WorktreeRecord[] {
     const clauses: string[] = [];
     const params: SQLInputValue[] = [];
@@ -2211,8 +2455,14 @@ export class Store {
   }
 
   deleteWorktreeRecord(path: string): boolean {
-    const result = this.db.prepare('DELETE FROM worktrees WHERE path = ?').run(path);
-    return Number(result.changes) > 0;
+    return this.transaction(() => {
+      const wt = this.db.prepare('SELECT id FROM worktrees WHERE path = ?').get(path) as { id?: string } | undefined;
+      if (wt?.id) {
+        this.db.prepare('DELETE FROM github_links WHERE worktree_id = ? AND session_id IS NULL').run(wt.id);
+      }
+      const result = this.db.prepare('DELETE FROM worktrees WHERE path = ?').run(path);
+      return Number(result.changes) > 0;
+    });
   }
 
   listChildSessions(parentSessionId: string, kind?: SessionRecord['kind']): SessionRecord[] {
@@ -2281,5 +2531,209 @@ export class Store {
     params.push(limit);
     return this.db.prepare(`SELECT * FROM worktree_syncs ${where} ORDER BY created_at DESC, rowid DESC LIMIT ?`)
       .all(...params).map(worktreeSyncRecordFromRow);
+  }
+
+  createBoardItem(input: {
+    id?: string;
+    projectId?: string | null;
+    title: string;
+    notes?: string;
+    columnOverride?: BoardColumn | null;
+    sortOrder?: number;
+    priority?: BoardPriority;
+    dueDate?: string | null;
+    goal?: string | null;
+    pinned?: boolean;
+    archived?: boolean;
+    sessionId?: string | null;
+    worktreeId?: string | null;
+    githubLinkId?: string | null;
+    scheduleId?: string | null;
+    draftConfig?: DraftTaskConfig | null;
+    reviewSeenAt?: string | null;
+    createdAt?: string;
+    updatedAt?: string;
+    completedAt?: string | null;
+  }): BoardItemRecord {
+    const now = new Date().toISOString();
+    const record: BoardItemRecord = {
+      id: input.id ?? randomUUID(),
+      projectId: input.projectId ?? null,
+      title: input.title,
+      notes: input.notes ?? '',
+      columnOverride: input.columnOverride ?? null,
+      sortOrder: input.sortOrder ?? 0,
+      priority: input.priority ?? 'none',
+      dueDate: input.dueDate ?? null,
+      goal: input.goal ?? null,
+      pinned: input.pinned ?? false,
+      archived: input.archived ?? false,
+      sessionId: input.sessionId ?? null,
+      worktreeId: input.worktreeId ?? null,
+      githubLinkId: input.githubLinkId ?? null,
+      scheduleId: input.scheduleId ?? null,
+      draftConfig: input.draftConfig ?? null,
+      reviewSeenAt: input.reviewSeenAt ?? null,
+      createdAt: input.createdAt ?? now,
+      updatedAt: input.updatedAt ?? now,
+      completedAt: input.completedAt ?? null,
+    };
+    this.db.prepare(`INSERT INTO board_items (
+      id, project_id, title, notes, column_override, sort_order, priority, due_date, goal,
+      pinned, archived, session_id, worktree_id, github_link_id, schedule_id,
+      draft_config_json, review_seen_at, created_at, updated_at, completed_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      record.id,
+      record.projectId,
+      record.title,
+      record.notes,
+      record.columnOverride,
+      record.sortOrder,
+      record.priority,
+      record.dueDate,
+      record.goal,
+      record.pinned ? 1 : 0,
+      record.archived ? 1 : 0,
+      record.sessionId,
+      record.worktreeId,
+      record.githubLinkId,
+      record.scheduleId,
+      record.draftConfig === null ? null : JSON.stringify(record.draftConfig),
+      record.reviewSeenAt,
+      record.createdAt,
+      record.updatedAt,
+      record.completedAt,
+    );
+    return record;
+  }
+
+  getBoardItem(id: string): BoardItemRecord | undefined {
+    const row = this.db.prepare('SELECT * FROM board_items WHERE id = ?').get(id);
+    return row ? boardItemFromRow(row) : undefined;
+  }
+
+  getBoardItemBySessionId(sessionId: string): BoardItemRecord | undefined {
+    const row = this.db.prepare('SELECT * FROM board_items WHERE session_id = ? ORDER BY updated_at DESC LIMIT 1').get(sessionId);
+    return row ? boardItemFromRow(row) : undefined;
+  }
+
+  getBoardItemByWorktreeId(worktreeId: string): BoardItemRecord | undefined {
+    const row = this.db.prepare('SELECT * FROM board_items WHERE worktree_id = ? ORDER BY updated_at DESC LIMIT 1').get(worktreeId);
+    return row ? boardItemFromRow(row) : undefined;
+  }
+
+  getBoardItemByGitHubLinkId(githubLinkId: string): BoardItemRecord | undefined {
+    const row = this.db.prepare('SELECT * FROM board_items WHERE github_link_id = ? ORDER BY updated_at DESC LIMIT 1').get(githubLinkId);
+    return row ? boardItemFromRow(row) : undefined;
+  }
+
+  listBoardItems(options?: { projectId?: string | null; includeArchived?: boolean }): BoardItemRecord[] {
+    const clauses: string[] = [];
+    const params: SQLInputValue[] = [];
+    if (!options?.includeArchived) {
+      clauses.push('archived = 0');
+    }
+    if (options?.projectId !== undefined) {
+      if (options.projectId === null) clauses.push('project_id IS NULL');
+      else {
+        clauses.push('project_id = ?');
+        params.push(options.projectId);
+      }
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    return this.db.prepare(`SELECT * FROM board_items ${where} ORDER BY sort_order ASC, updated_at DESC, rowid DESC`)
+      .all(...params)
+      .map(boardItemFromRow);
+  }
+
+  updateBoardItem(id: string, patch: {
+    projectId?: string | null;
+    title?: string;
+    notes?: string;
+    columnOverride?: BoardColumn | null;
+    sortOrder?: number;
+    priority?: BoardPriority;
+    dueDate?: string | null;
+    goal?: string | null;
+    pinned?: boolean;
+    archived?: boolean;
+    sessionId?: string | null;
+    worktreeId?: string | null;
+    githubLinkId?: string | null;
+    scheduleId?: string | null;
+    draftConfig?: DraftTaskConfig | null;
+    reviewSeenAt?: string | null;
+    completedAt?: string | null;
+    updatedAt?: string;
+  }): BoardItemRecord | undefined {
+    const existing = this.getBoardItem(id);
+    if (!existing) return undefined;
+    const next: BoardItemRecord = {
+      ...existing,
+      projectId: patch.projectId !== undefined ? patch.projectId : existing.projectId,
+      title: patch.title !== undefined ? patch.title : existing.title,
+      notes: patch.notes !== undefined ? patch.notes : existing.notes,
+      columnOverride: patch.columnOverride !== undefined ? patch.columnOverride : existing.columnOverride,
+      sortOrder: patch.sortOrder !== undefined ? patch.sortOrder : existing.sortOrder,
+      priority: patch.priority !== undefined ? patch.priority : existing.priority,
+      dueDate: patch.dueDate !== undefined ? patch.dueDate : existing.dueDate,
+      goal: patch.goal !== undefined ? patch.goal : existing.goal,
+      pinned: patch.pinned !== undefined ? patch.pinned : existing.pinned,
+      archived: patch.archived !== undefined ? patch.archived : existing.archived,
+      sessionId: patch.sessionId !== undefined ? patch.sessionId : existing.sessionId,
+      worktreeId: patch.worktreeId !== undefined ? patch.worktreeId : existing.worktreeId,
+      githubLinkId: patch.githubLinkId !== undefined ? patch.githubLinkId : existing.githubLinkId,
+      scheduleId: patch.scheduleId !== undefined ? patch.scheduleId : existing.scheduleId,
+      draftConfig: patch.draftConfig !== undefined ? patch.draftConfig : existing.draftConfig,
+      reviewSeenAt: patch.reviewSeenAt !== undefined ? patch.reviewSeenAt : existing.reviewSeenAt,
+      completedAt: patch.completedAt !== undefined ? patch.completedAt : existing.completedAt,
+      updatedAt: patch.updatedAt ?? new Date().toISOString(),
+    };
+    this.db.prepare(`UPDATE board_items SET
+      project_id = ?, title = ?, notes = ?, column_override = ?, sort_order = ?,
+      priority = ?, due_date = ?, goal = ?, pinned = ?, archived = ?,
+      session_id = ?, worktree_id = ?, github_link_id = ?, schedule_id = ?,
+      draft_config_json = ?, review_seen_at = ?, updated_at = ?, completed_at = ?
+      WHERE id = ?`).run(
+      next.projectId,
+      next.title,
+      next.notes,
+      next.columnOverride,
+      next.sortOrder,
+      next.priority,
+      next.dueDate,
+      next.goal,
+      next.pinned ? 1 : 0,
+      next.archived ? 1 : 0,
+      next.sessionId,
+      next.worktreeId,
+      next.githubLinkId,
+      next.scheduleId,
+      next.draftConfig === null ? null : JSON.stringify(next.draftConfig),
+      next.reviewSeenAt,
+      next.updatedAt,
+      next.completedAt,
+      id,
+    );
+    return next;
+  }
+
+  reorderBoardItems(entries: ReadonlyArray<{ id: string; sortOrder: number }>): BoardItemRecord[] {
+    if (!entries.length) return [];
+    const now = new Date().toISOString();
+    const updated: BoardItemRecord[] = [];
+    this.transaction(() => {
+      const stmt = this.db.prepare('UPDATE board_items SET sort_order = ?, updated_at = ? WHERE id = ? RETURNING *');
+      for (const entry of entries) {
+        const row = stmt.get(entry.sortOrder, now, entry.id);
+        if (row) updated.push(boardItemFromRow(row));
+      }
+    });
+    return updated;
+  }
+
+  deleteBoardItem(id: string): boolean {
+    const result = this.db.prepare('DELETE FROM board_items WHERE id = ?').run(id);
+    return Number(result.changes) > 0;
   }
 }

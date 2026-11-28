@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type {
   AccountSnapshot,
+  BoardStreamEvent,
   EventRecord,
   ScheduleStreamEvent,
   UsageAgentRole,
@@ -44,11 +45,11 @@ export const remoteEndpointSchema = z.object({
 export type ServerEndpoint = z.infer<typeof endpointSchema>;
 
 export const desktopRequestSchema = z.object({
-  method: z.enum(['GET', 'POST', 'PATCH']),
+  method: z.enum(['GET', 'POST', 'PATCH', 'DELETE']),
   path: z.string().max(40_000).refine(path => {
     if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\') || path.includes('#')) return false;
     const url = new URL(path, 'http://localhost');
-    return /^\/(sessions(?:\/[^/]+(?:\/(?:tasks|prompts|continue|compact|handoff|delete|model|commands|environment|images|workers(?:\/(?:batch|[^/]+\/(?:stop|collect)))?|github\/links(?:\/[^/]+\/unlink)?|terminal(?:\/[^/]+\/stop)?|events|workspace\/(?:tree|summary|file|search|diff|worktrees)))?)?|workspace\/(?:tree|summary|file|search|worktrees|commands)|worktrees(?:\/(?:config|refs|list|inspect|diff|commit|merge|retention|remove|sync\/(?:export|import|verify|records)))?|custom\/(?:resources|skills\/(?:content|create|import|update|toggle|remove)|mcp\/servers(?:\/[^/]+(?:\/(?:toggle|remove|test))?)?|extensions\/(?:install|update|toggle|remove)|templates\/(?:content|create|remove))|images(?:\/[^/]+)?|tasks(?:\/[^/]+(?:\/abort)?)?|schedules(?:\/(?:parse|notifications(?:\/(?:read-all|[^/]+\/read))?|[^/]+(?:\/(?:pause|resume|delete|run|runs(?:\/[^/]+)?))?))?|account(?:\/(?:login(?:\/(?:cancel|respond))?|logout|api-key|default|profiles\/(?:activate|remove)))?|github\/(?:accounts(?:\/(?:token|import-gh|logout))?|preferences|inbox|pull-request(?:\/(?:diff|action))?|issue|comment|review\/(?:submit|reply|thread|request)|links)|models|usage(?:\/report)?|health)$/.test(url.pathname);
+    return /^\/(sessions(?:\/[^/]+(?:\/(?:tasks|prompts|continue|compact|handoff|delete|model|commands|environment|images|workers(?:\/(?:batch|[^/]+\/(?:stop|collect)))?|github\/links(?:\/[^/]+\/unlink)?|terminal(?:\/[^/]+\/stop)?|events|workspace\/(?:tree|summary|file|search|diff|worktrees)))?)?|board\/(?:snapshot|migrate-local|items(?:\/(?:reorder|[^/]+(?:\/dispatch)?))?)|workspace\/(?:tree|summary|file|search|worktrees|commands)|worktrees(?:\/(?:config|refs|list|inspect|diff|commit|merge|retention|remove|sync\/(?:export|import|verify|records)))?|custom\/(?:resources|skills\/(?:content|create|import|update|toggle|remove)|mcp\/servers(?:\/[^/]+(?:\/(?:toggle|remove|test))?)?|extensions\/(?:install|update|toggle|remove)|templates\/(?:content|create|remove))|images(?:\/[^/]+)?|tasks(?:\/[^/]+(?:\/abort)?)?|schedules(?:\/(?:parse|notifications(?:\/(?:read-all|[^/]+\/read))?|[^/]+(?:\/(?:pause|resume|delete|run|runs(?:\/[^/]+)?))?))?|account(?:\/(?:login(?:\/(?:cancel|respond))?|logout|api-key|default|profiles\/(?:activate|remove)))?|github\/(?:accounts(?:\/(?:token|import-gh|logout))?|preferences|inbox|pull-requests|pull-request(?:\/(?:diff|action|checkout-worktree))?|issue|comment|review\/(?:submit|reply|thread|request)|links)|models|usage(?:\/report)?|health)$/.test(url.pathname);
   }, 'Unsupported desktop API path'),
   body: z.unknown().optional(),
   deviceId: z.string().min(1).max(200).optional(),
@@ -84,7 +85,7 @@ export class DeviceEndpointRegistry {
   }
 }
 
-const deviceScopedPathPattern = /^\/(?:workspace\/(?:tree|summary|file|search|worktrees|commands)|worktrees(?:\/(?:config|refs|list|inspect|diff|commit|merge|retention|remove|sync\/(?:export|import|verify)))?|custom\/(?:resources|skills\/(?:content|create|import|update|toggle|remove)|mcp\/servers(?:\/[^/]+(?:\/(?:toggle|remove|test))?)?|extensions\/(?:install|update|toggle|remove)|templates\/(?:content|create|remove))|sessions(?:\/[^/]+\/(?:commands|workers(?:\/(?:batch|[^/]+\/(?:stop|collect)))?|workspace\/(?:tree|summary|file|search|worktrees)))?|images(?:\/[^/]+)?|sessions\/[^/]+\/images)$/;
+const deviceScopedPathPattern = /^\/(?:workspace\/(?:tree|summary|file|search|worktrees|commands)|worktrees(?:\/(?:config|refs|list|inspect|diff|commit|merge|retention|remove|sync\/(?:export|import|verify)))?|custom\/(?:resources|skills\/(?:content|create|import|update|toggle|remove)|mcp\/servers(?:\/[^/]+(?:\/(?:toggle|remove|test))?)?|extensions\/(?:install|update|toggle|remove)|templates\/(?:content|create|remove))|sessions(?:\/[^/]+\/(?:prompts|commands|workers(?:\/(?:batch|[^/]+\/(?:stop|collect)))?|workspace\/(?:tree|summary|file|search|worktrees)))?|images(?:\/[^/]+)?|sessions\/[^/]+\/images)$/;
 
 export function resolveDeviceEndpoint(
   localEndpoint: ServerEndpoint,
@@ -657,4 +658,48 @@ export async function followSchedules(
     }
   }
   if (!signal.aborted) throw new Error('Schedule event stream disconnected');
+}
+
+const boardStreamEventSchema = z.object({
+  id: z.number().int().nonnegative(),
+  type: z.enum(['board.item_updated', 'board.item_deleted']),
+  data: z.unknown(),
+  createdAt: z.string(),
+});
+
+export async function followBoard(
+  endpoint: ServerEndpoint,
+  signal: AbortSignal,
+  onConnected: () => void,
+  onEvent: (event: BoardStreamEvent) => void,
+): Promise<void> {
+  const response = await fetch(`${endpoint.url}/board/stream`, {
+    headers: { authorization: `Bearer ${endpoint.token}` },
+    signal,
+  });
+  if (!response.ok) {
+    const result = z.object({ error: z.string() }).parse(await response.json());
+    throw new Error(result.error);
+  }
+  if (!response.body) throw new Error('Server returned an empty board stream');
+  if (!response.headers.get('content-type')?.startsWith('text/event-stream')) {
+    throw new Error('Server returned an invalid board stream content type');
+  }
+  onConnected();
+  let buffer = '';
+  const text = new TextDecoder();
+  for await (const chunk of response.body) {
+    buffer += text.decode(chunk, { stream: true });
+    if (buffer.length > 16 * 1024 * 1024) throw new Error('Board event frame exceeds 16 MiB');
+    let boundary: RegExpExecArray | null;
+    while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
+      const frame = buffer.slice(0, boundary.index);
+      buffer = buffer.slice(boundary.index + boundary[0].length);
+      const data = frame.split(/\r?\n/).filter(line => line.startsWith('data:'))
+        .map(line => line.slice(5).trimStart()).join('\n');
+      if (!data) continue;
+      onEvent(boardStreamEventSchema.parse(JSON.parse(data)));
+    }
+  }
+  if (!signal.aborted) throw new Error('Board event stream disconnected');
 }
