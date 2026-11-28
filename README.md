@@ -54,8 +54,8 @@ Echora 是基于 Electron 的本地 AI Agent 工作台，通过独立常驻的�
 | `desktop/` | Electron 主进程、受限 Preload IPC、Server 生命周期管理、交互终端、Cookie 导入与 CDP 桥接 |
 | `renderer/` | React 19 + Vite 桌面渲染界面（三栏工作台、统一看板与代码审查、图片查看器、浏览器、文件页、Custom 与设置页） |
 | `extensions/chrome-cookie-bridge/` | Chrome Cookie 桥接 Manifest V3 扩展 |
-| `docs/` | 桌面说明、本地 Server 协议、架构调研与完整功能路线图 |
-| `test/` & `scripts/` | 单元测试、Playwright 真实 Electron 端到端测试及视觉/CDP 验收脚本 |
+| `docs/` | 桌面使用说明、本地 Server 协议与完整功能路线图 |
+| `test/` & `scripts/` | 单元测试、Playwright 真实 Electron 端到端测试及运行时准备脚本 |
 
 ## 安装与首次运行
 
@@ -106,9 +106,9 @@ npm run desktop
 
 构建完成后可用 `npm run desktop:start` 直接启动。如果 npm 禁用了安装脚本，先执行 `node node_modules/electron/install.js` 下载 Electron 运行时，再执行 `node scripts/prepare-native-runtime.mjs` 准备交互终端（`node-pty`）原生依赖。
 
-- 常用快捷键：`⌘/Ctrl+N` 新建会话、`⌘/Ctrl+K` 搜索会话、`⌘/Ctrl+P` 搜索文件、`⌘/Ctrl+O` 添加项目、`⌘/Ctrl+,` 打开设置、`⌥⌘U` 切换任务动态。
+- 常用快捷键：`⌘/Ctrl+N` 新建会话、`⌘/Ctrl+B` 打开看板、`⌘/Ctrl+K` 搜索会话、`⌘/Ctrl+P` 搜索文件、`⌘/Ctrl+O` 添加项目、`⌘/Ctrl+,` 打开设置、`⌥⌘U` 切换任务动态。
 - 左侧图标栏提供 **首页、看板、插件（Custom）、文件、浏览器** 与底部 **设置** 入口；看板内再切换看板/列表、代码审查、工作树与定时任务透镜。
-- 完整操作说明、环境变量与验收脚本见 [Electron 桌面使用说明](docs/desktop.md)。
+- 完整操作说明、环境变量与测试验证见 [Electron 桌面使用说明](docs/desktop.md)。
 
 ## CLI 聊天与会话恢复
 
@@ -171,12 +171,11 @@ npm start -- --port 4317
 - 关闭客户端不影响任务与定时调度执行；Server 重启后，遗留 `running` 任务标记为 `interrupted`（不自动重发），`queued` 任务继续按序执行。
 - 当前文件工具、bash 与扩展使用本机用户权限运行；OS Sandbox 与权限审批、原生多 Coding Agent（Codex / Claude Code / Antigravity CLI）接入、Pi 扩展 GUI 适配、后台 Bash / Monitor 工具、多 Agent 编排、远端设备及手机客户端按路线图第 11–19 阶段推进。
 
-运行类型检查、单元测试、视觉对比与 Electron 端到端测试：
+运行类型检查、单元测试与 Electron 端到端测试：
 
 ```sh
 npm run check
 npm test
-npm run test:visual
 npm run test:desktop
 ```
 
@@ -185,8 +184,4 @@ npm run test:desktop
 - [完整功能路线图](docs/feature-roadmap.md)
 - [Electron 桌面使用说明](docs/desktop.md)
 - [本地运行与 API 协议](docs/local-server.md)
-- [Electron 架构调研](docs/electron-desktop-research.md)
-- [Pi SDK 调研与集成约束](docs/pi-sdk-research.md)
-- [拉取请求与 Automations 面板对齐（历史）](docs/review-tasks-parity.md)
-- [统一看板合并设计](docs/board-panel-merge-plan.md)
 - [Chrome Cookie 桥接扩展说明](extensions/chrome-cookie-bridge/README.md)

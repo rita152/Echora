@@ -32,19 +32,19 @@
 
 ## 1. 本地 Server 与单 agent 基础
 
-已完成。运行方式见 [README](../README.md)，接口和恢复行为见 [本地 Server 协议](local-server.md)，SDK 调研依据见 [Pi SDK 调研](pi-sdk-research.md)。
+已完成。运行方式见 [README](../README.md)，接口和恢复行为见 [本地 Server 协议](local-server.md)。
 
 - `local` 模式直接选择本地工作目录，启动本地 server 与 Pi agent。
-- 使用官方 Pi Coding Agent SDK（`@earendil-works/pi-coding-agent`）作为单 agent 框架，当前锁定 `earendil-works/pi` v1.5.2；版本来源与核实日期统一见 [Pi SDK 调研](pi-sdk-research.md#版本与来源)。
+- 使用官方 Pi Coding Agent SDK（`@earendil-works/pi-coding-agent`）作为单 agent 框架，当前锁定 [earendil-works/pi v1.5.2](https://github.com/earendil-works/pi/releases/tag/v1.5.2)（`1.5.2`）。
 - 复用模型接入、agent loop、文件读写与编辑、bash、上下文压缩、工具扩展和 skills；支持流式回复、图片输入（`POST /sessions/:id/prompts` 支持最多 8 张 PNG/JPEG/WebP/GIF 图片、总请求体上限 4 MiB）、工具执行展示、中断与继续。
 - 通过 Pi 的 `AgentSession` 与 `SessionManager` 管理 agent 和会话历史；server 使用 SQLite 持久化会话、任务、终端命令、事件、全文搜索索引、对话检查点与用量，负责后台进程管理和事件投递。
 
 ## 2. Electron 桌面布局
 
-已完成本机 Electron 三栏桌面工作台。界面支持浅色、深色和跟随系统主题，复用原版 Echora 的布局、图标、配色与字体规则；桌面通过受限的主进程接口连接独立本地 server，渲染界面不接触 server token。关闭窗口后已提交任务继续运行。运行与验证方式见 [桌面使用说明](desktop.md)，进程、事件与浏览器方案见 [Electron 调研](electron-desktop-research.md)。
+已完成本机 Electron 三栏桌面工作台。界面支持浅色、深色和跟随系统主题，桌面通过受限的主进程接口连接独立本地 server，渲染界面不接触 server token。关闭窗口后已提交任务继续运行。运行与验证方式见 [桌面使用说明](desktop.md)。
 
-- 标题栏提供前进、后退、侧栏和工作区开关；“会话详情”直接打开变更标签。窗口缩放时保持中栏可用，左右栏可折叠、拖动调宽，工作区可全屏。快捷键 `⌘/Ctrl+N/K/P/O/,` 依次用于新建会话、搜索会话、搜索文件、添加项目和打开设置，`⌥⌘U` 切换任务动态。
-- 左侧图标栏提供首页、任务面板（见第 7 节）、插件（见第 10 节）、拉取请求（见第 3 节）和文件（独立文件页），设置固定在底部。
+- 标题栏提供前进、后退、侧栏和工作区开关；“会话详情”直接打开变更标签。窗口缩放时保持中栏可用，左右栏可折叠、拖动调宽，工作区可全屏。快捷键 `⌘/Ctrl+N/B/K/P/O/,` 依次用于新建会话、打开看板、搜索会话、搜索文件、添加项目和打开设置，`⌥⌘U` 切换任务动态。
+- 左侧图标栏提供首页、看板（整合原任务面板、工作树与代码审查，见第 3/7/8 节）、插件（见第 10 节）、文件（独立文件页）和浏览器（见第 5 节），设置固定在底部。
 - 左侧导航包含本机设备、置顶、自建分区、项目、普通对话、最近活动和归档聊天。列表可折叠、按项目或合并显示；会话支持最近更新或手动排序，项目、会话和分区均可拖动。
 - 自建分区支持编辑、排序、新建会话、拖入项目或会话、批量归档和移除。活动视图按未读、运行中和空闲排序，以优先级和本地日期分组，支持置顶、全部标为已读、清除已读及停止运行后归档。
 - 项目支持多个源目录，添加时解析真实路径并去重；可从现有目录添加，也可在 `Documents/Echora` 新建唯一目录并初始化 Git 仓库。
@@ -70,11 +70,11 @@
 - 桌面复用现有本地 server；连接不可用时启动编译后的 `serve`，server 重启后点击重新连接会读取新的连接信息并恢复事件订阅。
 - 桌面保存固定的客户端 ID，通过受限接口和 Bearer token 访问本地 server；侧栏偏好、项目与分区、工作区标签、主题和字号保存在桌面端，草稿在界面导航中保留，会话、任务和事件从 server 恢复。
 - 应用只运行一个实例，重复启动会聚焦现有窗口。
-- 验证使用 `npm run check`、`npm test` 和 `npm run test:desktop`。Playwright 启动真实 Electron 与本地模型服务，覆盖会话、模型、工具、终端、文件、浏览器、独立讨论、重载恢复和 server 重启重连；侧栏、右侧功能区、整页和图片查看器另有截图捕获、像素对比与 CDP 验收脚本。
+- 验证使用 `npm run check`、`npm test` 和 `npm run test:desktop`。Playwright 启动真实 Electron 与本地模型服务，覆盖会话、模型、工具、终端、文件、浏览器、独立讨论、重载恢复和 server 重启重连。
 
 ## 3. GitHub Issue / PR 面板
 
-已完成。细节与验收见 [拉取请求与 Automations 面板对齐](review-tasks-parity.md)。
+已完成。接口与同步协议见 [本地 Server 协议](local-server.md)。
 
 **已实现**
 
@@ -128,7 +128,7 @@
 
 ## 7. 任务面板与定时任务
 
-已完成。看板与交互说明见 [拉取请求与 Automations 面板对齐](review-tasks-parity.md)，调度器与 HTTP/SSE 协议见 [本地 Server 协议](local-server.md)。
+已完成。调度器、看板与 HTTP/SSE 协议见 [本地 Server 协议](local-server.md)。
 
 **已实现**
 
@@ -264,7 +264,7 @@
   - **Skills 一处编辑、多端生效**：利用四大引擎共同遵循的 `SKILL.md` 规范，支持在 Echora 中新建或导入技能后按需同步/软链至全局或项目级多引擎目录（`.pi/skills`、`.agents/skills` / `~/.codex/skills`、`.claude/skills`、`.agent/skills` / `~/.gemini/antigravity/skills`）。
   - **MCP 与插件生态**：支持读取并测试各引擎原生配置文件中的 MCP 服务器（`~/.codex/config.toml`、`~/.claude.json` & `.mcp.json`、`~/.gemini/config/mcp_config.json`），支持将 Echora 托管的 MCP 服务器一键同步或按会话注入目标引擎；分类展示 Pi Extensions、Codex Plugins、Claude Plugins/Hooks 与 Antigravity Plugins/Rules。
 - **异构多 Agent 并行 Worktree 编排与跨设备运行（衔接第 7、8、16、18、19 节）**：
-  - 支持在同一个项目中混合使用不同原生 Coding Agent：例如由 Claude Code 担任主会话 `orchestrator` 拆解架构，通过 `worktree_worker` 在三个隔离 Git Worktree 中同时派发 `codex`、`claude-code`、`antigravity` 并行实现或交叉执行 Code Review，并在 `WorktreesPage` 统一对比 Diff、运行验证与合并分支。
+  - 支持在同一个项目中混合使用不同原生 Coding Agent：例如由 Claude Code 担任主会话 `orchestrator` 拆解架构，通过 `worktree_worker` 在三个隔离 Git Worktree 中同时派发 `codex`、`claude-code`、`antigravity` 并行实现或交叉执行 Code Review，并在 `Board` 面板的工作树与代码审查透镜中统一对比 Diff、运行验证与合并分支。
   - 第 18 节远端设备接入时，远端设备上的 Echora Server 直接探测并驱动远端本机安装的 `codex` / `claude` / `agy`；第 19 节手机客户端复用同一 HTTP + SSE 接口即可远程选择 Agent、发起任务并审批权限请求。
 
 ### 11.4 分阶段实施计划与验收标准
@@ -289,7 +289,7 @@
    - 打通 ACP 会话创建与按 `conversationId` 恢复、Images 与 Embedded Resources 多模态上下文投递、ACP Permission Request 与 Elicitation 提问表单、ACP Session Options 模型与思考强度切换、宿主 MCP 注入、五种认证方式状态识别与增量 Token 统计；
    - **验收**：基于本地 Mock ACP Server 覆盖完整 ACP JSON-RPC 生命周期、权限审批、取消中断与会话恢复单测；在安装 `agy` 的环境中验证 CLI 探测、`agy acp` 交互与内置浏览器工具联动。
 5. **阶段五：桌面工作台 UI、Custom 跨引擎协同与异构编排验收**
-   - 升级首页 `HomeContextBar`、新建会话、`ModelPicker`、`ChatEnvironmentBar`、`TasksPage`、`ScheduledTasksPanel` 与 `WorktreesPage` 支持选择与展示原生 Coding Agent，在中栏对话流接入统一的权限审批与提问交互卡片；
+   - 升级首页 `HomeContextBar`、新建会话、`ModelPicker`、`ChatEnvironmentBar` 与 `Board` 面板（看板 / 定时任务 / 工作树视图）支持选择与展示原生 Coding Agent，在中栏对话流接入统一的权限审批与提问交互卡片；
    - 升级设置页「Coding Agents」状态/登录管理面板、`TokenUsagePanel` 按 Harness 筛选维度以及 `CustomPage` 的跨引擎 `SKILL.md` / MCP 同步与插件浏览；
    - **验收**：扩展 Playwright 桌面端 E2E 测试（`npm run test:desktop`），覆盖多 Coding Agent 切换、会话重启接续、交互式权限审批、宿主 `browser` / `schedule` 工具调用及异构 Worktree Workers 并行派发与结果汇总。
 

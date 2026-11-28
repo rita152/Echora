@@ -226,7 +226,7 @@ curl -fsS "$ECHORA_URL/usage?clientId=api-example" \
 
 任务用量属于提交任务时的 clientId。恢复或查看会话不会把原用量转给当前客户端；接续时的新任务归新提交端。用量由 Pi 归一化值记录，按 `sessionId:Pi 条目 ID` 去重，并保留原条目时间。
 
-`requests` 是用量记录数，包含可能聚合多次调用的摘要和工具条目，不是严格的 HTTP 请求次数。摘要和工具条目缺少完整模型来源时归当时会话模型；跨模型扩展不能从这类聚合条目准确拆分。cost 沿用 Pi 的 provider 账单值或目录价格估算。详见 [Pi SDK 调研](pi-sdk-research.md)。
+`requests` 是用量记录数，包含可能聚合多次调用的摘要和工具条目，不是严格的 HTTP 请求次数。摘要和工具条目缺少完整模型来源时归当时会话模型；跨模型扩展不能从这类聚合条目准确拆分。cost 沿用 Pi 的 provider 账单值或目录价格估算。
 
 ## 持久化与重启边界
 
@@ -259,7 +259,7 @@ worker 在 Pi 历史中记录 taskId。若 Pi 已落盘用量而 server 在 SQLi
 
 当前支持 local server、每个会话一个 Pi agent、文件工具和前台 bash、skills 与无 UI 扩展、流式输出、上下文压缩、任务队列、历史恢复、用量查询、定时任务、Worktree 并行开发、GitHub Issue/PR 同步、Custom 资源管理与内置浏览器。
 
-文件、命令和扩展以当前本机用户权限运行；OS sandbox 和权限审批按路线图第 12 阶段实现。完整 TUI 扩展 UI、后台 bash、monitor、多 agent 编排、Web Search、自动化远端接入和手机端按路线图第 13–19 阶段推进。
+文件、命令和扩展以当前本机用户权限运行；原生多 Coding Agent 接入、OS sandbox 和权限审批、完整 TUI 扩展 UI、后台 bash、monitor、多 agent 编排、Web Search、自动化远端接入和手机端按路线图第 11–19 阶段推进（见 [完整功能路线图](feature-roadmap.md)）。
 
 ## 桌面工作区与独立讨论
 
@@ -348,6 +348,8 @@ server 内置 `GitHubClient`、`GitHubCredentials` 与 `GitHubSyncService`，统
 | `POST /github/review/reply` | `{cwd, number, commentId, body}` | 回复指定行内评审评论 |
 | `POST /github/review/thread` | `{cwd, threadId, resolved}` | Resolve 或 Unresolve review thread |
 | `POST /github/review/request` | `{cwd, number, reviewers}` | 请求指定 reviewers |
+| `POST /github/pull-requests` | `{cwd, title, body?, head?, base?, draft?}` | 从本地分支/Worktree 直接创建 GitHub PR 并关联生命周期 |
+| `POST /github/pull-request/checkout-worktree` | `{cwd, number, deviceId?, worktreePath?, branchName?}` | 拉取 PR 头分支并检出到隔离 Worktree，自动关联 `github_links` |
 | `GET /github/links` | `?cwd=` | 当前仓库全部活跃的会话生命周期绑定及 `stage` |
 | `GET /sessions/:id/environment` | 可选 `?refresh=1` | 会话关联设备、Git 分支与脏文件数、仓库及 `links` 快照 |
 | `POST /sessions/:id/github/links` | `{kind?, number?, urlOrRef?, ...}` | 关联 `#N` / GitHub URL；`worker` 会话返回 `403` |
@@ -414,28 +416,13 @@ server 内置 `WorktreeService`（`src/worktree.ts`、`src/worktree-worker-tool.
 | `POST /sessions/:id/workers` / `/workers/batch` | `{title?, prompt, clientId, worktreeMode?, baseRef?, branchName?, worktreePath?, reusePath?}` | `201`，将并行 `worker` 绑定到隔离 Worktree 并派发执行（用户直接向 `worker` 发送 prompt 仍返回 `403`） |
 | `POST /sessions/:id/workers/:workerId/stop` / `collect` | `{handoffToOrchestrator?, clientId?}` | 停止并行 Worker 或汇总其结果/改动统计并可选交接回主会话 |
 
-## 统一看板 API（`apiVersion: 9`）
-
-看板工作项与五列生命周期由 `BoardService`（`src/board.ts`）聚合；`board_items` 通过外键关联本地会话、Worktree、GitHub link 与定时任务。
-
-| 方法与路径 | 请求内容或查询 | 响应与说明 |
-| --- | --- | --- |
-| `GET /board/snapshot` | `?projectId=&deviceId=&includeArchived=1&repoPaths=` | 聚合工作项、会话/任务、Worker 计数、Worktree 与 GitHub 生命周期 |
-| `GET /board/stream` | SSE | `board.item_updated` / `board.item_deleted` 实时事件 |
-| `POST /board/items` | `{title, projectId?, notes?, priority?, draftConfig?, githubImport?, ...}` | `201`，创建工作项或从 GitHub Issue/PR 导入 |
-| `PATCH /board/items/:id` | 属性、列覆盖、置顶、审阅标记等 | 更新工作项；`markReviewed` 写入 `review_seen_at` |
-| `POST /board/items/reorder` | `{entries:[{id, sortOrder}]}` | 批量更新看板列内排序 |
-| `POST /board/items/:id/dispatch` | `{clientId, prompt?, environment?, deviceId?, worktree..., model?...}` | 原子准备 Worktree、创建会话并提交任务 |
-| `DELETE /board/items/:id` | `?mode=archive\|delete&removeWorktree=&deleteBranch=&forceWorktree=` | 归档/删除工作项；会话派生卡片以归档 tombstone 隐藏 |
-| `POST /board/migrate-local` | 旧版 `localStorage` 看板数据 | 幂等导入本地草稿、覆盖属性与隐藏会话 |
-
 ## 多 Provider 订阅 / API 管理与多维 Token 用量统计（`apiVersion: 7`）
 
 server 升级 `Accounts`（`src/account.ts`）与 SQLite 用量归属表结构（`user_version = 12`）：
 
 | 方法与路径 | 请求内容或查询 | 响应与说明 |
 | --- | --- | --- |
-| `GET /account` | 无 | 返回脱敏 `AccountSnapshot`，包含 `identity`、`login`、`loginTarget`、`device`、`defaultProvider`、`defaultModel`、已配置账号/凭据列表 `profiles`（含环境变量凭据）与全量 `providers` 目录 |
+| `GET /account` | 无 | 返回脱敏 `AccountSnapshot`，包含 `login`、`loginTarget`、`device`、`defaultProvider`、`defaultModel`、已配置账号/凭据列表 `profiles`（含环境变量凭据）与全量 `providers` 目录 |
 | `POST /account/login` | `{providerId?, profileId?, profileName?, setAsDefault?}` | 启动指定 Provider 的 OAuth / 订阅登录（默认 `openai-codex`），支持 `auth_url`、`device_code` 及 `select`/`manual_code`/`text`/`secret` 交互提示 |
 | `POST /account/login/respond` / `cancel` | `{id, promptId, value}` / `{id}` | 提交交互输入或取消进行中的 OAuth 授权 |
 | `POST /account/api-key` | `{providerId, name?, apiKey?, env?, profileId?, activate?, setAsDefault?}` | 保存或更新指定 Provider 的命名 API Key / 环境变量配置（`0600` 持久化至 `echora-auth-profiles.json` 并按需写入 `auth.json`），返回脱敏快照 |
@@ -460,3 +447,17 @@ server 内置 `CustomResourceService`（`src/custom.ts`），按执行设备及 
 | `POST /custom/mcp/servers/:name/test` | `{scope?, cwd?, deviceId?}` | 在当前执行设备上通过 `@earendil-works/pi-mcp` 实测连接，返回延迟、版本、说明及可用工具列表与 Schema |
 | `POST /custom/extensions/install` / `update` / `toggle` / `remove` | `{scope, source, cwd?}` / `{id, scope?, enabled?, cwd?}` | 安装（`npm:` / Git / 本地包或模块）、更新、启停（路径规则或包 `extensions: []`）与卸载 Pi 扩展 |
 | `GET /custom/templates/content` / `PATCH` / `POST /create` / `remove` | 提示词模板读写、新建与移除 | 管理全局与项目 `.pi/prompts` 模板文件 |
+
+## 统一看板 API（`apiVersion: 9`）
+
+看板工作项与五列生命周期由 `BoardService`（`src/board.ts`）聚合；`board_items` 通过外键关联本地会话、Worktree、GitHub link 与定时任务。
+
+| 方法与路径 | 请求内容或查询 | 响应与说明 |
+| --- | --- | --- |
+| `GET /board/snapshot` | `?projectId=&deviceId=&includeArchived=1&repoPaths=` | 聚合工作项、会话/任务、Worker 计数、Worktree 与 GitHub 生命周期 |
+| `GET /board/stream` | SSE | `board.item_updated` / `board.item_deleted` 实时事件 |
+| `POST /board/items` | `{title, projectId?, notes?, priority?, draftConfig?, githubImport?, ...}` | `201`，创建工作项或从 GitHub Issue/PR 导入 |
+| `PATCH /board/items/:id` | 属性、列覆盖、置顶、审阅标记等 | 更新工作项；`markReviewed` 写入 `review_seen_at` |
+| `POST /board/items/reorder` | `{entries:[{id, sortOrder}]}` | 批量更新看板列内排序 |
+| `POST /board/items/:id/dispatch` | `{clientId, prompt?, environment?, deviceId?, worktree..., model?...}` | 原子准备 Worktree、创建会话并提交任务 |
+| `DELETE /board/items/:id` | `?mode=archive\|delete&removeWorktree=&deleteBranch=&forceWorktree=` | 归档/删除工作项；会话派生卡片以归档 tombstone 隐藏 |
