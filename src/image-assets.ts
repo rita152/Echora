@@ -20,7 +20,7 @@ const imageDataUrlPattern = /^data:(image\/(?:png|jpeg|webp|gif|avif));base64,([
 const safeAssetIdPattern = /^(?!\.\.?$)[A-Za-z0-9._-]{1,200}$/;
 const maximumImageBytes = 48 * 1024 * 1024;
 
-export function assertSafeAssetId(id: string): string {
+function assertSafeAssetId(id: string): string {
   if (!safeAssetIdPattern.test(id)) {
     throw new HttpError(400, 'Invalid image asset id');
   }

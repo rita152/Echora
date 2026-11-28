@@ -100,81 +100,6 @@ export interface DeleteBoardItemOptions {
   forceWorktree?: boolean;
 }
 
-export interface LegacyLocalMigrationPayload {
-  localTasks?: Array<{
-    id: string;
-    title: string;
-    notes?: string;
-    status?: string;
-    projectId?: string | null;
-    priority?: string;
-    dueDate?: string | null;
-    sessionId?: string | null;
-    draftPrompt?: string;
-    createdAt?: string;
-    updatedAt?: string;
-    completedAt?: string | null;
-    goal?: string | null;
-    draftImages?: Array<{ name: string; dataUrl: string; assetId?: string }>;
-    draftEnvironment?: 'local' | 'worktree';
-    mode?: 'default' | 'plan' | 'debug';
-    permission?: 'full' | 'workspace' | 'read-only';
-    model?: string | null;
-    modelLabel?: string | null;
-    thinkingLevel?: string | null;
-    fastMode?: boolean;
-    branch?: string | null;
-  }>;
-  overrides?: Record<string, {
-    title?: string;
-    notes?: string;
-    status?: string;
-    projectId?: string | null;
-    priority?: string;
-    dueDate?: string | null;
-    completedAt?: string | null;
-    goal?: string | null;
-  }>;
-  draftOrderByProject?: Record<string, string[]>;
-  pinned?: string[];
-  hiddenSessionIds?: string[];
-}
-
-function mapLegacyColumn(status: string | undefined): BoardColumn | null {
-  if (status === 'draft') return 'draft';
-  if (status === 'inProgress') return 'in_progress';
-  if (status === 'awaitingYou') return 'needs_attention';
-  if (status === 'done') return 'done';
-  return null;
-}
-
-function normalizePriority(value: string | undefined): BoardPriority {
-  if (value === 'low' || value === 'medium' || value === 'high' || value === 'urgent') return value;
-  return 'none';
-}
-
-function parseModelString(raw: string | null | undefined): ModelSelection | null {
-  if (!raw) return null;
-  const idx = raw.indexOf('/');
-  if (idx <= 0) return null;
-  return { provider: raw.slice(0, idx), modelId: raw.slice(idx + 1) };
-}
-
-function normalizeThinkingLevel(raw: string | null | undefined): PiThinkingLevel | null {
-  if (
-    raw === 'off'
-    || raw === 'minimal'
-    || raw === 'low'
-    || raw === 'medium'
-    || raw === 'high'
-    || raw === 'xhigh'
-    || raw === 'max'
-  ) {
-    return raw;
-  }
-  return null;
-}
-
 export class BoardService {
   readonly streamEvents = new EventEmitter();
   private streamSeq = 0;
@@ -649,7 +574,11 @@ export class BoardService {
     const config = item.draftConfig ?? {};
     const projectId = input.projectId !== undefined ? input.projectId : item.projectId;
     const environment = input.environment ?? config.environment ?? 'local';
-    const basePrompt = (input.prompt ?? config.prompt ?? item.notes ?? item.title).trim();
+    const basePrompt = (
+      input.prompt !== undefined
+        ? input.prompt
+        : (config.prompt?.trim() || item.notes.trim() || item.title)
+    ).trim();
     if (!basePrompt) {
       throw new HttpError(400, 'Cannot dispatch an empty task prompt');
     }
@@ -794,151 +723,5 @@ export class BoardService {
       task,
       worktree: worktreeSummary,
     };
-  }
-
-  async migrateLocal(payload: LegacyLocalMigrationPayload): Promise<{ imported: number; skipped: number; updatedOverrides: number }> {
-    let imported = 0;
-    let skipped = 0;
-    let updatedOverrides = 0;
-    const pinnedSet = new Set(payload.pinned ?? []);
-    const hiddenSet = new Set(payload.hiddenSessionIds ?? []);
-    const draftOrderByProject = payload.draftOrderByProject ?? {};
-
-    const draftOrderLookup = new Map<string, number>();
-    for (const ids of Object.values(draftOrderByProject)) {
-      ids.forEach((id, idx) => {
-        draftOrderLookup.set(id, idx + 1);
-      });
-    }
-
-    for (const localTask of payload.localTasks ?? []) {
-      const existingById = this.store.getBoardItem(localTask.id);
-      const existingBySession = localTask.sessionId ? this.store.getBoardItemBySessionId(localTask.sessionId) : undefined;
-      if (existingById || existingBySession) {
-        skipped += 1;
-        continue;
-      }
-
-      const imageAssetIds: string[] = [];
-      for (const img of localTask.draftImages ?? []) {
-        if (img.assetId) {
-          imageAssetIds.push(img.assetId);
-          continue;
-        }
-        if (img.dataUrl?.startsWith('data:image/')) {
-          try {
-            const saved = await this.imageAssets.save({
-              name: img.name || 'draft-image.png',
-              originalDataUrl: img.dataUrl,
-              annotations: [],
-              comments: [],
-              sessionId: localTask.sessionId ?? null,
-              metadata: { origin: 'attachment' },
-            });
-            imageAssetIds.push(saved.id);
-          } catch {
-            // Skip invalid image data URLs
-          }
-        }
-      }
-
-      const draftConfig: DraftTaskConfig = {
-        ...(localTask.draftPrompt ? { prompt: localTask.draftPrompt } : {}),
-        ...(localTask.draftEnvironment ? { environment: localTask.draftEnvironment } : {}),
-        ...(localTask.branch ? { branchName: localTask.branch } : {}),
-        ...(localTask.mode ? { mode: localTask.mode } : {}),
-        ...(localTask.permission ? { permission: localTask.permission } : {}),
-        ...(parseModelString(localTask.model) ? { model: parseModelString(localTask.model) } : {}),
-        ...(localTask.modelLabel !== undefined ? { modelLabel: localTask.modelLabel } : {}),
-        ...(normalizeThinkingLevel(localTask.thinkingLevel) ? { thinkingLevel: normalizeThinkingLevel(localTask.thinkingLevel) } : {}),
-        ...(localTask.fastMode ? { fastMode: true } : {}),
-        ...(imageAssetIds.length > 0 ? { imageAssetIds } : {}),
-      };
-
-      const sessionExists = localTask.sessionId ? Boolean(this.store.getSession(localTask.sessionId)) : false;
-      this.store.createBoardItem({
-        id: localTask.id,
-        projectId: localTask.projectId ?? null,
-        title: localTask.title || '未命名任务',
-        notes: localTask.notes ?? '',
-        columnOverride: mapLegacyColumn(localTask.status),
-        sortOrder: draftOrderLookup.get(localTask.id) ?? 0,
-        priority: normalizePriority(localTask.priority),
-        dueDate: localTask.dueDate ?? null,
-        goal: localTask.goal ?? null,
-        pinned: pinnedSet.has(localTask.id),
-        archived: localTask.sessionId ? hiddenSet.has(localTask.sessionId) : false,
-        sessionId: sessionExists ? localTask.sessionId : null,
-        draftConfig: Object.keys(draftConfig).length > 0 ? draftConfig : null,
-        createdAt: localTask.createdAt,
-        updatedAt: localTask.updatedAt,
-        completedAt: localTask.completedAt ?? null,
-      });
-      imported += 1;
-    }
-
-    for (const [rawKey, override] of Object.entries(payload.overrides ?? {})) {
-      const sessionId = rawKey.startsWith('session:') ? rawKey.slice('session:'.length) : rawKey;
-      const session = this.store.getSession(sessionId);
-      if (!session) continue;
-
-      const existing = this.store.getBoardItemBySessionId(sessionId);
-      const isPinned = pinnedSet.has(rawKey) || pinnedSet.has(`session:${sessionId}`) || pinnedSet.has(sessionId);
-      const isHidden = hiddenSet.has(sessionId);
-
-      if (existing) {
-        this.store.updateBoardItem(existing.id, {
-          ...(override.title !== undefined ? { title: override.title } : {}),
-          ...(override.notes !== undefined ? { notes: override.notes } : {}),
-          ...(override.status !== undefined ? { columnOverride: mapLegacyColumn(override.status) } : {}),
-          ...(override.projectId !== undefined ? { projectId: override.projectId } : {}),
-          ...(override.priority !== undefined ? { priority: normalizePriority(override.priority) } : {}),
-          ...(override.dueDate !== undefined ? { dueDate: override.dueDate } : {}),
-          ...(override.goal !== undefined ? { goal: override.goal } : {}),
-          ...(override.completedAt !== undefined ? { completedAt: override.completedAt } : {}),
-          ...(isPinned ? { pinned: true } : {}),
-          ...(isHidden ? { archived: true } : {}),
-        });
-      } else {
-        const latestTask = this.store.getLatestTaskSummary(sessionId);
-        const wt = (session.worktreeId ? this.store.getWorktreeById(session.worktreeId) : undefined)
-          ?? this.store.getWorktreeByPath(session.cwd);
-        this.store.createBoardItem({
-          projectId: override.projectId !== undefined ? override.projectId : (session.projectId ?? wt?.projectId ?? null),
-          title: override.title ?? latestTask?.title ?? session.title,
-          notes: override.notes ?? '',
-          columnOverride: override.status !== undefined ? mapLegacyColumn(override.status) : null,
-          priority: normalizePriority(override.priority),
-          dueDate: override.dueDate ?? null,
-          goal: override.goal ?? null,
-          pinned: isPinned,
-          archived: isHidden,
-          sessionId,
-          worktreeId: session.worktreeId ?? wt?.id ?? null,
-          completedAt: override.completedAt ?? null,
-        });
-      }
-      updatedOverrides += 1;
-    }
-
-    for (const sessionId of hiddenSet) {
-      const session = this.store.getSession(sessionId);
-      if (!session) continue;
-      const existing = this.store.getBoardItemBySessionId(sessionId);
-      if (existing && !existing.archived) {
-        this.store.updateBoardItem(existing.id, { archived: true });
-      } else if (!existing) {
-        this.store.createBoardItem({
-          projectId: session.projectId ?? null,
-          title: session.title,
-          archived: true,
-          sessionId,
-          worktreeId: session.worktreeId ?? null,
-        });
-      }
-    }
-
-    this.emitStream('board.item_updated', { reason: 'board.migrated' });
-    return { imported, skipped, updatedOverrides };
   }
 }

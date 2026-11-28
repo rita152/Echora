@@ -324,7 +324,7 @@ function ensureBrowser(tabId: string, sessionId: string | null = null): WebConte
       const nextView = ensureBrowser(nextTabId, targetSessionId);
       const nextEntry = browsers.get(nextTabId);
       if (nextEntry) nextEntry.pendingUrl = details.url;
-      const loadOptions = details.referrer?.url && webUrlSchema.safeParse(details.referrer.url).success
+      const loadOptions = details.referrer.url && webUrlSchema.safeParse(details.referrer.url).success
         ? { httpReferrer: details.referrer.url }
         : undefined;
       void nextView.webContents.loadURL(details.url, loadOptions).catch((cause: unknown) => {
@@ -1241,13 +1241,35 @@ function registerDesktopApi(): void {
     assertSender(event);
     const input = z.object({
       itemId: z.string().min(1).max(200),
-      body: z.record(z.string(), z.unknown()),
+      body: z.object({
+        clientId: z.string().min(1).max(200),
+        title: z.string().max(500).optional(),
+        cwd: projectRepositoryPathSchema.optional(),
+        prompt: z.string().max(1_000_000).optional(),
+        projectId: z.string().max(1000).nullable().optional(),
+        environment: z.enum(['local', 'worktree']).optional(),
+        deviceId: z.string().min(1).max(200).optional(),
+        worktreeMode: z.enum(['create', 'reuse']).optional(),
+        baseRef: z.string().max(500).optional(),
+        branchName: z.string().max(500).optional(),
+        worktreePath: projectRepositoryPathSchema.optional(),
+        reusePath: projectRepositoryPathSchema.optional(),
+        model: z.object({ provider: z.string().min(1).max(200), modelId: z.string().min(1).max(200) }).strict().nullable().optional(),
+        thinkingLevel: z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']).nullable().optional(),
+        mode: z.enum(['default', 'plan', 'debug']).optional(),
+        permission: z.enum(['full', 'workspace', 'read-only']).optional(),
+        sendAsGoal: z.boolean().optional(),
+        images: z.array(z.object({
+          type: z.literal('image'),
+          data: z.string().min(1),
+          mimeType: z.string().regex(/^image\/(?:png|jpeg|webp|gif)$/),
+          assetId: z.string().min(1).max(200).optional(),
+        }).strict()).max(8).optional(),
+      }).strict(),
     }).strict().parse(raw);
     const local = await connectedServer();
-    const body = input.body;
-    const deviceId = typeof body.deviceId === 'string' && body.deviceId && body.deviceId !== 'local'
-      ? body.deviceId
-      : undefined;
+    const { body } = input;
+    const deviceId = body.deviceId && body.deviceId !== 'local' ? body.deviceId : undefined;
 
     if (!deviceId) {
       const { title: _title, ...serverBody } = body;
@@ -1255,9 +1277,9 @@ function registerDesktopApi(): void {
     }
 
     // Remote device orchestration: prepare worktree -> create session -> submit prompt -> update local board item
-    const repoPath = typeof body.cwd === 'string' ? body.cwd : '';
-    if (!repoPath) throw new Error('Remote dispatch requires a project directory (cwd)');
-    const itemTitle = typeof body.title === 'string' && body.title.trim() ? body.title.trim() : 'Task';
+    if (!body.cwd) throw new Error('Remote dispatch requires a project directory (cwd)');
+    const repoPath = body.cwd;
+    const itemTitle = body.title?.trim() || 'Task';
     let targetCwd = repoPath;
     let worktree: WorktreeSummary | null = null;
     if (body.environment === 'worktree') {
@@ -1268,10 +1290,10 @@ function registerDesktopApi(): void {
         body: {
           repoPath,
           mode: body.worktreeMode === 'reuse' ? 'reuse' : 'create',
-          ...(typeof body.baseRef === 'string' && body.baseRef ? { baseRef: body.baseRef } : {}),
-          ...(typeof body.branchName === 'string' && body.branchName ? { branchName: body.branchName } : {}),
-          ...(typeof body.worktreePath === 'string' && body.worktreePath ? { worktreePath: body.worktreePath } : {}),
-          ...(typeof body.reusePath === 'string' && body.reusePath ? { reusePath: body.reusePath } : {}),
+          ...(body.baseRef ? { baseRef: body.baseRef } : {}),
+          ...(body.branchName ? { branchName: body.branchName } : {}),
+          ...(body.worktreePath ? { worktreePath: body.worktreePath } : {}),
+          ...(body.reusePath ? { reusePath: body.reusePath } : {}),
           ...(body.projectId !== undefined ? { projectId: body.projectId } : {}),
         },
       });
@@ -1279,9 +1301,7 @@ function registerDesktopApi(): void {
       targetCwd = created.worktree.path;
     }
 
-    const promptText = typeof body.prompt === 'string' && body.prompt.trim()
-      ? body.prompt.trim()
-      : itemTitle;
+    const promptText = body.prompt?.trim() || itemTitle;
 
     const session = await requestForDevice<SessionRecord>(local, deviceRegistry, {
       method: 'POST',
@@ -1302,9 +1322,9 @@ function registerDesktopApi(): void {
       path: `/sessions/${encodeURIComponent(session.id)}/prompts`,
       deviceId,
       body: {
-        clientId: String(body.clientId ?? 'desktop'),
+        clientId: body.clientId,
         text: promptText,
-        ...(Array.isArray(body.images) ? { images: body.images } : {}),
+        ...(body.images ? { images: body.images } : {}),
       },
     });
 

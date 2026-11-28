@@ -1567,7 +1567,7 @@ export async function createServer(options: ServerOptions) {
     });
   });
 
-  // Board panel aggregation, CRUD, atomic dispatch, migration & SSE stream
+  // Board panel aggregation, CRUD, atomic dispatch & SSE stream
   app.get('/board/snapshot', async (request) => {
     const query = z.object({
       projectId: z.string().max(1000).optional(),
@@ -1729,17 +1729,6 @@ export async function createServer(options: ServerOptions) {
       deleteBranch: flag(query.deleteBranch, body.deleteBranch),
       forceWorktree: flag(query.forceWorktree, body.forceWorktree),
     });
-  });
-
-  app.post('/board/migrate-local', { bodyLimit: 64 * 1024 * 1024 }, async (request) => {
-    const input = z.object({
-      localTasks: z.array(z.any()).max(2_000).optional(),
-      overrides: z.record(z.string(), z.any()).optional(),
-      draftOrderByProject: z.record(z.string(), z.array(z.string())).optional(),
-      pinned: z.array(z.string()).optional(),
-      hiddenSessionIds: z.array(z.string()).optional(),
-    }).passthrough().parse(request.body ?? {});
-    return board.migrateLocal(input);
   });
 
   app.addHook('preClose', async () => {

@@ -13,15 +13,11 @@ interface ZonedParts {
 const formatterCache = new Map<string, Intl.DateTimeFormat>();
 
 export function defaultTimeZone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-  } catch {
-    return 'UTC';
-  }
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 }
 
 export function isValidTimeZone(timeZone: string): boolean {
-  if (!timeZone || typeof timeZone !== 'string' || timeZone.length > 100) return false;
+  if (!timeZone || timeZone.length > 100) return false;
   try {
     Intl.DateTimeFormat('en-US', { timeZone });
     return true;
@@ -69,7 +65,7 @@ const WEEKDAY_SHORT: Record<string, number> = {
   Sat: 6,
 };
 
-export function getZonedParts(date: Date, timeZone: string): ZonedParts {
+function getZonedParts(date: Date, timeZone: string): ZonedParts {
   const parts = getPartsFormatter(timeZone).formatToParts(date);
   let year = 0;
   let month = 1;
@@ -92,7 +88,7 @@ export function getZonedParts(date: Date, timeZone: string): ZonedParts {
   return { year, month, day, hour, minute, second, dayOfWeek };
 }
 
-export function daysInMonth(year: number, month: number): number {
+function daysInMonth(year: number, month: number): number {
   return new Date(Date.UTC(year, month, 0)).getUTCDate();
 }
 
@@ -481,7 +477,7 @@ function pad2(n: number): string {
 
 const ZH_WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const;
 
-export function formatIntervalDuration(seconds: number): string {
+function formatIntervalDuration(seconds: number): string {
   if (seconds % 86400 === 0) {
     const days = seconds / 86400;
     return `${days} 天`;

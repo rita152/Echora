@@ -43,7 +43,7 @@ export interface VerifiedViewer {
 
 export type VerifyViewerFn = (host: string, token: string) => Promise<VerifiedViewer>;
 
-export function normalizeGitHubHost(host?: string): string {
+function normalizeGitHubHost(host?: string): string {
   const value = (host ?? 'github.com').trim().toLowerCase();
   if (!value || value.length > 253 || !hostPattern.test(value)) {
     throw new HttpError(400, 'Invalid GitHub host name');

@@ -40,16 +40,21 @@ async function until(accounts: Accounts, predicate: (snapshot: AccountSnapshot) 
   assert.fail('Account operation did not reach the expected state');
 }
 
-test('account snapshots derive real identity fields and never return credential values', async t => {
+test('account snapshots derive real profile fields and never return credential values', async t => {
   const { accounts, agentDir } = await fixture(t);
-  assert.deepEqual((await accounts.snapshot()).identity, { kind: 'signed_out' });
+  assert.equal((await accounts.snapshot()).profiles.some(p => p.providerId === 'openai-codex' && p.status === 'connected'), false);
   await writeFile(join(agentDir, 'auth.json'), JSON.stringify({ 'openai-codex': credential }));
   const snapshot = await accounts.snapshot();
-  assert.deepEqual(snapshot.identity, { kind: 'signed_in', email: 'rita.example@example.test', plan: 'Pro', expiresAt: credential.expires });
+  const codex = snapshot.profiles.find(p => p.providerId === 'openai-codex');
+  assert.ok(codex);
+  assert.equal(codex.status, 'connected');
+  assert.equal(codex.email, 'rita.example@example.test');
+  assert.equal(codex.plan, 'Pro');
+  assert.equal(codex.expiresAt, credential.expires);
   assert.ok(!JSON.stringify(snapshot).includes(secretAccess));
   assert.ok(!JSON.stringify(snapshot).includes(credential.refresh));
   await accounts.logout();
-  assert.deepEqual((await accounts.snapshot()).identity, { kind: 'signed_out' });
+  assert.equal((await accounts.snapshot()).profiles.some(p => p.providerId === 'openai-codex' && p.status === 'connected'), false);
 });
 
 test('account metadata does not execute API-key commands or invent missing email and plan data', async t => {
@@ -57,11 +62,18 @@ test('account metadata does not execute API-key commands or invent missing email
   const marker = join(root, 'command-executed');
   await writeFile(join(agentDir, 'auth.json'), JSON.stringify({ anthropic: { type: 'api_key', key: `!touch '${marker}'` } }));
   const provider = await accounts.snapshot();
-  assert.equal(provider.identity.kind, 'provider');
+  const anthropic = provider.profiles.find(p => p.providerId === 'anthropic');
+  assert.equal(anthropic?.authType, 'api_key');
+  assert.equal(anthropic?.status, 'connected');
   await assert.rejects(access(marker), (cause: unknown) => (cause as NodeJS.ErrnoException).code === 'ENOENT');
   await writeFile(join(agentDir, 'auth.json'), JSON.stringify({ 'openai-codex': { ...credential, access: 'opaque-access-value' } }));
   const snapshot = await accounts.snapshot();
-  assert.deepEqual(snapshot.identity, { kind: 'signed_in', email: null, plan: null, expiresAt: credential.expires });
+  const codex = snapshot.profiles.find(p => p.providerId === 'openai-codex');
+  assert.ok(codex);
+  assert.equal(codex.status, 'connected');
+  assert.equal(codex.email, null);
+  assert.equal(codex.plan, null);
+  assert.equal(codex.expiresAt, credential.expires);
 });
 
 test('invalid account files stay an error without returning a credential fragment', async t => {
@@ -83,16 +95,16 @@ test('OAuth authorization, manual response and credential persistence use the re
   const { accounts } = await fixture(t, provider);
   const started = await accounts.startLogin();
   assert.equal(started.login.phase, 'pending');
-  assert.equal(started.identity.kind, 'signed_out');
+  assert.equal(started.profiles.some(p => p.providerId === 'openai-codex' && p.status === 'connected'), false);
   const pending = await until(accounts, snapshot => snapshot.login.phase === 'pending' && snapshot.login.prompt !== null);
   assert(pending.login.phase === 'pending' && pending.login.prompt);
   assert.deepEqual(pending.login.challenge, { kind: 'url', url: 'https://auth.example.test/authorize' });
   await assert.rejects(accounts.respond(pending.login.id, 'stale-prompt', 'code'), (cause: unknown) => cause instanceof HttpError && cause.statusCode === 409);
   await accounts.respond(pending.login.id, pending.login.prompt.id, 'local-test-code');
   const completed = await until(accounts, snapshot => snapshot.login.phase === 'completed');
-  assert.equal(completed.identity.kind, 'signed_in');
+  assert.equal(completed.profiles.some(p => p.providerId === 'openai-codex' && p.status === 'connected'), true);
   assert.ok(!JSON.stringify(completed).includes('secret-refresh-value'));
-  assert.equal((await accounts.logout()).identity.kind, 'signed_out');
+  assert.equal((await accounts.logout()).profiles.some(p => p.providerId === 'openai-codex' && p.status === 'connected'), false);
 });
 
 test('cancelling OAuth aborts the provider prompt and leaves the credential store signed out', async t => {
@@ -108,7 +120,7 @@ test('cancelling OAuth aborts the provider prompt and leaves the credential stor
   assert.equal((await accounts.startLogin()).login.phase, 'pending');
   const cancelled = await accounts.cancelLogin(pending.login.id);
   assert.equal(cancelled.login.phase, 'cancelled');
-  assert.equal(cancelled.identity.kind, 'signed_out');
+  assert.equal(cancelled.profiles.some(p => p.providerId === 'openai-codex' && p.status === 'connected'), false);
   await assert.rejects(accounts.cancelLogin(pending.login.id), (cause: unknown) => cause instanceof HttpError && cause.statusCode === 404);
 });
 
@@ -127,7 +139,7 @@ test('OAuth failures preserve their reason and exclude raw token response bodies
   const retry = await until(accounts, snapshot => snapshot.login.phase === 'failed');
   assert.deepEqual(retry.login, { phase: 'failed', error: 'ChatGPT 授权服务返回的信息不完整' });
   assert.ok(!JSON.stringify(retry).includes('do-not-display'));
-  assert.equal(retry.identity.kind, 'signed_out');
+  assert.equal(retry.profiles.some(p => p.providerId === 'openai-codex' && p.status === 'connected'), false);
 });
 
 test('multi-provider API key profiles support add, mask, switch, default selection, logout, and remove without leaking secrets', async t => {

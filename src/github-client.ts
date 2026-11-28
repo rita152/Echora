@@ -428,7 +428,7 @@ function mapPrSummary(
     title: pr.title,
     url: pr.html_url,
     state: mapPrState(pr),
-    isDraft: Boolean(pr.draft),
+    isDraft: pr.draft,
     author: author?.login ?? null,
     actor: author,
     createdAt: pr.created_at,
@@ -1635,7 +1635,7 @@ export class GitHubClient {
       throw pullRequestFailure?.reason ?? issueFailure?.reason;
     }
     const viewer = viewerResult[0];
-    const currentViewer = viewer?.status === 'fulfilled' ? viewer.value.trim() || null : null;
+    const currentViewer = viewer.status === 'fulfilled' ? viewer.value.trim() || null : null;
     const truncated: string[] = [];
     const dedupePullRequests = new Map<number, z.infer<typeof ghPrSummarySchema>>();
     prResults.forEach((result, index) => {

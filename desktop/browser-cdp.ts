@@ -30,7 +30,7 @@ export const webUrlSchema = z.url().refine(value => {
   return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password;
 }, 'Only HTTP and HTTPS URLs without embedded credentials are supported');
 
-export const browserCommandSchema = z.object({
+const browserCommandSchema = z.object({
   sessionId: z.string().min(1).max(200),
   action: z.enum([
     'list_tabs',
@@ -185,7 +185,8 @@ export function formatAccessibilityTree(nodes: readonly CdpAxNode[], maxChars = 
     if (truncated) return;
     const role = typeof node.role?.value === 'string' ? node.role.value : '';
     const name = typeof node.name?.value === 'string' ? node.name.value.trim() : '';
-    const value = node.value?.value !== undefined && node.value?.value !== '' ? String(node.value.value) : '';
+    const rawValue = node.value?.value;
+    const value = rawValue !== undefined && rawValue !== '' ? String(rawValue) : '';
     const skip = node.ignored || (role === 'generic' && !name && !value) || role === 'InlineTextBox';
 
     const nextDepth = skip ? depth : depth + 1;

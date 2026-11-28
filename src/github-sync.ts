@@ -43,7 +43,7 @@ const EMPTY_GIT_BRANCH_STATUS: GitBranchStatus = {
   dirtyFileCount: 0,
 };
 
-export function summarizeChecks(checks: readonly GitHubCheck[]): GitHubChecksSummary {
+function summarizeChecks(checks: readonly GitHubCheck[]): GitHubChecksSummary {
   let success = 0;
   let failure = 0;
   let pending = 0;
@@ -67,7 +67,7 @@ export function summarizeChecks(checks: readonly GitHubCheck[]): GitHubChecksSum
   };
 }
 
-export function extractClosingIssueNumbers(title: string, body: string, currentRepo: string): number[] {
+function extractClosingIssueNumbers(title: string, body: string, currentRepo: string): number[] {
   const combined = `${title}\n${body}`;
   const pattern = /(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?#(\d+)/gi;
   const numbers = new Set<number>();
@@ -81,7 +81,7 @@ export function extractClosingIssueNumbers(title: string, body: string, currentR
   return [...numbers];
 }
 
-export function deriveLifecycleStage(
+function deriveLifecycleStage(
   link: GitHubSessionLinkRecord,
   dirtyFileCount: number,
   taskStatus: TaskStatus | null,
@@ -100,7 +100,7 @@ export function deriveLifecycleStage(
   return 'linked';
 }
 
-export function parseGitHubReferenceInput(
+function parseGitHubReferenceInput(
   value: string,
   fallbackKind: 'issue' | 'pullRequest' = 'issue',
 ): { kind: 'issue' | 'pullRequest'; repository: string | null; number: number } | null {

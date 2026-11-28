@@ -638,7 +638,7 @@ export class CustomResourceService {
       const filePath = resolve(activeSkill.filePath);
       if (seen.has(filePath)) continue;
       seen.add(filePath);
-      const scope: CustomResourceScope = activeSkill.sourceInfo?.scope === 'project' ? 'project' : 'global';
+      const scope: CustomResourceScope = activeSkill.sourceInfo.scope === 'project' ? 'project' : 'global';
       items.push({
         id: filePath,
         name: activeSkill.name,
@@ -646,8 +646,8 @@ export class CustomResourceService {
         filePath,
         baseDir: activeSkill.baseDir,
         scope,
-        origin: activeSkill.sourceInfo?.origin === 'package' ? 'package' : 'auto',
-        source: activeSkill.sourceInfo?.source ?? 'auto',
+        origin: activeSkill.sourceInfo.origin === 'package' ? 'package' : 'auto',
+        source: activeSkill.sourceInfo.source,
         enabled: true,
         active: true,
         editable: existsSync(filePath),
@@ -674,7 +674,7 @@ export class CustomResourceService {
       const tools: CustomExtensionToolInfo[] = Array.from(ext.tools.values()).map((registered) => ({
         name: registered.definition.name,
         ...(registered.definition.label ? { label: registered.definition.label } : {}),
-        description: registered.definition.description ?? '',
+        description: registered.definition.description,
       }));
       const commands: CustomExtensionCommandInfo[] = Array.from(ext.commands.values()).map((cmd) => ({
         name: cmd.name,
@@ -834,7 +834,7 @@ export class CustomResourceService {
   ): Promise<CustomPromptTemplateItem[]> {
     const activeByPath = new Map(
       activePrompts
-        .filter((item): item is typeof item & { filePath: string } => typeof item.filePath === 'string')
+        .filter((item) => item.filePath.length > 0)
         .map((item) => [resolve(item.filePath), item]),
     );
     const globalPromptsDir = join(this.agentDir, 'prompts');
@@ -868,7 +868,7 @@ export class CustomResourceService {
       const filePath = resolve(active.filePath);
       if (seen.has(filePath)) continue;
       seen.add(filePath);
-      const scope: CustomResourceScope = active.sourceInfo?.scope === 'project' ? 'project' : 'global';
+      const scope: CustomResourceScope = active.sourceInfo.scope === 'project' ? 'project' : 'global';
       items.push({
         id: filePath,
         name: active.name,

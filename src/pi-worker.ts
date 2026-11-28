@@ -368,7 +368,7 @@ function snapshot(requestId: string): void {
       tools: Array.from(extension.tools.values()).map((tool) => ({
         name: tool.definition.name,
         ...(tool.definition.label ? { label: tool.definition.label } : {}),
-        description: tool.definition.description ?? '',
+        description: tool.definition.description,
       })),
       commands: Array.from(extension.commands.values()).map((command) => ({
         name: command.name,

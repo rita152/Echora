@@ -5,7 +5,8 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
-import { importParsedCookies, type CookieImportResult, type CookieSetter, type ParsedCookie } from './browser-cookies.js';
+import { importParsedCookies, type CookieSetter, type ParsedCookie } from './browser-cookies.js';
+import type { ChromeProfileSummary, CookieImportResult } from './contracts.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -86,14 +87,6 @@ export interface LocalChromeProfile {
   keychainAccount: string;
 }
 
-export interface ChromeProfileSummary {
-  id: string;
-  browser: string;
-  name: string;
-  email?: string;
-  profileDir: string;
-}
-
 async function fileExists(path: string): Promise<boolean> {
   try {
     await access(path);
@@ -168,7 +161,7 @@ export function deriveChromeMacKey(password: string): Buffer {
   return pbkdf2Sync(password, CHROME_MAC_SALT, CHROME_MAC_ITERATIONS, CHROME_MAC_KEY_LENGTH, 'sha1');
 }
 
-export function decryptChromeMacCookieValue(
+function decryptChromeMacCookieValue(
   encryptedValue: Uint8Array | Buffer,
   hostKey: string,
   key: Buffer,
@@ -199,7 +192,7 @@ export function decryptChromeMacCookieValue(
   return decrypted.toString('utf8');
 }
 
-export async function readChromeKeychainPassword(service: string, account: string): Promise<string> {
+async function readChromeKeychainPassword(service: string, account: string): Promise<string> {
   if (process.platform !== 'darwin') {
     throw new Error('一键读取本地 Chrome Cookie 当前仅支持 macOS，请改用导出文件或 Chrome 桥接扩展导入。');
   }
@@ -227,7 +220,7 @@ export async function readChromeKeychainPassword(service: string, account: strin
   }
 }
 
-export function chromeExpiresUtcToUnixSeconds(
+function chromeExpiresUtcToUnixSeconds(
   expiresUtc: string | number | bigint | null | undefined,
   isPersistent: number | null | undefined,
 ): number | undefined {
@@ -265,7 +258,7 @@ export function matchesDomainFilter(hostKey: string, rawFilter?: string): boolea
   return host === filter || host.endsWith(`.${filter}`);
 }
 
-export async function readCookiesFromChromeDb(
+async function readCookiesFromChromeDb(
   cookieDbPath: string,
   options: {
     key: Buffer;

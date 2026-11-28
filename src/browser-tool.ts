@@ -144,7 +144,7 @@ async function readBridgeConfig(bridgePath: string): Promise<{ url: string; toke
   return { url: parsed.data.url, token: parsed.data.token };
 }
 
-export async function invokeBrowserBridge(
+async function invokeBrowserBridge(
   bridgePath: string,
   sessionId: string,
   params: BrowserToolParams,

@@ -12,7 +12,7 @@ import type {
   SlashCommandSkill,
 } from './domain.js';
 
-export const BUILTIN_SLASH_COMMAND_ENTRIES: ReadonlyArray<SlashCommandEntry> = [
+const BUILTIN_SLASH_COMMAND_ENTRIES: ReadonlyArray<SlashCommandEntry> = [
   {
     name: 'new',
     invocation: '/new',
@@ -155,7 +155,7 @@ export function buildSlashCommandCatalog(
 
   const extensionCommands = input.extensionCommands ?? [];
   for (const command of extensionCommands) {
-    const rawName = (command.invocationName || command.name || '').trim().replace(/^\/+/, '');
+    const rawName = (command.invocationName || command.name).trim().replace(/^\/+/, '');
     if (!rawName) continue;
     const invocation = `/${rawName}`;
     if (seenInvocations.has(invocation.toLowerCase())) continue;
@@ -188,7 +188,7 @@ export function buildSlashCommandCatalog(
       name: rawName,
       invocation,
       title: invocation,
-      description: template.description?.trim() || '提示词模板',
+      description: template.description.trim() || '提示词模板',
       kind: 'prompt',
       source: classified.source,
       sourceLabel: `模板 · ${classified.sourceLabel}`,
@@ -205,7 +205,7 @@ export function buildSlashCommandCatalog(
     const classified = classifyScope(skill.sourceInfo, skill.filePath, cwd, 'user');
     skills.push({
       name: rawName,
-      description: skill.description?.trim() || '调用技能',
+      description: skill.description.trim() || '调用技能',
       filePath: skill.filePath,
       source: classified.source,
       sourceLabel: classified.sourceLabel,
@@ -218,7 +218,7 @@ export function buildSlashCommandCatalog(
       name: `skill:${rawName}`,
       invocation,
       title: invocation,
-      description: skill.description?.trim() || `调用技能 ${rawName}`,
+      description: skill.description.trim() || `调用技能 ${rawName}`,
       kind: 'skill',
       source: classified.source,
       sourceLabel: `技能 · ${classified.sourceLabel}`,

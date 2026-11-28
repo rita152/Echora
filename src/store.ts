@@ -1295,10 +1295,6 @@ export class Store {
       .all(sessionId).map(taskFromRow);
   }
 
-  listAllTasks(): TaskRecord[] {
-    return this.db.prepare('SELECT * FROM tasks ORDER BY created_at DESC, rowid DESC').all().map(taskFromRow);
-  }
-
   listTaskSummaries(): TaskSummary[] {
     return this.db.prepare(`SELECT id, session_id, kind, title, status, error, created_at, finished_at
       FROM tasks ORDER BY created_at DESC, rowid DESC`).all().map(taskSummaryFromRow);
@@ -1898,14 +1894,6 @@ export class Store {
       .map(gitHubLinkFromRow);
   }
 
-  listWorktreeGitHubLinks(worktreeId: string): GitHubSessionLinkRecord[] {
-    return this.db.prepare(`SELECT * FROM github_links
-      WHERE worktree_id = ? AND unlinked = 0
-      ORDER BY updated_at DESC, rowid DESC`)
-      .all(worktreeId)
-      .map(gitHubLinkFromRow);
-  }
-
   bindGitHubLinkSession(linkId: string, sessionId: string, worktreeId?: string | null): GitHubSessionLinkRecord | undefined {
     const existing = this.getGitHubLink(linkId);
     if (!existing) return undefined;
@@ -2323,26 +2311,22 @@ export class Store {
       WHERE session_id = ? AND task_id = ? AND type = 'pi.message_end'
       ORDER BY id DESC LIMIT 1`).get(sessionId, taskId);
     if (!row) return null;
-    try {
-      const parsed = JSON.parse(row.data as string) as { message?: { role?: string; content?: unknown } };
-      if (parsed.message?.role !== 'assistant') return null;
-      const content = parsed.message.content;
-      const text = typeof content === 'string'
+    const parsed = JSON.parse(row.data as string) as { message?: { role?: string; content?: unknown } };
+    if (parsed.message?.role !== 'assistant') return null;
+    const content = parsed.message.content;
+    const text = typeof content === 'string'
+      ? content
+      : Array.isArray(content)
         ? content
-        : Array.isArray(content)
-          ? content
-            .flatMap(block => (block && typeof block === 'object' && (block as { type?: unknown }).type === 'text'
-              && typeof (block as { text?: unknown }).text === 'string'
-              ? [(block as { text: string }).text]
-              : []))
-            .join('')
-          : '';
-      const trimmed = text.trim().replace(/\s+/g, ' ');
-      if (!trimmed) return null;
-      return trimmed.length <= 240 ? trimmed : `${trimmed.slice(0, 239)}…`;
-    } catch {
-      return null;
-    }
+          .flatMap(block => (block && typeof block === 'object' && (block as { type?: unknown }).type === 'text'
+            && typeof (block as { text?: unknown }).text === 'string'
+            ? [(block as { text: string }).text]
+            : []))
+          .join('')
+        : '';
+    const trimmed = text.trim().replace(/\s+/g, ' ');
+    if (!trimmed) return null;
+    return trimmed.length <= 240 ? trimmed : `${trimmed.slice(0, 239)}…`;
   }
 
   getDeviceWorktreeConfig(deviceId: string): StoredDeviceWorktreeConfig | undefined {

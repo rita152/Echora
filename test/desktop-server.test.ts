@@ -137,7 +137,7 @@ test('conversation deletion stops pending work and terminals before deleting the
   assert.equal(response.statusCode, 200, response.body);
   assert.deepEqual(new Set(response.json<{ deletedIds: string[] }>().deletedIds), new Set([child.id, session.id]));
   assert.deepEqual(store.listSessions(), []);
-  assert.deepEqual(store.listAllTasks(), []);
+  assert.deepEqual(store.listTaskSummaries(), []);
   assert.deepEqual(store.listTerminals(child.id), []);
   assert.deepEqual(store.listEvents(child.id, 0), []);
   assert.equal((await remove()).statusCode, 404);

@@ -15,9 +15,7 @@ import { ModelRuntime, readStoredCredential } from '@earendil-works/pi-coding-ag
 import lockfile from 'proper-lockfile';
 import { z } from 'zod';
 import type {
-  AccountChallenge,
   AccountDeviceDescriptor,
-  AccountIdentity,
   AccountLogin,
   AccountLoginTarget,
   AccountProfileStatus,
@@ -28,18 +26,7 @@ import type {
 } from './domain.js';
 import { HttpError, errorMessage } from './errors.js';
 
-export type {
-  AccountChallenge,
-  AccountDeviceDescriptor,
-  AccountIdentity,
-  AccountLogin,
-  AccountLoginTarget,
-  AccountProfileStatus,
-  AccountProfileSummary,
-  AccountPrompt,
-  AccountSnapshot,
-  ProviderCatalogEntry,
-};
+export type { AccountSnapshot };
 
 export interface AccountsDependencies {
   credentials?: CredentialStore;
@@ -258,7 +245,7 @@ export class Accounts {
           && liveEntry.type === profile.authType;
         if (isActive) seenProvidersWithStored.add(profile.providerId);
 
-        const effectiveCredential = isActive && liveEntry?.raw ? liveEntry.raw : profile.credential;
+        const effectiveCredential = isActive && liveEntry.raw ? liveEntry.raw : profile.credential;
         let status: AccountProfileStatus = 'signed_out';
         let email = profile.email;
         let plan = profile.plan;
@@ -453,11 +440,7 @@ export class Accounts {
         return left.name.localeCompare(right.name);
       });
 
-      // 5. Backwards-compatible AccountIdentity summary
-      const identity = this.deriveLegacyIdentity(runtime, stored, storedByProvider, defaultProvider);
-
       return {
-        identity,
         login: this.login,
         device: this.device,
         defaultProvider,
@@ -471,24 +454,6 @@ export class Accounts {
       if (cause instanceof SyntaxError) throw new HttpError(500, '账户配置文件格式错误');
       throw cause;
     }
-  }
-
-  private deriveLegacyIdentity(
-    runtime: ModelRuntime,
-    stored: readonly { providerId: string; type: Credential['type'] }[],
-    storedByProvider: Map<string, { type: Credential['type']; raw: Credential | undefined }>,
-    preferred: string | null,
-  ): AccountIdentity {
-    const codex = storedByProvider.get('openai-codex');
-    if (codex?.type === 'oauth' && codex.raw?.type === 'oauth') {
-      const parsed = z.object({ access: z.string(), expires: z.number().finite() }).safeParse(codex.raw);
-      if (!parsed.success) throw new HttpError(500, '存储的 ChatGPT 账户信息格式错误');
-      const metadata = accountClaims(parsed.data.access);
-      return { kind: 'signed_in', ...metadata, expiresAt: parsed.data.expires };
-    }
-    if (!stored.length) return { kind: 'signed_out' };
-    const provider = stored.find(entry => entry.providerId === preferred) ?? stored[0]!;
-    return { kind: 'provider', name: runtime.getProvider(provider.providerId)?.name ?? provider.providerId };
   }
 
   async startLogin(input: StartLoginInput = {}): Promise<AccountSnapshot> {

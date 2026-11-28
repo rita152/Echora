@@ -166,7 +166,7 @@ test('SQLite v12 -> v13 migration backfills session worktree/project bindings an
 
       // Deleting the bound session preserves worktree-bound github_links with session_id = null
       upgraded.deleteSession('sess-1');
-      const preserved = upgraded.listWorktreeGitHubLinks('wt-1');
+      const preserved = upgraded.listAllActiveGitHubLinks().filter(link => link.worktreeId === 'wt-1');
       assert.equal(preserved.length, 1);
       assert.equal(preserved[0]?.sessionId, null);
       assert.equal(preserved[0]?.worktreeId, 'wt-1');
@@ -201,7 +201,7 @@ test('SQLite v12 -> v13 migration backfills session worktree/project bindings an
   }
 });
 
-test('Board HTTP APIs: snapshot lifecycle, external worktree attribution, dispatch, migrate-local, PR create & checkout', async (t: TestContext) => {
+test('Board HTTP APIs: snapshot lifecycle, external worktree attribution, dispatch, PR create & checkout', async (t: TestContext) => {
   const tmp = await realpath(await mkdtemp(join(tmpdir(), 'echora-board-api-')));
   const agentDir = join(tmp, 'agent');
   const dataDir = join(tmp, 'data');
@@ -327,58 +327,68 @@ test('Board HTTP APIs: snapshot lifecycle, external worktree attribution, dispat
     await rm(tmp, { recursive: true, force: true });
   });
 
-  // 1. Create a board draft with image migration & legacy override stripping
+  // 1. Create a board draft with an image asset and a session-backed board item
   const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+1N8AAAAASUVORK5CYII=';
-  const legacySession = await server.runtime.createSession(repoDir, null, {
-    title: 'Legacy session',
+  const existingSession = await server.runtime.createSession(repoDir, null, {
+    title: 'Existing session',
     kind: 'orchestrator',
     parentSessionId: null,
     projectId: 'proj-acme',
   });
-  const migrateRes = await server.app.inject({
+  const savedImageRes = await server.app.inject({
     method: 'POST',
-    url: '/board/migrate-local',
+    url: '/images',
     headers: HEADERS,
     payload: {
-      localTasks: [{
-        id: 'legacy-draft-1',
-        title: 'Legacy draft with image',
-        notes: 'Notes from v1',
-        status: 'draft',
-        projectId: 'proj-acme',
-        priority: 'high',
-        draftPrompt: 'Inspect @README.md',
-        draftEnvironment: 'worktree',
-        draftImages: [{ name: 'pixel.png', dataUrl: tinyPng }],
-      }],
-      overrides: {
-        [`session:${legacySession.id}`]: {
-          notes: 'Recovered note despite session: prefix',
-          priority: 'urgent',
-          goal: 'Ship Board',
-        },
+      name: 'pixel.png',
+      originalDataUrl: tinyPng,
+      annotations: [],
+      comments: [],
+    },
+  });
+  assert.equal(savedImageRes.statusCode, 200, savedImageRes.body);
+  const savedImage = savedImageRes.json<{ id: string }>();
+
+  const draftRes = await server.app.inject({
+    method: 'POST',
+    url: '/board/items',
+    headers: HEADERS,
+    payload: {
+      id: 'board-draft-1',
+      title: 'Draft with image',
+      notes: 'Notes from draft',
+      columnOverride: 'draft',
+      projectId: 'proj-acme',
+      priority: 'high',
+      sortOrder: 1,
+      pinned: true,
+      draftConfig: {
+        prompt: 'Inspect @README.md',
+        environment: 'worktree',
+        imageAssetIds: [savedImage.id],
       },
-      draftOrderByProject: { 'proj-acme': ['legacy-draft-1'] },
-      pinned: [`session:${legacySession.id}`, 'legacy-draft-1'],
     },
   });
-  assert.equal(migrateRes.statusCode, 200, migrateRes.body);
-  assert.deepEqual(migrateRes.json(), { imported: 1, skipped: 0, updatedOverrides: 1 });
+  assert.equal(draftRes.statusCode, 201, draftRes.body);
 
-  // Re-running migration is idempotent
-  const migrateAgain = await server.app.inject({
+  const sessionItemRes = await server.app.inject({
     method: 'POST',
-    url: '/board/migrate-local',
+    url: '/board/items',
     headers: HEADERS,
     payload: {
-      localTasks: [{ id: 'legacy-draft-1', title: 'Legacy draft with image' }],
+      projectId: 'proj-acme',
+      title: existingSession.title,
+      notes: 'Session card notes',
+      priority: 'urgent',
+      goal: 'Ship Board',
+      pinned: true,
+      sessionId: existingSession.id,
     },
   });
-  assert.equal(migrateAgain.json<{ imported: number; skipped: number }>().imported, 0);
-  assert.equal(migrateAgain.json<{ imported: number; skipped: number }>().skipped, 1);
+  assert.equal(sessionItemRes.statusCode, 201, sessionItemRes.body);
 
-  const migratedItem = server.store.getBoardItem('legacy-draft-1');
-  assert.equal(migratedItem?.draftConfig?.imageAssetIds?.length, 1);
+  const createdDraft = server.store.getBoardItem('board-draft-1');
+  assert.equal(createdDraft?.draftConfig?.imageAssetIds?.length, 1);
 
   // File/snippet references use the same schema as conversation prompts.
   const referenceDraftRes = await server.app.inject({
@@ -409,7 +419,7 @@ test('Board HTTP APIs: snapshot lifecycle, external worktree attribution, dispat
   // 2. Dispatch draft into an isolated external worktree & verify snapshot derivation + project attribution
   const dispatchRes = await server.app.inject({
     method: 'POST',
-    url: '/board/items/legacy-draft-1/dispatch',
+    url: '/board/items/board-draft-1/dispatch',
     headers: HEADERS,
     payload: {
       clientId: 'test-client',
@@ -476,16 +486,16 @@ test('Board HTTP APIs: snapshot lifecycle, external worktree attribution, dispat
   });
   assert.equal(snapshotRes.statusCode, 200, snapshotRes.body);
   const snapshots = snapshotRes.json<BoardItemSnapshot[]>();
-  const card = snapshots.find(s => s.id === 'legacy-draft-1');
+  const card = snapshots.find(s => s.id === 'board-draft-1');
   assert.ok(card);
   assert.equal(card.projectId, 'proj-acme');
   assert.equal(card.worktree?.branch, 'echora/board-test');
   assert.equal(card.githubLink?.prNumber, 101);
 
-  const recoveredSessionCard = snapshots.find(s => s.sessionId === legacySession.id);
-  assert.equal(recoveredSessionCard?.notes, 'Recovered note despite session: prefix');
-  assert.equal(recoveredSessionCard?.priority, 'urgent');
-  assert.equal(recoveredSessionCard?.pinned, true);
+  const sessionCard = snapshots.find(s => s.sessionId === existingSession.id);
+  assert.equal(sessionCard?.notes, 'Session card notes');
+  assert.equal(sessionCard?.priority, 'urgent');
+  assert.equal(sessionCard?.pinned, true);
 
   // Archiving a session-backed card must not resurrect it as a synthetic card on refresh.
   const archiveRes = await server.app.inject({
@@ -511,7 +521,7 @@ test('Board HTTP APIs: snapshot lifecycle, external worktree attribution, dispat
   // Deleting a session-backed card archives it instead of resurrecting a synthetic card.
   const deleteSessionCardRes = await server.app.inject({
     method: 'DELETE',
-    url: `/board/items/${encodeURIComponent(recoveredSessionCard.id)}?mode=delete`,
+    url: `/board/items/${encodeURIComponent(sessionCard.id)}?mode=delete`,
     headers: HEADERS,
   });
   assert.equal(deleteSessionCardRes.statusCode, 200, deleteSessionCardRes.body);
@@ -524,7 +534,7 @@ test('Board HTTP APIs: snapshot lifecycle, external worktree attribution, dispat
   assert.equal(afterDeleteSnapshots.statusCode, 200, afterDeleteSnapshots.body);
   assert.equal(
     afterDeleteSnapshots.json<BoardItemSnapshot[]>().some(
-      entry => entry.id === recoveredSessionCard.id || entry.id === `session:${legacySession.id}`,
+      entry => entry.id === sessionCard.id || entry.id === `session:${existingSession.id}`,
     ),
     false,
   );

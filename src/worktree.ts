@@ -88,7 +88,7 @@ async function runGit(
   }
 }
 
-export async function resolveGitRepositoryPaths(cwd: string): Promise<{
+async function resolveGitRepositoryPaths(cwd: string): Promise<{
   toplevel: string;
   mainRepoRoot: string;
   commonDir: string;
@@ -541,7 +541,8 @@ export class WorktreeService {
     this.assertDeviceMatch(requestedDeviceId);
     const seeds = new Set<string>();
     for (const candidate of candidatePaths) {
-      if (candidate?.trim()) seeds.add(candidate.trim());
+      const trimmed = candidate.trim();
+      if (trimmed) seeds.add(trimmed);
     }
     if (seeds.size === 0) {
       for (const record of this.store.listWorktreeRecords({ deviceId: this.options.device.id, status: 'active' })) {
@@ -1213,7 +1214,7 @@ export class WorktreeService {
     }
 
     let appliedUntrackedCount = 0;
-    for (const file of payload.untrackedFiles ?? []) {
+    for (const file of payload.untrackedFiles) {
       if (!file.path || isAbsolute(file.path) || file.path.includes('\0') || file.path.split(/[\\/]/).includes('..')) {
         throw new HttpError(400, `Invalid untracked file path in patch payload: ${file.path}`);
       }
@@ -1272,8 +1273,8 @@ export class WorktreeService {
         return (current + chunk.toString('utf8')).slice(0, MAX_VERIFY_OUTPUT_BYTES);
       };
 
-      child.stdout?.on('data', (chunk: Buffer) => { stdout = appendBounded(stdout, chunk); });
-      child.stderr?.on('data', (chunk: Buffer) => { stderr = appendBounded(stderr, chunk); });
+      child.stdout.on('data', (chunk: Buffer) => { stdout = appendBounded(stdout, chunk); });
+      child.stderr.on('data', (chunk: Buffer) => { stderr = appendBounded(stderr, chunk); });
 
       const timer = setTimeout(() => {
         timedOut = true;

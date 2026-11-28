@@ -248,11 +248,6 @@ export interface AccountPrompt {
   options?: AccountPromptOption[];
 }
 
-export type AccountIdentity =
-  | { kind: 'signed_out' }
-  | { kind: 'provider'; name: string }
-  | { kind: 'signed_in'; email: string | null; plan: string | null; expiresAt: number };
-
 export type AccountChallenge =
   | { kind: 'url'; url: string; instructions?: string }
   | { kind: 'device_code'; url: string; code: string };
@@ -269,7 +264,6 @@ export type AccountLogin =
   | { phase: 'failed'; error: string };
 
 export interface AccountSnapshot {
-  identity: AccountIdentity;
   login: AccountLogin;
   device: AccountDeviceDescriptor;
   defaultProvider: string | null;
@@ -550,13 +544,13 @@ export interface SessionEnvironmentSnapshot {
   syncedAt: string;
 }
 
-export const imagePointSchema = z.object({
+const imagePointSchema = z.object({
   x: z.number().finite(),
   y: z.number().finite(),
 }).strict();
 export type ImagePoint = z.infer<typeof imagePointSchema>;
 
-export const imageShapeSchema = z.enum([
+const imageShapeSchema = z.enum([
   'line',
   'arrow',
   'rectangle',
@@ -566,7 +560,6 @@ export const imageShapeSchema = z.enum([
   'star',
   'heart',
 ]);
-export type ImageShape = z.infer<typeof imageShapeSchema>;
 
 export const imageAnnotationSchema = z.discriminatedUnion('kind', [
   z.object({
@@ -629,9 +622,8 @@ export const imageSourceOriginSchema = z.enum([
   'message',
   'markdown',
 ]);
-export type ImageSourceOrigin = z.infer<typeof imageSourceOriginSchema>;
 
-export const imageSourceMetadataSchema = z.object({
+const imageSourceMetadataSchema = z.object({
   origin: imageSourceOriginSchema,
   device: imageDeviceMetadataSchema,
   cwd: z.string().max(32_768).nullable(),
@@ -730,10 +722,10 @@ export type ScheduledTaskSource = z.infer<typeof scheduledTaskSourceSchema>;
 export const scheduledTaskStatusSchema = z.enum(['active', 'paused', 'completed', 'error']);
 export type ScheduledTaskStatus = z.infer<typeof scheduledTaskStatusSchema>;
 
-export const scheduledRunTriggerKindSchema = z.enum(['scheduled', 'manual']);
+const scheduledRunTriggerKindSchema = z.enum(['scheduled', 'manual']);
 export type ScheduledRunTriggerKind = z.infer<typeof scheduledRunTriggerKindSchema>;
 
-export const scheduledRunStatusSchema = z.enum(['running', 'completed', 'failed', 'aborted', 'interrupted']);
+const scheduledRunStatusSchema = z.enum(['running', 'completed', 'failed', 'aborted', 'interrupted']);
 export type ScheduledRunStatus = z.infer<typeof scheduledRunStatusSchema>;
 
 export const scheduleRuleSchema = z.discriminatedUnion('kind', [
@@ -1285,8 +1277,6 @@ export type BoardColumn = z.infer<typeof boardColumnSchema>;
 export const boardPrioritySchema = z.enum(['none', 'low', 'medium', 'high', 'urgent']);
 export type BoardPriority = z.infer<typeof boardPrioritySchema>;
 
-export const draftTaskReferenceSchema = fileReferenceSchema;
-
 export const draftTaskConfigSchema = z.object({
   prompt: z.string().max(1_000_000).optional(),
   environment: z.enum(['local', 'worktree']).optional(),
@@ -1306,7 +1296,7 @@ export const draftTaskConfigSchema = z.object({
   fastMode: z.boolean().optional(),
   mode: z.enum(['default', 'plan', 'debug']).optional(),
   permission: z.enum(['full', 'workspace', 'read-only']).optional(),
-  references: z.array(draftTaskReferenceSchema).max(64).optional(),
+  references: z.array(fileReferenceSchema).max(64).optional(),
   imageAssetIds: z.array(z.string().min(1).max(200)).max(8).optional(),
 }).strict();
 export type DraftTaskConfig = z.infer<typeof draftTaskConfigSchema>;

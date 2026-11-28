@@ -925,17 +925,13 @@ export class SchedulerService {
         );
         logs.push(logEntry(`Created new orchestrator session ${createdSession.id} in ${effectiveCwd}.`));
 
-        try {
-          this.store.createBoardItem({
-            projectId: schedule.projectId ?? null,
-            title: sessionTitle,
-            sessionId: createdSession.id,
-            worktreeId,
-            scheduleId: schedule.id,
-          });
-        } catch {
-          // Do not abort scheduled execution if optional board card creation fails
-        }
+        this.store.createBoardItem({
+          projectId: schedule.projectId,
+          title: sessionTitle,
+          sessionId: createdSession.id,
+          worktreeId,
+          scheduleId: schedule.id,
+        });
 
         const triggerEvent = this.store.appendEvent(createdSession.id, null, 'scheduled_task.triggered', {
           scheduleId: schedule.id,

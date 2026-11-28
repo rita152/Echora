@@ -58,19 +58,17 @@ export function deriveBoardLifecycle(input: BoardLifecycleInput): BoardLifecycle
     || latestTask?.status === 'running'
     || workers.running > 0;
 
-  const hasIsolatedWorktree = Boolean(worktree && !worktree.isMain);
-  const hasDirtyIsolatedWorktree = Boolean(hasIsolatedWorktree && (worktree?.dirtyFileCount ?? 0) > 0);
-  const hasAheadIsolatedWorktree = Boolean(
+  const hasIsolatedWorktree = worktree !== null && !worktree.isMain;
+  const hasDirtyIsolatedWorktree = hasIsolatedWorktree && worktree.dirtyFileCount > 0;
+  const hasAheadIsolatedWorktree =
     hasIsolatedWorktree
-    && (worktree?.ahead ?? 0) > 0
+    && worktree.ahead > 0
     && worktreeStatus !== 'merged'
-    && worktreeStatus !== 'removed',
-  );
-  const hasOpenPr = Boolean(githubLink?.prNumber != null && githubLink.prState === 'OPEN');
-  const isUnseenCompletedTask = Boolean(
+    && worktreeStatus !== 'removed';
+  const hasOpenPr = githubLink?.prNumber != null && githubLink.prState === 'OPEN';
+  const isUnseenCompletedTask =
     latestTask?.status === 'completed'
-    && (!reviewSeenAt || (latestTask.finishedAt != null && reviewSeenAt < latestTask.finishedAt)),
-  );
+    && (!reviewSeenAt || (latestTask.finishedAt != null && reviewSeenAt < latestTask.finishedAt));
   if (isUnseenCompletedTask && !isRunning) {
     attentionReasons.push('unseen_review');
   }

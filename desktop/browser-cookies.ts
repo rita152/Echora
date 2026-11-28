@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { randomBytes } from 'node:crypto';
 import type { CookiesSetDetails, Session } from 'electron';
 import { z } from 'zod';
+import type { CookieBridgeStatus, CookieImportRecord, CookieImportResult } from './contracts.js';
 
 export interface ParsedCookie {
   name: string;
@@ -14,28 +15,6 @@ export interface ParsedCookie {
   expirationDate?: number;
   hostOnly?: boolean;
   url?: string;
-}
-
-export interface CookieImportResult {
-  imported: number;
-  skipped: number;
-  failed: number;
-  domains: string[];
-  errors: string[];
-}
-
-export interface CookieImportRecord extends CookieImportResult {
-  source: 'chrome-local' | 'file' | 'text' | 'chrome-extension';
-  importedAt: string;
-  profileLabel?: string;
-}
-
-export interface CookieBridgeStatus {
-  running: boolean;
-  url: string | null;
-  token: string | null;
-  extensionPath: string;
-  lastImport: CookieImportRecord | null;
 }
 
 const MAX_COOKIE_INPUT_BYTES = 8 * 1024 * 1024;
@@ -231,7 +210,7 @@ export function parseCookiesFromNetscape(content: string): { cookies: ParsedCook
   return { cookies, skipped, errors };
 }
 
-export function parseCookiesInput(text: string): { cookies: ParsedCookie[]; skipped: number; errors: string[] } {
+function parseCookiesInput(text: string): { cookies: ParsedCookie[]; skipped: number; errors: string[] } {
   if (Buffer.byteLength(text, 'utf8') > MAX_COOKIE_INPUT_BYTES) {
     throw new Error('Cookie data exceeds the 8 MiB size limit');
   }

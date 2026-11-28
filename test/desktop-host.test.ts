@@ -51,7 +51,7 @@ test('desktop boundary permits supported API routes and rejects alternate origin
     '/worktrees/commit', '/worktrees/merge', '/worktrees/retention', '/worktrees/remove',
     '/worktrees/sync/export', '/worktrees/sync/import', '/worktrees/sync/verify', '/worktrees/sync/records',
     '/board/snapshot', '/board/items', '/board/items/item-1', '/board/items/item-1/dispatch',
-    '/board/items/reorder', '/board/migrate-local',
+    '/board/items/reorder',
     '/github/pull-requests', '/github/pull-request/checkout-worktree',
     `/sessions/${sessionId}/workers`, `/sessions/${sessionId}/workers/batch`,
     `/sessions/${sessionId}/workers/${sessionId}/stop`, `/sessions/${sessionId}/workers/${sessionId}/collect`]) {

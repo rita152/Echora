@@ -87,7 +87,7 @@ test('deleting a conversation removes child conversations and their records in o
       exitCode: 0, error: null, startedAt: createdAt, finishedAt: createdAt });
     assert.deepEqual(store.deleteSession('session-1'), ['child', 'session-1']);
     assert.deepEqual(store.listSessions().map(session => session.id), ['unrelated']);
-    assert.deepEqual(store.listAllTasks(), []);
+    assert.deepEqual(store.listTaskSummaries(), []);
     assert.deepEqual(store.listEvents('child', 0), []);
     assert.deepEqual(store.listTerminals('child'), []);
     assert.deepEqual(store.usageSummary({ clientId: 'desktop' }), []);
