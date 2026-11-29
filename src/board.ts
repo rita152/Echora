@@ -1,34 +1,91 @@
 import { EventEmitter } from 'node:events';
+import { isAbsolute } from 'node:path';
 import { promptWithReferences, readStoredPrompt, type FileReference } from './conversation.js';
 import { deriveBoardLifecycle } from './board-rules.js';
-import type {
-  BoardColumn,
-  BoardItemRecord,
-  BoardItemSnapshot,
-  BoardPriority,
-  BoardStreamEvent,
-  BoardWorkerCounts,
-  DraftTaskConfig,
-  EventRecord,
-  GitHubLifecycleItem,
-  GitHubSessionLinkRecord,
-  ModelSelection,
-  PiThinkingLevel,
-  SessionRecord,
-  TaskImage,
-  TaskRecord,
-  TaskSummary,
-  WorktreeSummary,
-  WorktreeSyncRecord,
+import {
+  formatBoardGitHubSourceKey,
+  type BoardColumn,
+  type BoardGitHubSource,
+  type BoardGitHubSyncRepoResult,
+  type BoardGitHubSyncResponse,
+  type BoardItemRecord,
+  type BoardItemSnapshot,
+  type BoardPriority,
+  type BoardQueueRunNextResult,
+  type BoardStreamEvent,
+  type BoardWorkerCounts,
+  type DraftTaskConfig,
+  type EventRecord,
+  type GitHubLifecycleItem,
+  type GitHubSessionLinkRecord,
+  type ModelSelection,
+  type PiThinkingLevel,
+  type SessionRecord,
+  type TaskImage,
+  type TaskRecord,
+  type TaskSummary,
+  type WorktreeSummary,
+  type WorktreeSyncRecord,
 } from './domain.js';
-import { HttpError } from './errors.js';
+import { HttpError, errorMessage } from './errors.js';
 import type { GitHubSyncService } from './github-sync.js';
 import type { ImageAssetService } from './image-assets.js';
 import type { Runtime } from './runtime.js';
 import type { Store } from './store.js';
 import { assertDeviceDirectoryAccess, type ServerDevicePolicy } from './workspace.js';
 import type { WorktreeService } from './worktree.js';
-import { readGitBranchStatus, type GitBranchStatus } from './github-client.js';
+import { readGitBranchStatus, resolveGitRepository, type GitBranchStatus } from './github-client.js';
+
+function parseTimestampMs(value: string | null | undefined): number | null {
+  if (!value) return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function buildBodyPreview(body: string | null | undefined, maxLength = 600): string | null {
+  const trimmed = body?.trim();
+  if (!trimmed) return null;
+  if (trimmed.length <= maxLength) return trimmed;
+  return `${trimmed.slice(0, maxLength - 1).trimEnd()}…`;
+}
+
+function buildGitHubDispatchPrompt(item: BoardItemRecord, gh: BoardGitHubSource): string {
+  const label = gh.kind === 'pull_request' ? `GitHub PR #${gh.number}` : `GitHub Issue #${gh.number}`;
+  const lines = [
+    `Resolve ${label}: ${item.title}`,
+    `Repository: ${gh.owner}/${gh.repo}`,
+    `URL: ${gh.url}`,
+  ];
+  if (gh.headBranch) {
+    lines.push(`Branch: ${gh.headBranch}${gh.baseBranch ? ` -> ${gh.baseBranch}` : ''}`);
+  }
+  if (gh.bodyPreview?.trim()) {
+    lines.push('', 'Details:', gh.bodyPreview.trim());
+  }
+  return lines.join('\n');
+}
+
+function sameGitHubSource(a: BoardGitHubSource | null | undefined, b: BoardGitHubSource): boolean {
+  if (!a) return false;
+  return a.host === b.host
+    && a.owner === b.owner
+    && a.repo === b.repo
+    && a.kind === b.kind
+    && a.number === b.number
+    && a.url === b.url
+    && a.state === b.state
+    && (a.author ?? null) === (b.author ?? null)
+    && Boolean(a.draft) === Boolean(b.draft)
+    && (a.headBranch ?? null) === (b.headBranch ?? null)
+    && (a.baseBranch ?? null) === (b.baseBranch ?? null)
+    && (a.bodyPreview ?? null) === (b.bodyPreview ?? null)
+    && (a.updatedAt ?? null) === (b.updatedAt ?? null)
+    && JSON.stringify(a.labels ?? []) === JSON.stringify(b.labels ?? []);
+}
+
+function repoCwdKey(host: string, owner: string, repo: string): string {
+  return `${host.trim().toLowerCase()}/${owner.trim().toLowerCase()}/${repo.trim().toLowerCase()}`;
+}
 
 export interface CreateBoardItemInput {
   id?: string;
@@ -44,6 +101,7 @@ export interface CreateBoardItemInput {
   sessionId?: string | null;
   worktreeId?: string | null;
   githubLinkId?: string | null;
+  githubSource?: BoardGitHubSource | null;
   scheduleId?: string | null;
   draftConfig?: DraftTaskConfig | null;
   githubImport?: {
@@ -104,6 +162,8 @@ export class BoardService {
   readonly streamEvents = new EventEmitter();
   private streamSeq = 0;
   private readonly globalEventListener: (event: EventRecord) => void;
+  private readonly projectCwdMap = new Map<string, string>();
+  private readonly repoCwdMap = new Map<string, string>();
   private closed = false;
 
   constructor(
@@ -150,7 +210,7 @@ export class BoardService {
     this.streamEvents.removeAllListeners();
   }
 
-  private emitStream(type: BoardStreamEvent['type'], data: unknown): BoardStreamEvent {
+  private emitStream(type: BoardStreamEvent['type'], data: unknown): void {
     const event: BoardStreamEvent = {
       id: ++this.streamSeq,
       type,
@@ -158,7 +218,6 @@ export class BoardService {
       createdAt: new Date().toISOString(),
     };
     this.streamEvents.emit('event', event);
-    return event;
   }
 
   private buildWorkerCounts(sessions: readonly SessionRecord[], latestTasks: Map<string, TaskSummary>): Map<string, BoardWorkerCounts> {
@@ -302,6 +361,7 @@ export class BoardService {
         worktree,
         worktreeStatus: wtRecord?.status ?? null,
         githubLink,
+        githubSource: item.githubSource ?? null,
         latestSync,
         reviewSeenAt: item.reviewSeenAt,
       });
@@ -356,6 +416,7 @@ export class BoardService {
         sessionId: session.id,
         worktreeId: session.worktreeId ?? wtRecord?.id ?? null,
         githubLinkId: linkBySessionId.get(session.id)?.id ?? null,
+        githubSource: null,
         scheduleId: latestTask ? this.store.getTaskScheduleId(latestTask.id) : null,
         draftConfig: null,
         reviewSeenAt: null,
@@ -409,9 +470,13 @@ export class BoardService {
     if (!title) throw new HttpError(400, 'Board item title is required');
 
     let githubLinkId = input.githubLinkId ?? null;
-    if (!githubLinkId && input.githubImport) {
+    let githubSource: BoardGitHubSource | null = input.githubSource ?? null;
+
+    if (input.githubImport) {
       const { cwd, kind, number } = input.githubImport;
       const repo = await this.githubSync.client.requireRepository(cwd);
+      this.repoCwdMap.set(repoCwdKey(repo.host, repo.owner, repo.name), repo.rootPath);
+      if (input.projectId) this.projectCwdMap.set(input.projectId, repo.rootPath);
       const syncedAt = new Date().toISOString();
       let issueNumber: number | null = null;
       let issueTitle: string | null = null;
@@ -432,6 +497,22 @@ export class BoardService {
         issueTitle = issue.title;
         issueUrl = issue.url;
         issueState = issue.state;
+        githubSource = {
+          host: repo.host,
+          owner: repo.owner,
+          repo: repo.name,
+          kind: 'issue',
+          number: issue.number,
+          url: issue.url,
+          state: issue.state === 'OPEN' ? 'open' : 'closed',
+          author: issue.author?.login ?? null,
+          labels: issue.labels.map(label => label.name),
+          draft: false,
+          headBranch: null,
+          baseBranch: null,
+          bodyPreview: buildBodyPreview(issue.body),
+          updatedAt: parseTimestampMs(issue.updatedAt),
+        };
       } else {
         const pr = await this.githubSync.getPullRequest(cwd, number);
         prNumber = pr.number;
@@ -442,9 +523,25 @@ export class BoardService {
         prHeadRef = pr.headRefName;
         prBaseRef = pr.baseRefName;
         prHeadOid = pr.headRefOid ?? null;
+        githubSource = {
+          host: repo.host,
+          owner: repo.owner,
+          repo: repo.name,
+          kind: 'pull_request',
+          number: pr.number,
+          url: pr.url,
+          state: pr.state === 'MERGED' ? 'merged' : pr.state === 'CLOSED' ? 'closed' : 'open',
+          author: pr.author ?? pr.actor?.login ?? null,
+          labels: pr.labels.map(label => label.name),
+          draft: pr.isDraft,
+          headBranch: pr.headRefName,
+          baseBranch: pr.baseRefName,
+          bodyPreview: buildBodyPreview(pr.body),
+          updatedAt: parseTimestampMs(pr.updatedAt),
+        };
       }
 
-      if (input.worktreeId || input.sessionId) {
+      if (!githubLinkId && (input.worktreeId || input.sessionId)) {
         const res = this.store.upsertGitHubLink({
           sessionId: input.sessionId ?? null,
           worktreeId: input.worktreeId ?? null,
@@ -467,7 +564,24 @@ export class BoardService {
         });
         githubLinkId = res.record?.id ?? null;
       }
+
+      const sourceKey = formatBoardGitHubSourceKey(githubSource);
+      const existing = this.store.getBoardItemByGitHubSourceKey(sourceKey);
+      if (existing && !existing.archived) {
+        const updated = this.store.updateBoardItem(existing.id, {
+          githubSource,
+          ...(githubLinkId && !existing.githubLinkId ? { githubLinkId } : {}),
+          ...(input.projectId !== undefined && existing.projectId === null ? { projectId: input.projectId } : {}),
+          ...(input.notes !== undefined && !existing.notes ? { notes: input.notes } : {}),
+          ...(input.draftConfig !== undefined && !existing.draftConfig ? { draftConfig: input.draftConfig } : {}),
+        }) ?? existing;
+        this.emitStream('board.item_updated', { boardItemId: updated.id, reason: 'board.updated' });
+        return updated;
+      }
     }
+
+    const sortOrder = input.sortOrder
+      ?? (this.store.getMaxBoardItemSortOrder(input.projectId ?? null) + 1000);
 
     const record = this.store.createBoardItem({
       id: input.id,
@@ -475,7 +589,7 @@ export class BoardService {
       title,
       notes: input.notes ?? '',
       columnOverride: input.columnOverride ?? null,
-      sortOrder: input.sortOrder ?? 0,
+      sortOrder,
       priority: input.priority ?? 'none',
       dueDate: input.dueDate ?? null,
       goal: input.goal ?? null,
@@ -483,6 +597,7 @@ export class BoardService {
       sessionId: input.sessionId ?? null,
       worktreeId: input.worktreeId ?? null,
       githubLinkId,
+      githubSource,
       scheduleId: input.scheduleId ?? null,
       draftConfig: input.draftConfig ?? null,
     });
@@ -564,6 +679,293 @@ export class BoardService {
     return { deleted: true, archived: false, removedWorktree };
   }
 
+  private resolveFallbackCwd(item: BoardItemRecord, projectId: string | null): string {
+    if (projectId) {
+      const remembered = this.projectCwdMap.get(projectId);
+      if (remembered) return remembered;
+    }
+    if (item.githubSource) {
+      const rememberedRepo = this.repoCwdMap.get(
+        repoCwdKey(item.githubSource.host, item.githubSource.owner, item.githubSource.repo),
+      );
+      if (rememberedRepo) return rememberedRepo;
+    }
+    if (projectId) {
+      const wt = this.store.listWorktreeRecords().find(record => record.projectId === projectId);
+      if (wt?.repoRoot) return wt.repoRoot;
+      const sess = this.store.listSessions().find(record => record.projectId === projectId);
+      if (sess?.cwd) return sess.cwd;
+      if (isAbsolute(projectId)) return projectId;
+    }
+    return '';
+  }
+
+  async syncGitHub(
+    repos: ReadonlyArray<{ cwd: string; projectId?: string | null }>,
+  ): Promise<BoardGitHubSyncResponse> {
+    let syncedRepos = 0;
+    let created = 0;
+    let updated = 0;
+    const results: BoardGitHubSyncRepoResult[] = [];
+
+    for (const entry of repos) {
+      const projectId = entry.projectId ?? null;
+      if (projectId) this.projectCwdMap.set(projectId, entry.cwd);
+
+      let repoResolution;
+      try {
+        repoResolution = await resolveGitRepository(entry.cwd);
+      } catch (error) {
+        results.push({
+          cwd: entry.cwd,
+          projectId,
+          status: 'error',
+          error: errorMessage(error),
+          openIssues: 0,
+          openPullRequests: 0,
+        });
+        continue;
+      }
+
+      if (repoResolution.status !== 'ready') {
+        results.push({
+          cwd: entry.cwd,
+          projectId,
+          status: repoResolution.status,
+          openIssues: 0,
+          openPullRequests: 0,
+        });
+        continue;
+      }
+
+      this.repoCwdMap.set(
+        repoCwdKey(repoResolution.host, repoResolution.owner, repoResolution.name),
+        repoResolution.rootPath,
+      );
+      if (projectId) this.projectCwdMap.set(projectId, repoResolution.rootPath);
+
+      let inbox;
+      try {
+        inbox = await this.githubSync.listInbox(entry.cwd);
+      } catch (error) {
+        const message = errorMessage(error);
+        const isAuthError =
+          (error instanceof HttpError && error.statusCode === 401)
+          || /authentication|bad credentials|not logged in|configure a github token/i.test(message);
+        results.push({
+          cwd: entry.cwd,
+          projectId,
+          status: isAuthError ? 'unauthenticated' : 'error',
+          repoLabel: repoResolution.label,
+          error: message,
+          openIssues: 0,
+          openPullRequests: 0,
+        });
+        continue;
+      }
+
+      if (inbox.status !== 'ready') {
+        results.push({
+          cwd: entry.cwd,
+          projectId,
+          status: inbox.reason,
+          openIssues: 0,
+          openPullRequests: 0,
+        });
+        continue;
+      }
+
+      syncedRepos += 1;
+
+      const allItems = this.store.listBoardItems({ includeArchived: true });
+      const repoLinks = this.store.listRepositoryGitHubLinks(repoResolution.label, repoResolution.host);
+      const linkById = new Map(repoLinks.map(link => [link.id, link]));
+      const linkBySessionId = new Map<string, GitHubSessionLinkRecord>();
+      const linkByWorktreeId = new Map<string, GitHubSessionLinkRecord>();
+      for (const link of repoLinks) {
+        if (link.sessionId && !linkBySessionId.has(link.sessionId)) linkBySessionId.set(link.sessionId, link);
+        if (link.worktreeId && !linkByWorktreeId.has(link.worktreeId)) linkByWorktreeId.set(link.worktreeId, link);
+      }
+
+      const itemBySourceKey = new Map<string, BoardItemRecord>();
+      const itemByLinkedRef = new Map<string, BoardItemRecord>();
+      const setPreferred = (map: Map<string, BoardItemRecord>, key: string, candidate: BoardItemRecord) => {
+        const prev = map.get(key);
+        if (!prev || (prev.archived && !candidate.archived)) map.set(key, candidate);
+      };
+      for (const boardItem of allItems) {
+        if (boardItem.githubSource) {
+          setPreferred(itemBySourceKey, formatBoardGitHubSourceKey(boardItem.githubSource), boardItem);
+        }
+        const linked = (boardItem.githubLinkId ? linkById.get(boardItem.githubLinkId) : undefined)
+          ?? (boardItem.sessionId ? linkBySessionId.get(boardItem.sessionId) : undefined)
+          ?? (boardItem.worktreeId ? linkByWorktreeId.get(boardItem.worktreeId) : undefined);
+        if (linked) {
+          if (linked.issueNumber !== null) setPreferred(itemByLinkedRef, `issue:${linked.issueNumber}`, boardItem);
+          if (linked.prNumber !== null) setPreferred(itemByLinkedRef, `pull_request:${linked.prNumber}`, boardItem);
+        }
+      }
+
+      let nextSortOrder = this.store.getMaxBoardItemSortOrder(projectId) + 1000;
+      let openIssues = 0;
+      let openPullRequests = 0;
+      const inboxStateByKey = new Map<string, { state: 'open' | 'closed' | 'merged'; updatedAt: number | null; url: string }>();
+
+      for (const ghItem of inbox.items) {
+        const kind: BoardGitHubSource['kind'] = ghItem.kind === 'issue' ? 'issue' : 'pull_request';
+        const state: BoardGitHubSource['state'] =
+          ghItem.kind === 'pullRequest'
+            ? (ghItem.state === 'MERGED' ? 'merged' : ghItem.state === 'CLOSED' ? 'closed' : 'open')
+            : (ghItem.state === 'CLOSED' ? 'closed' : 'open');
+        const updatedAtMs = parseTimestampMs(ghItem.updatedAt);
+        const key = formatBoardGitHubSourceKey({
+          host: repoResolution.host,
+          owner: repoResolution.owner,
+          repo: repoResolution.name,
+          kind,
+          number: ghItem.number,
+        });
+        inboxStateByKey.set(key, { state, updatedAt: updatedAtMs, url: ghItem.url });
+
+        if (state !== 'open') continue;
+        if (kind === 'issue') openIssues += 1;
+        else openPullRequests += 1;
+
+        const existingByKey = itemBySourceKey.get(key);
+        if (existingByKey?.archived) continue;
+
+        const matched = existingByKey ?? itemByLinkedRef.get(`${kind}:${ghItem.number}`);
+        if (matched?.archived) continue;
+
+        const nextSource: BoardGitHubSource = {
+          host: repoResolution.host,
+          owner: repoResolution.owner,
+          repo: repoResolution.name,
+          kind,
+          number: ghItem.number,
+          url: ghItem.url,
+          state: 'open',
+          author: ghItem.kind === 'issue'
+            ? (ghItem.author?.login ?? null)
+            : (ghItem.author ?? ghItem.actor?.login ?? null),
+          labels: ghItem.labels.map(label => label.name),
+          draft: ghItem.kind === 'pullRequest' ? ghItem.isDraft : false,
+          headBranch: ghItem.kind === 'pullRequest' ? ghItem.headRefName : null,
+          baseBranch: ghItem.kind === 'pullRequest' ? ghItem.baseRefName : null,
+          bodyPreview: matched?.githubSource?.bodyPreview ?? null,
+          updatedAt: updatedAtMs,
+        };
+
+        if (matched) {
+          const needsProject = matched.projectId === null && projectId !== null;
+          if (!sameGitHubSource(matched.githubSource, nextSource) || needsProject) {
+            const saved = this.store.updateBoardItem(matched.id, {
+              githubSource: nextSource,
+              ...(needsProject ? { projectId } : {}),
+            });
+            if (saved) itemBySourceKey.set(key, saved);
+            updated += 1;
+          }
+        } else {
+          const inserted = this.store.createBoardItem({
+            projectId,
+            title: ghItem.title,
+            githubSource: nextSource,
+            sortOrder: nextSortOrder,
+          });
+          nextSortOrder += 1000;
+          itemBySourceKey.set(key, inserted);
+          created += 1;
+        }
+      }
+
+      const targetRepoKey = repoCwdKey(repoResolution.host, repoResolution.owner, repoResolution.name);
+      const completeInbox = !(inbox.warnings?.length) && !(inbox.truncated?.length);
+      for (const boardItem of allItems) {
+        if (boardItem.archived || boardItem.sessionId || boardItem.worktreeId || !boardItem.githubSource) continue;
+        const src = boardItem.githubSource;
+        if (repoCwdKey(src.host, src.owner, src.repo) !== targetRepoKey) continue;
+        const key = formatBoardGitHubSourceKey(src);
+        const remote = inboxStateByKey.get(key);
+        let closedState: 'closed' | 'merged' | null = null;
+        if (remote && remote.state !== 'open') {
+          closedState = remote.state;
+        } else if (!remote && completeInbox && src.state === 'open') {
+          closedState = 'closed';
+        }
+        if (closedState && (src.state !== closedState || !boardItem.completedAt)) {
+          this.store.updateBoardItem(boardItem.id, {
+            githubSource: {
+              ...src,
+              state: closedState,
+              ...(remote?.updatedAt !== undefined ? { updatedAt: remote.updatedAt } : {}),
+            },
+            completedAt: boardItem.completedAt ?? new Date().toISOString(),
+          });
+          updated += 1;
+        }
+      }
+
+      results.push({
+        cwd: entry.cwd,
+        projectId,
+        status: 'ok',
+        repoLabel: repoResolution.label,
+        transport: inbox.source,
+        openIssues,
+        openPullRequests,
+      });
+    }
+
+    if (created > 0 || updated > 0) {
+      this.emitStream('board.item_updated', {
+        reason: 'board.github_synced',
+        created,
+        updated,
+      });
+    }
+
+    return { syncedRepos, created, updated, results };
+  }
+
+  async runNextQueued(input: {
+    projectId?: string | null;
+    clientId?: string | null;
+    cwd?: string;
+  } = {}): Promise<BoardQueueRunNextResult> {
+    const projectFilter = typeof input.projectId === 'string' && input.projectId.trim().length > 0
+      ? input.projectId
+      : undefined;
+    const snapshots = await this.getSnapshot({
+      projectId: projectFilter,
+      includeArchived: false,
+    });
+    const candidates = snapshots
+      .filter(snap => !snap.sessionId && snap.column === 'draft')
+      .sort((left, right) => {
+        if (left.sortOrder !== right.sortOrder) return left.sortOrder - right.sortOrder;
+        const createdCmp = left.createdAt.localeCompare(right.createdAt);
+        if (createdCmp !== 0) return createdCmp;
+        return left.id.localeCompare(right.id);
+      });
+
+    const next = candidates[0];
+    if (!next) {
+      throw new HttpError(404, 'No queued items available');
+    }
+
+    const result = await this.dispatchItem(next.id, {
+      clientId: input.clientId?.trim() || 'board-queue',
+      ...(input.cwd ? { cwd: input.cwd } : {}),
+    });
+
+    return {
+      item: result.item,
+      sessionId: result.session.id,
+      taskId: result.task.id,
+    };
+  }
+
   async dispatchItem(id: string, input: DispatchBoardItemInput): Promise<{
     item: BoardItemRecord;
     session: SessionRecord;
@@ -574,10 +976,13 @@ export class BoardService {
     const config = item.draftConfig ?? {};
     const projectId = input.projectId !== undefined ? input.projectId : item.projectId;
     const environment = input.environment ?? config.environment ?? 'local';
+    const synthesizedGitHubPrompt = item.githubSource
+      ? buildGitHubDispatchPrompt(item, item.githubSource)
+      : '';
     const basePrompt = (
       input.prompt !== undefined
         ? input.prompt
-        : (config.prompt?.trim() || item.notes.trim() || item.title)
+        : (config.prompt?.trim() || item.notes.trim() || synthesizedGitHubPrompt || item.title)
     ).trim();
     if (!basePrompt) {
       throw new HttpError(400, 'Cannot dispatch an empty task prompt');
@@ -597,14 +1002,16 @@ export class BoardService {
     if (!targetCwd && item.sessionId) {
       targetCwd = this.store.getSession(item.sessionId)?.cwd ?? '';
     }
+    if (!targetCwd) {
+      targetCwd = this.resolveFallbackCwd(item, projectId);
+    }
 
     if (environment === 'worktree') {
-      const repoPath = targetCwd || input.cwd || '';
-      if (!repoPath) {
+      if (!targetCwd) {
         throw new HttpError(400, 'Worktree dispatch requires a project repository directory (cwd)');
       }
       const created = await this.worktrees.createOrReuseWorktree({
-        repoPath,
+        repoPath: targetCwd,
         deviceId: input.deviceId ?? config.deviceId,
         mode: input.worktreeMode ?? config.worktreeMode ?? (input.reusePath || config.reusePath ? 'reuse' : 'create'),
         baseRef: input.baseRef ?? config.baseRef ?? undefined,
@@ -623,6 +1030,9 @@ export class BoardService {
 
     if (!targetCwd) {
       throw new HttpError(400, 'Task dispatch requires a working directory (cwd)');
+    }
+    if (projectId && !worktreeSummary) {
+      this.projectCwdMap.set(projectId, targetCwd);
     }
 
     const model = input.model !== undefined ? input.model : (config.model ?? null);
@@ -647,8 +1057,37 @@ export class BoardService {
       );
     }
 
-    if (item.githubLinkId) {
-      this.store.bindGitHubLinkSession(item.githubLinkId, session.id, targetWorktreeId);
+    let boundGitHubLinkId = item.githubLinkId;
+    if (boundGitHubLinkId) {
+      this.store.bindGitHubLinkSession(boundGitHubLinkId, session.id, targetWorktreeId);
+    } else if (item.githubSource) {
+      const gh = item.githubSource;
+      const syncedAt = new Date().toISOString();
+      const upserted = this.store.upsertGitHubLink({
+        sessionId: session.id,
+        worktreeId: targetWorktreeId,
+        repository: `${gh.owner}/${gh.repo}`,
+        host: gh.host,
+        ...(gh.kind === 'issue'
+          ? {
+              issueNumber: gh.number,
+              issueTitle: item.title,
+              issueUrl: gh.url,
+              issueState: gh.state === 'open' ? 'OPEN' : 'CLOSED',
+            }
+          : {
+              prNumber: gh.number,
+              prTitle: item.title,
+              prUrl: gh.url,
+              prState: gh.state === 'merged' ? 'MERGED' : gh.state === 'closed' ? 'CLOSED' : 'OPEN',
+              prIsDraft: Boolean(gh.draft),
+              prHeadRef: gh.headBranch ?? null,
+              prBaseRef: gh.baseBranch ?? null,
+            }),
+        linkSource: 'manual',
+        syncedAt,
+      });
+      boundGitHubLinkId = upserted.record?.id ?? null;
     }
 
     const modeInstruction = mode === 'plan'
@@ -706,6 +1145,7 @@ export class BoardService {
       projectId,
       sessionId: session.id,
       worktreeId: targetWorktreeId,
+      githubLinkId: boundGitHubLinkId,
       columnOverride: null,
       completedAt: null,
       goal: sendAsGoal ? (item.goal ?? decodedPrompt.text.slice(0, 200)) : item.goal,

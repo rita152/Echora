@@ -292,8 +292,7 @@ export async function resolveWorkspaceTargetDirectory(
   mapError?: (cause: unknown) => unknown,
 ): Promise<string> {
   const baseDirectory = await assertDeviceDirectoryAccess(baseCwd, device, requestedDeviceId, mapError);
-  if (!worktreePath) return baseDirectory;
-  const trimmed = worktreePath.trim();
+  const trimmed = worktreePath?.trim();
   if (!trimmed) return baseDirectory;
   const candidate = await assertDeviceDirectoryAccess(trimmed, device, requestedDeviceId, mapError);
   if (candidate === baseDirectory) return candidate;

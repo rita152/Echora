@@ -121,6 +121,8 @@ const storedVaultSchema = z.object({
   profiles: z.array(storedProfileSchema).default([]),
 });
 
+const oauthTokenSchema = z.object({ access: z.string(), expires: z.number().finite() });
+
 const claimsSchema = z.object({
   email: z.string().min(1).optional(),
   preferred_username: z.string().min(1).optional(),
@@ -128,6 +130,23 @@ const claimsSchema = z.object({
   'https://api.openai.com/profile': z.object({ email: z.string().min(1).optional() }).optional(),
   'https://api.openai.com/auth': z.object({ chatgpt_plan_type: z.string().min(1).optional() }).optional(),
 });
+
+const PLAN_LABELS: Record<string, string> = {
+  free: 'Free',
+  plus: 'Plus',
+  pro: 'Pro',
+  team: 'Team',
+  business: 'Business',
+  enterprise: 'Enterprise',
+  edu: 'Edu',
+};
+
+async function writeJsonAtomic(filePath: string, value: unknown): Promise<void> {
+  await mkdir(dirname(filePath), { recursive: true, mode: 0o700 });
+  const tmp = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+  await writeFile(tmp, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+  await rename(tmp, filePath);
+}
 
 const POPULAR_PROVIDER_ORDER = [
   'openai-codex',
@@ -253,7 +272,7 @@ export class Accounts {
         let accountHint: string | null = null;
 
         if (effectiveCredential?.type === 'oauth') {
-          const parsed = z.object({ access: z.string(), expires: z.number().finite() }).safeParse(effectiveCredential);
+          const parsed = oauthTokenSchema.safeParse(effectiveCredential);
           if (parsed.success) {
             const claims = accountClaims(parsed.data.access);
             email = claims.email ?? email;
@@ -298,7 +317,7 @@ export class Accounts {
         const raw = storedByProvider.get(entry.providerId)?.raw;
 
         if (entry.type === 'oauth') {
-          const parsed = z.object({ access: z.string(), expires: z.number().finite() }).safeParse(raw);
+          const parsed = oauthTokenSchema.safeParse(raw);
           if (entry.providerId === 'openai-codex' && !parsed.success) {
             throw new HttpError(500, '存储的 ChatGPT 账户信息格式错误');
           }
@@ -994,10 +1013,7 @@ export class Accounts {
       }
     }
 
-    await mkdir(dirname(this.settingsPath), { recursive: true, mode: 0o700 });
-    const tmp = `${this.settingsPath}.${process.pid}.${randomUUID()}.tmp`;
-    await writeFile(tmp, `${JSON.stringify(next, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-    await rename(tmp, this.settingsPath);
+    await writeJsonAtomic(this.settingsPath, next);
   }
 
   private async readVault(): Promise<StoredAuthVault> {
@@ -1015,10 +1031,7 @@ export class Accounts {
   }
 
   private async writeVault(vault: StoredAuthVault): Promise<void> {
-    await mkdir(dirname(this.profilesPath), { recursive: true, mode: 0o700 });
-    const tmp = `${this.profilesPath}.${process.pid}.${randomUUID()}.tmp`;
-    await writeFile(tmp, `${JSON.stringify(vault, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-    await rename(tmp, this.profilesPath);
+    await writeJsonAtomic(this.profilesPath, vault);
   }
 
   private mutateVault<T>(fn: (vault: StoredAuthVault) => Promise<T>): Promise<T> {
@@ -1047,18 +1060,9 @@ function accountClaims(access: string): { email: string | null; plan: string | n
   if (!parsed.success) return { email: null, plan: null };
   const claims = parsed.data;
   const plan = claims['https://api.openai.com/auth']?.chatgpt_plan_type;
-  const labels: Record<string, string> = {
-    free: 'Free',
-    plus: 'Plus',
-    pro: 'Pro',
-    team: 'Team',
-    business: 'Business',
-    enterprise: 'Enterprise',
-    edu: 'Edu',
-  };
   return {
     email: claims.email ?? claims['https://api.openai.com/profile']?.email ?? claims.preferred_username ?? null,
-    plan: plan ? labels[plan] ?? null : null,
+    plan: plan ? PLAN_LABELS[plan] ?? null : null,
   };
 }
 

@@ -1,14 +1,12 @@
 import { memo, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import type { GitHubComment } from '../../../desktop/contracts.js';
 import { Icon } from '../../Icon';
 import { FileGlyph } from '../../WorkspaceFiles';
 import { changedFiles, diffHunkHeader } from '../../workspace-diff';
-import { DiffInlineThread } from './DiffInlineThread';
 import { DiffToolbar, type DiffToolbarScopeOption } from './DiffToolbar';
 import '../../workspace-changes.css';
 import './unified-diff.css';
 
-export interface UnifiedDiffViewerProps {
+interface UnifiedDiffViewerProps {
   patch: string | null;
   loading?: boolean;
   error?: string | null;
@@ -18,14 +16,10 @@ export interface UnifiedDiffViewerProps {
   onSelectScope?(scope: string): void;
   onRefresh?(): void;
   onOpenFile?(path: string): void;
-  onAskAboutFile?(path: string): void;
   selectable?: boolean;
   selectedFiles?: ReadonlySet<string>;
   onToggleFileSelection?(path: string): void;
   onToggleAllFiles?(allPaths: readonly string[]): void;
-  reviewComments?: readonly GitHubComment[];
-  onReplyThread?(commentId: string, body: string): Promise<void>;
-  onToggleThreadResolved?(threadId: string, resolved: boolean): Promise<void>;
   banner?: ReactNode;
   defaultTreeOpen?: boolean;
 }
@@ -40,14 +34,10 @@ export function UnifiedDiffViewer({
   onSelectScope,
   onRefresh,
   onOpenFile,
-  onAskAboutFile,
   selectable = false,
   selectedFiles,
   onToggleFileSelection,
   onToggleAllFiles,
-  reviewComments = [],
-  onReplyThread,
-  onToggleThreadResolved,
   banner,
   defaultTreeOpen = true,
 }: UnifiedDiffViewerProps) {
@@ -62,39 +52,6 @@ export function UnifiedDiffViewer({
   const additions = files.reduce((sum, file) => sum + file.additions, 0);
   const deletions = files.reduce((sum, file) => sum + file.deletions, 0);
   const allCollapsed = files.length > 0 && files.every(file => collapsed.has(file.path));
-
-  const threadsByFileLine = useMemo(() => {
-    const byFile = new Map<
-      string,
-      Map<number, Array<{ threadId: string | null; isResolved: boolean; comments: GitHubComment[] }>>
-    >();
-    const threadGroups = new Map<string, GitHubComment[]>();
-    for (const comment of reviewComments) {
-      if (!comment.path) continue;
-      const key = comment.threadId || `${comment.path}:${comment.line ?? 0}:${comment.id}`;
-      const existing = threadGroups.get(key) ?? [];
-      existing.push(comment);
-      threadGroups.set(key, existing);
-    }
-    for (const comments of threadGroups.values()) {
-      const first = comments[0]!;
-      const filePath = first.path!;
-      const line = first.line ?? 0;
-      let lineMap = byFile.get(filePath);
-      if (!lineMap) {
-        lineMap = new Map();
-        byFile.set(filePath, lineMap);
-      }
-      const list = lineMap.get(line) ?? [];
-      list.push({
-        threadId: first.threadId,
-        isResolved: comments.some(c => c.isResolved === true),
-        comments,
-      });
-      lineMap.set(line, list);
-    }
-    return byFile;
-  }, [reviewComments]);
 
   function toggleCollapseAll() {
     setCollapsed(allCollapsed ? new Set() : new Set(files.map(file => file.path)));
@@ -178,72 +135,51 @@ export function UnifiedDiffViewer({
                   {effectiveError}
                 </div>
               )}
-              {files.map((file, index) => {
-                const fileThreads = threadsByFileLine.get(file.path);
-                return (
-                  <section className="changes-file" data-file-index={index} key={file.path}>
-                    <header>
-                      {selectable && onToggleFileSelection && (
-                        <input
-                          type="checkbox"
-                          className="udv-file-checkbox"
-                          aria-label={`选择暂存 ${file.path}`}
-                          checked={selectedFiles?.has(file.path) ?? false}
-                          onChange={() => onToggleFileSelection(file.path)}
-                        />
-                      )}
-                      <button
-                        type="button"
-                        aria-label={`${collapsed.has(file.path) ? '展开' : '折叠'} ${file.path}`}
-                        aria-expanded={!collapsed.has(file.path)}
-                        onClick={() => toggleFile(file.path)}
-                      >
-                        <Icon
-                          name={collapsed.has(file.path) ? 'review-chevron-right' : 'chevron-down'}
-                          size={12}
-                        />
-                        <FileGlyph path={file.path} />
-                        <span>{file.path}</span>
-                      </button>
-                      <span className="changes-counts">
-                        <b>+{file.additions}</b>
-                        <i>-{file.deletions}</i>
-                      </span>
-                      <div className="udv-file-actions">
-                        {onAskAboutFile && (
-                          <button
-                            type="button"
-                            title="询问变更原因"
-                            aria-label={`询问 ${file.path} 的变更`}
-                            onClick={() => onAskAboutFile(file.path)}
-                          >
-                            <Icon name="side-chat" size={14} />
-                          </button>
-                        )}
-                        {onOpenFile && (
-                          <button
-                            type="button"
-                            aria-label={`打开 ${file.path}`}
-                            title={`打开 ${file.path}`}
-                            onClick={() => onOpenFile(file.path)}
-                          >
-                            <Icon name="review-open" />
-                          </button>
-                        )}
-                      </div>
-                    </header>
-                    {!collapsed.has(file.path) && (
-                      <DiffLines
-                        lines={file.lines}
-                        split={split}
-                        threadsByLine={fileThreads}
-                        onReplyThread={onReplyThread}
-                        onToggleThreadResolved={onToggleThreadResolved}
+              {files.map((file, index) => (
+                <section className="changes-file" data-file-index={index} key={file.path}>
+                  <header>
+                    {selectable && onToggleFileSelection && (
+                      <input
+                        type="checkbox"
+                        className="udv-file-checkbox"
+                        aria-label={`选择暂存 ${file.path}`}
+                        checked={selectedFiles?.has(file.path) ?? false}
+                        onChange={() => onToggleFileSelection(file.path)}
                       />
                     )}
-                  </section>
-                );
-              })}
+                    <button
+                      type="button"
+                      aria-label={`${collapsed.has(file.path) ? '展开' : '折叠'} ${file.path}`}
+                      aria-expanded={!collapsed.has(file.path)}
+                      onClick={() => toggleFile(file.path)}
+                    >
+                      <Icon
+                        name={collapsed.has(file.path) ? 'review-chevron-right' : 'chevron-down'}
+                        size={12}
+                      />
+                      <FileGlyph path={file.path} />
+                      <span>{file.path}</span>
+                    </button>
+                    <span className="changes-counts">
+                      <b>+{file.additions}</b>
+                      <i>-{file.deletions}</i>
+                    </span>
+                    {onOpenFile && (
+                      <div className="udv-file-actions">
+                        <button
+                          type="button"
+                          aria-label={`打开 ${file.path}`}
+                          title={`打开 ${file.path}`}
+                          onClick={() => onOpenFile(file.path)}
+                        >
+                          <Icon name="review-open" />
+                        </button>
+                      </div>
+                    )}
+                  </header>
+                  {!collapsed.has(file.path) && <DiffLines lines={file.lines} split={split} />}
+                </section>
+              ))}
             </>
           )}
         </div>
@@ -270,20 +206,13 @@ const diffLinesPerBlock = 64;
 const DiffLines = memo(function DiffLines({
   lines,
   split,
-  threadsByLine,
-  onReplyThread,
-  onToggleThreadResolved,
 }: {
   lines: string[];
   split: boolean;
-  threadsByLine?: Map<number, Array<{ threadId: string | null; isResolved: boolean; comments: GitHubComment[] }>>;
-  onReplyThread?(commentId: string, body: string): Promise<void>;
-  onToggleThreadResolved?(threadId: string, resolved: boolean): Promise<void>;
 }) {
   const blocks: ReactNode[][] = [];
   let oldLine = 0;
   let newLine = 0;
-  const renderedLines = new Set<number>();
 
   for (const [index, line] of lines.entries()) {
     if (index % diffLinesPerBlock === 0) blocks.push([]);
@@ -326,22 +255,6 @@ const DiffLines = memo(function DiffLines({
           <code>{line || ' '}</code>
         </div>,
       );
-    }
-
-    if (typeof next === 'number' && threadsByLine?.has(next) && !renderedLines.has(next)) {
-      renderedLines.add(next);
-      for (const [tIdx, thread] of threadsByLine.get(next)!.entries()) {
-        block.push(
-          <DiffInlineThread
-            key={`thread-${next}-${tIdx}`}
-            threadId={thread.threadId}
-            comments={thread.comments}
-            isResolved={thread.isResolved}
-            onReply={onReplyThread}
-            onToggleResolved={onToggleThreadResolved}
-          />,
-        );
-      }
     }
   }
 

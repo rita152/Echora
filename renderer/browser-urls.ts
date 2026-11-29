@@ -32,7 +32,7 @@ function trimTrailingPunctuation(raw: string): string {
   return value;
 }
 
-function normalizeHttpUrl(raw: string): { url: string; host: string } | null {
+function normalizeHttpUrl(raw: string): { url: string; host: string; pathname: string } | null {
   const cleaned = trimTrailingPunctuation(raw);
   try {
     const parsed = new URL(cleaned);
@@ -41,6 +41,7 @@ function normalizeHttpUrl(raw: string): { url: string; host: string } | null {
     return {
       url: parsed.href,
       host: parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname,
+      pathname: parsed.pathname,
     };
   } catch {
     return null;
@@ -75,7 +76,7 @@ export function extractUrlsFromText(text: string): Array<{ url: string; label: s
     seen.add(normalized.url);
     results.push({
       url: normalized.url,
-      label: normalized.host + (new URL(normalized.url).pathname !== '/' ? new URL(normalized.url).pathname : ''),
+      label: normalized.pathname !== '/' ? `${normalized.host}${normalized.pathname}` : normalized.host,
       host: normalized.host,
     });
   }

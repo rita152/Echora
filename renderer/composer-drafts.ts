@@ -15,7 +15,7 @@ interface ComposerDraft extends DraftContent {
   revision: number;
   pending: boolean;
 }
-export interface DraftSubmission extends DraftContent {
+interface DraftSubmission extends DraftContent {
   revision: number;
 }
 

@@ -632,13 +632,14 @@ export function FilePanel({
     if (!targetDraftKey) return;
     const currentDraft = composerDrafts.get(targetDraftKey);
     if (currentDraft.pending) return;
+    const language = fileLanguage(file.path);
     const nextRef: DraftFileReference = {
       path: file.path,
       content: codeSelection.content,
       kind: 'snippet',
       lineStart: codeSelection.lineStart,
       lineEnd: codeSelection.lineEnd,
-      ...(fileLanguage(file.path) ? { language: fileLanguage(file.path) ?? undefined } : {}),
+      ...(language ? { language } : {}),
     };
     const nextKey = fileReferenceKey(nextRef);
     const nextReferences = currentDraft.references.some((item) => fileReferenceKey(item) === nextKey)

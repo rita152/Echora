@@ -49,7 +49,7 @@ export const desktopRequestSchema = z.object({
   path: z.string().max(40_000).refine(path => {
     if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\') || path.includes('#')) return false;
     const url = new URL(path, 'http://localhost');
-    return /^\/(sessions(?:\/[^/]+(?:\/(?:tasks|prompts|continue|compact|handoff|delete|model|commands|environment|images|workers(?:\/(?:batch|[^/]+\/(?:stop|collect)))?|github\/links(?:\/[^/]+\/unlink)?|terminal(?:\/[^/]+\/stop)?|events|workspace\/(?:tree|summary|file|search|diff|worktrees)))?)?|board\/(?:snapshot|items(?:\/(?:reorder|[^/]+(?:\/dispatch)?))?)|workspace\/(?:tree|summary|file|search|worktrees|commands)|worktrees(?:\/(?:config|refs|list|inspect|diff|commit|merge|retention|remove|sync\/(?:export|import|verify|records)))?|custom\/(?:resources|skills\/(?:content|create|import|update|toggle|remove)|mcp\/servers(?:\/[^/]+(?:\/(?:toggle|remove|test))?)?|extensions\/(?:install|update|toggle|remove)|templates\/(?:content|create|remove))|images(?:\/[^/]+)?|tasks(?:\/[^/]+(?:\/abort)?)?|schedules(?:\/(?:parse|notifications(?:\/(?:read-all|[^/]+\/read))?|[^/]+(?:\/(?:pause|resume|delete|run|runs(?:\/[^/]+)?))?))?|account(?:\/(?:login(?:\/(?:cancel|respond))?|logout|api-key|default|profiles\/(?:activate|remove)))?|github\/(?:accounts(?:\/(?:token|import-gh|logout))?|preferences|inbox|pull-requests|pull-request(?:\/(?:diff|action|checkout-worktree))?|issue|comment|review\/(?:submit|reply|thread|request)|links)|models|usage(?:\/report)?|health)$/.test(url.pathname);
+    return /^\/(sessions(?:\/[^/]+(?:\/(?:tasks|prompts|continue|compact|handoff|delete|model|commands|environment|images|workers(?:\/(?:batch|[^/]+\/(?:stop|collect)))?|github\/links(?:\/[^/]+\/unlink)?|terminal(?:\/[^/]+\/stop)?|events|workspace\/(?:tree|summary|file|search|diff|worktrees)))?)?|board\/(?:snapshot|sync-github|queue\/run-next|items(?:\/(?:reorder|[^/]+(?:\/dispatch)?))?)|workspace\/(?:tree|summary|file|search|worktrees|commands)|worktrees(?:\/(?:config|refs|list|inspect|diff|commit|merge|retention|remove|sync\/(?:export|import|verify|records)))?|custom\/(?:resources|skills\/(?:content|create|import|update|toggle|remove)|mcp\/servers(?:\/[^/]+(?:\/(?:toggle|remove|test))?)?|extensions\/(?:install|update|toggle|remove)|templates\/(?:content|create|remove))|images(?:\/[^/]+)?|tasks(?:\/[^/]+(?:\/abort)?)?|schedules(?:\/(?:parse|notifications(?:\/(?:read-all|[^/]+\/read))?|[^/]+(?:\/(?:pause|resume|delete|run|runs(?:\/[^/]+)?))?))?|account(?:\/(?:login(?:\/(?:cancel|respond))?|logout|api-key|default|profiles\/(?:activate|remove)))?|github\/(?:accounts(?:\/(?:token|import-gh|logout))?|preferences|inbox|pull-requests|pull-request(?:\/(?:diff|action|checkout-worktree))?|issue|comment|review\/(?:submit|reply|thread|request)|links)|models|usage(?:\/report)?|health)$/.test(url.pathname);
   }, 'Unsupported desktop API path'),
   body: z.unknown().optional(),
   deviceId: z.string().min(1).max(200).optional(),
@@ -182,11 +182,11 @@ export async function orchestrateCrossDeviceSync(
       targetBranch: imported.worktree.branch,
       targetCommit: imported.syncedCommit,
       exactCommitMatch: imported.exactCommitMatch,
-      verifyCommand: verification ? verification.command : null,
-      verifyStatus: verification ? verification.status : 'none',
-      verifyExitCode: verification ? verification.exitCode : null,
-      verifyStdout: verification ? verification.stdout : null,
-      verifyStderr: verification ? verification.stderr : null,
+      verifyCommand: verification?.command ?? null,
+      verifyStatus: verification?.status ?? 'none',
+      verifyExitCode: verification?.exitCode ?? null,
+      verifyStdout: verification?.stdout ?? null,
+      verifyStderr: verification?.stderr ?? null,
       status,
       error: verification && verification.status !== 'passed'
         ? (verification.stderr.trim() || `Verification ${verification.status} (exit=${verification.exitCode})`)
@@ -197,11 +197,31 @@ export async function orchestrateCrossDeviceSync(
   );
 }
 
+interface UsageCounters {
+  requests: number;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  totalTokens: number;
+  cost: number;
+}
+
+function addUsageCounters(target: UsageCounters, source: UsageCounters): void {
+  target.requests += source.requests;
+  target.input += source.input;
+  target.output += source.output;
+  target.cacheRead += source.cacheRead;
+  target.cacheWrite += source.cacheWrite;
+  target.totalTokens += source.totalTokens;
+  target.cost += source.cost;
+}
+
 export function mergeUsageReports(
   reports: ReadonlyArray<UsageReport>,
   deviceStatuses: UsageDeviceFetchStatus[] = [],
 ): UsageReport {
-  const totals = { requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: 0 };
+  const totals: UsageCounters = { requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: 0 };
   const modelMap = new Map<string, UsageSummary>();
   const roleMap = new Map<UsageAgentRole, UsageRoleBreakdown>();
   const deviceMap = new Map<string, UsageDeviceBreakdown>();
@@ -211,71 +231,32 @@ export function mergeUsageReports(
   const availableDevices = new Map<string, string>();
 
   for (const report of reports) {
-    totals.requests += report.totals.requests;
-    totals.input += report.totals.input;
-    totals.output += report.totals.output;
-    totals.cacheRead += report.totals.cacheRead;
-    totals.cacheWrite += report.totals.cacheWrite;
-    totals.totalTokens += report.totals.totalTokens;
-    totals.cost += report.totals.cost;
+    addUsageCounters(totals, report.totals);
 
     for (const row of report.byModel) {
       const key = `${row.provider}\0${row.model}`;
       const existing = modelMap.get(key);
-      if (existing) {
-        existing.requests += row.requests;
-        existing.input += row.input;
-        existing.output += row.output;
-        existing.cacheRead += row.cacheRead;
-        existing.cacheWrite += row.cacheWrite;
-        existing.totalTokens += row.totalTokens;
-        existing.cost += row.cost;
-      } else {
-        modelMap.set(key, { ...row });
-      }
+      if (existing) addUsageCounters(existing, row);
+      else modelMap.set(key, { ...row });
     }
 
     for (const row of report.byRole) {
       const existing = roleMap.get(row.agentRole);
-      if (existing) {
-        existing.requests += row.requests;
-        existing.input += row.input;
-        existing.output += row.output;
-        existing.cacheRead += row.cacheRead;
-        existing.cacheWrite += row.cacheWrite;
-        existing.totalTokens += row.totalTokens;
-        existing.cost += row.cost;
-      } else {
-        roleMap.set(row.agentRole, { ...row });
-      }
+      if (existing) addUsageCounters(existing, row);
+      else roleMap.set(row.agentRole, { ...row });
     }
 
     for (const row of report.byDevice) {
       const existing = deviceMap.get(row.deviceId);
-      if (existing) {
-        existing.requests += row.requests;
-        existing.input += row.input;
-        existing.output += row.output;
-        existing.cacheRead += row.cacheRead;
-        existing.cacheWrite += row.cacheWrite;
-        existing.totalTokens += row.totalTokens;
-        existing.cost += row.cost;
-      } else {
-        deviceMap.set(row.deviceId, { ...row });
-      }
+      if (existing) addUsageCounters(existing, row);
+      else deviceMap.set(row.deviceId, { ...row });
     }
 
     for (const row of report.byClient) {
       const existing = clientMap.get(row.clientId);
       if (existing) {
         existing.sessions += row.sessions;
-        existing.requests += row.requests;
-        existing.input += row.input;
-        existing.output += row.output;
-        existing.cacheRead += row.cacheRead;
-        existing.cacheWrite += row.cacheWrite;
-        existing.totalTokens += row.totalTokens;
-        existing.cost += row.cost;
+        addUsageCounters(existing, row);
         existing.devices = [...new Set([...existing.devices, ...row.devices])].sort();
         existing.roles = [...new Set([...existing.roles, ...row.roles])].sort() as UsageAgentRole[];
         if (row.lastUsedAt && (!existing.lastUsedAt || row.lastUsedAt > existing.lastUsedAt)) {
@@ -289,13 +270,7 @@ export function mergeUsageReports(
     for (const row of report.bySession) {
       const existing = sessionMap.get(row.rootSessionId);
       if (existing) {
-        existing.requests += row.requests;
-        existing.input += row.input;
-        existing.output += row.output;
-        existing.cacheRead += row.cacheRead;
-        existing.cacheWrite += row.cacheWrite;
-        existing.totalTokens += row.totalTokens;
-        existing.cost += row.cost;
+        addUsageCounters(existing, row);
         existing.clientIds = [...new Set([...existing.clientIds, ...row.clientIds])].sort();
         existing.devices = [...new Set([...existing.devices, ...row.devices])].sort();
         existing.roles = [...new Set([...existing.roles, ...row.roles])].sort() as UsageAgentRole[];
@@ -355,39 +330,24 @@ export async function aggregateUsageReport(
   query: UsageReportQuery = {},
   localDeviceName = 'local',
 ): Promise<UsageReport> {
+  const path = usageReportQueryPath(query);
   if (query.deviceId && query.deviceId !== 'all') {
-    if (query.deviceId === 'local') {
-      const report = await serverRequest<UsageReport>(
-        localEndpoint,
-        'GET',
-        usageReportQueryPath(query),
-      );
-      return {
-        ...report,
-        deviceStatuses: [{ deviceId: 'local', deviceName: localDeviceName, connected: true, error: null }],
-      };
-    }
-    const remote = registry?.get(query.deviceId);
+    const isLocal = query.deviceId === 'local';
     const endpoint = resolveDeviceEndpoint(localEndpoint, registry, query.deviceId);
     const report = await serverRequest<UsageReport>(
       endpoint,
       'GET',
-      usageReportQueryPath(query),
+      path,
       undefined,
-      AbortSignal.timeout(10_000),
+      isLocal ? undefined : AbortSignal.timeout(10_000),
     );
+    const deviceName = isLocal ? localDeviceName : (registry?.get(query.deviceId)?.name ?? query.deviceId);
     return {
       ...report,
-      deviceStatuses: [{
-        deviceId: query.deviceId,
-        deviceName: remote?.name ?? query.deviceId,
-        connected: true,
-        error: null,
-      }],
+      deviceStatuses: [{ deviceId: query.deviceId, deviceName, connected: true, error: null }],
     };
   }
 
-  const path = usageReportQueryPath(query);
   const localReport = await serverRequest<UsageReport>(localEndpoint, 'GET', path);
   const statuses: UsageDeviceFetchStatus[] = [
     { deviceId: 'local', deviceName: localDeviceName, connected: true, error: null },
@@ -554,6 +514,21 @@ const eventSchema = z.object({
   type: z.string(), data: z.unknown(), createdAt: z.string(),
 });
 
+function extractSseFrames(buffer: string, maxBytes: number, errorMessagePrefix: string): { frames: string[]; rest: string } {
+  if (buffer.length > maxBytes) throw new Error(`${errorMessagePrefix} event frame exceeds 16 MiB`);
+  const frames: string[] = [];
+  let rest = buffer;
+  let boundary: RegExpExecArray | null;
+  while ((boundary = /\r?\n\r?\n/.exec(rest))) {
+    const frame = rest.slice(0, boundary.index);
+    rest = rest.slice(boundary.index + boundary[0].length);
+    const data = frame.split(/\r?\n/).filter(line => line.startsWith('data:'))
+      .map(line => line.slice(5).trimStart()).join('\n');
+    if (data) frames.push(data);
+  }
+  return { frames, rest };
+}
+
 /** A frame may span chunks or share a chunk with later frames. Comments carry no cursor. */
 export class EventStreamDecoder {
   private buffer = '';
@@ -562,16 +537,10 @@ export class EventStreamDecoder {
   constructor(private readonly sessionId: string, after: number) { this.after = after; }
 
   push(chunk: string): EventRecord[] {
-    this.buffer += chunk;
-    if (this.buffer.length > 16 * 1024 * 1024) throw new Error('Server event frame exceeds 16 MiB');
+    const { frames, rest } = extractSseFrames(this.buffer + chunk, 16 * 1024 * 1024, 'Server');
+    this.buffer = rest;
     const events: EventRecord[] = [];
-    let boundary: RegExpExecArray | null;
-    while ((boundary = /\r?\n\r?\n/.exec(this.buffer))) {
-      const frame = this.buffer.slice(0, boundary.index);
-      this.buffer = this.buffer.slice(boundary.index + boundary[0].length);
-      const data = frame.split(/\r?\n/).filter(line => line.startsWith('data:'))
-        .map(line => line.slice(5).trimStart()).join('\n');
-      if (!data) continue;
+    for (const data of frames) {
       const event = eventSchema.parse(JSON.parse(data));
       if (event.sessionId !== this.sessionId) throw new Error('Server event belongs to a different session');
       if (event.id <= this.after) continue;
@@ -584,27 +553,65 @@ export class EventStreamDecoder {
   get cursor(): number { return this.after; }
 }
 
-/** Reconnection is explicit in the UI: retain its cursor, then subscribe again. */
-export async function followSession(endpoint: ServerEndpoint, sessionId: string, after: number,
-  signal: AbortSignal, onConnected: () => void, onEvent: (event: EventRecord) => void): Promise<void> {
-  const response = await fetch(`${endpoint.url}/sessions/${encodeURIComponent(sessionId)}/events/stream?after=${after}`, {
-    headers: { authorization: `Bearer ${endpoint.token}` }, signal,
+async function openEventStream(
+  endpoint: ServerEndpoint,
+  path: string,
+  streamName: string,
+  signal: AbortSignal,
+): Promise<ReadableStream<Uint8Array>> {
+  const response = await fetch(`${endpoint.url}${path}`, {
+    headers: { authorization: `Bearer ${endpoint.token}` },
+    signal,
   });
   if (!response.ok) {
     const result = z.object({ error: z.string() }).parse(await response.json());
     throw new Error(result.error);
   }
-  if (!response.body) throw new Error('Server returned an empty event stream');
+  if (!response.body) throw new Error(`Server returned an empty ${streamName} stream`);
   if (!response.headers.get('content-type')?.startsWith('text/event-stream')) {
-    throw new Error('Server returned an invalid event stream content type');
+    throw new Error(`Server returned an invalid ${streamName} stream content type`);
   }
+  return response.body;
+}
+
+/** Reconnection is explicit in the UI: retain its cursor, then subscribe again. */
+export async function followSession(endpoint: ServerEndpoint, sessionId: string, after: number,
+  signal: AbortSignal, onConnected: () => void, onEvent: (event: EventRecord) => void): Promise<void> {
+  const body = await openEventStream(
+    endpoint,
+    `/sessions/${encodeURIComponent(sessionId)}/events/stream?after=${after}`,
+    'event',
+    signal,
+  );
   onConnected();
   const decoder = new EventStreamDecoder(sessionId, after);
   const text = new TextDecoder();
-  for await (const chunk of response.body) {
+  for await (const chunk of body) {
     for (const event of decoder.push(text.decode(chunk, { stream: true }))) onEvent(event);
   }
   if (!signal.aborted) throw new Error('Server event stream disconnected');
+}
+
+async function followSchemaStream<T>(
+  endpoint: ServerEndpoint,
+  path: string,
+  streamName: string,
+  label: string,
+  schema: z.ZodType<T>,
+  signal: AbortSignal,
+  onConnected: () => void,
+  onEvent: (event: T) => void,
+): Promise<void> {
+  const body = await openEventStream(endpoint, path, streamName, signal);
+  onConnected();
+  let buffer = '';
+  const text = new TextDecoder();
+  for await (const chunk of body) {
+    const { frames, rest } = extractSseFrames(buffer + text.decode(chunk, { stream: true }), 16 * 1024 * 1024, label);
+    buffer = rest;
+    for (const data of frames) onEvent(schema.parse(JSON.parse(data)));
+  }
+  if (!signal.aborted) throw new Error(`${label} event stream disconnected`);
 }
 
 const scheduleStreamEventSchema = z.object({
@@ -623,41 +630,13 @@ const scheduleStreamEventSchema = z.object({
   createdAt: z.string(),
 });
 
-export async function followSchedules(
+export function followSchedules(
   endpoint: ServerEndpoint,
   signal: AbortSignal,
   onConnected: () => void,
   onEvent: (event: ScheduleStreamEvent) => void,
 ): Promise<void> {
-  const response = await fetch(`${endpoint.url}/schedules/stream`, {
-    headers: { authorization: `Bearer ${endpoint.token}` },
-    signal,
-  });
-  if (!response.ok) {
-    const result = z.object({ error: z.string() }).parse(await response.json());
-    throw new Error(result.error);
-  }
-  if (!response.body) throw new Error('Server returned an empty schedule stream');
-  if (!response.headers.get('content-type')?.startsWith('text/event-stream')) {
-    throw new Error('Server returned an invalid schedule stream content type');
-  }
-  onConnected();
-  let buffer = '';
-  const text = new TextDecoder();
-  for await (const chunk of response.body) {
-    buffer += text.decode(chunk, { stream: true });
-    if (buffer.length > 16 * 1024 * 1024) throw new Error('Schedule event frame exceeds 16 MiB');
-    let boundary: RegExpExecArray | null;
-    while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
-      const frame = buffer.slice(0, boundary.index);
-      buffer = buffer.slice(boundary.index + boundary[0].length);
-      const data = frame.split(/\r?\n/).filter(line => line.startsWith('data:'))
-        .map(line => line.slice(5).trimStart()).join('\n');
-      if (!data) continue;
-      onEvent(scheduleStreamEventSchema.parse(JSON.parse(data)));
-    }
-  }
-  if (!signal.aborted) throw new Error('Schedule event stream disconnected');
+  return followSchemaStream(endpoint, '/schedules/stream', 'schedule', 'Schedule', scheduleStreamEventSchema, signal, onConnected, onEvent);
 }
 
 const boardStreamEventSchema = z.object({
@@ -667,39 +646,11 @@ const boardStreamEventSchema = z.object({
   createdAt: z.string(),
 });
 
-export async function followBoard(
+export function followBoard(
   endpoint: ServerEndpoint,
   signal: AbortSignal,
   onConnected: () => void,
   onEvent: (event: BoardStreamEvent) => void,
 ): Promise<void> {
-  const response = await fetch(`${endpoint.url}/board/stream`, {
-    headers: { authorization: `Bearer ${endpoint.token}` },
-    signal,
-  });
-  if (!response.ok) {
-    const result = z.object({ error: z.string() }).parse(await response.json());
-    throw new Error(result.error);
-  }
-  if (!response.body) throw new Error('Server returned an empty board stream');
-  if (!response.headers.get('content-type')?.startsWith('text/event-stream')) {
-    throw new Error('Server returned an invalid board stream content type');
-  }
-  onConnected();
-  let buffer = '';
-  const text = new TextDecoder();
-  for await (const chunk of response.body) {
-    buffer += text.decode(chunk, { stream: true });
-    if (buffer.length > 16 * 1024 * 1024) throw new Error('Board event frame exceeds 16 MiB');
-    let boundary: RegExpExecArray | null;
-    while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
-      const frame = buffer.slice(0, boundary.index);
-      buffer = buffer.slice(boundary.index + boundary[0].length);
-      const data = frame.split(/\r?\n/).filter(line => line.startsWith('data:'))
-        .map(line => line.slice(5).trimStart()).join('\n');
-      if (!data) continue;
-      onEvent(boardStreamEventSchema.parse(JSON.parse(data)));
-    }
-  }
-  if (!signal.aborted) throw new Error('Board event stream disconnected');
+  return followSchemaStream(endpoint, '/board/stream', 'board', 'Board', boardStreamEventSchema, signal, onConnected, onEvent);
 }

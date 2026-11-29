@@ -3,7 +3,7 @@ import type { Plugin } from 'unified';
 
 const headingTags = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
 
-export type ResolvedMarkdownLink =
+type ResolvedMarkdownLink =
   | { kind: 'external'; url: string }
   | { kind: 'anchor'; hash: string }
   | { kind: 'file'; path: string; hash: string | null; line: number | null };
@@ -92,8 +92,8 @@ export function resolveWorkspaceMarkdownLink(
 
   let line: number | null = null;
   const lineSuffixMatch = /^(.+?):(\d+)(?::\d+)?$/.exec(decodedPath);
-  if (lineSuffixMatch && lineSuffixMatch[1]) {
-    decodedPath = lineSuffixMatch[1];
+  if (lineSuffixMatch) {
+    decodedPath = lineSuffixMatch[1]!;
     line = Number(lineSuffixMatch[2]);
   }
 

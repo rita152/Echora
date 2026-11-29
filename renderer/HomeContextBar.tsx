@@ -199,6 +199,12 @@ export function HomeContextBar({
     if (refocus) restoreFocus(previous);
   }
 
+  function closeBranchDialog(): void {
+    setBranchDialogOpen(false);
+    setBranchDialogError(null);
+    requestAnimationFrame(() => moreButton.current?.focus());
+  }
+
   function chooseProject(next: SidebarProject | null): void {
     onSelectProject(next);
     close();
@@ -233,9 +239,7 @@ export function HomeContextBar({
       event.preventDefault();
       if (branchDialogOpen) {
         if (branchPending) return;
-        setBranchDialogOpen(false);
-        setBranchDialogError(null);
-        requestAnimationFrame(() => moreButton.current?.focus());
+        closeBranchDialog();
       } else if (branchOpen) {
         setBranchOpen(false);
         setBranchPosition(null);
@@ -739,7 +743,7 @@ export function HomeContextBar({
           <div className="home-context-branch-heading" role="presentation">分支</div>
           <div className="home-context-menu-list" role="none">
             {filteredBranches.map(branchName => {
-              const current = branchName === branchContext?.currentBranch;
+              const current = branchName === activeBranch;
               return (
                 <button
                   type="button"
@@ -824,11 +828,7 @@ export function HomeContextBar({
     <div
       className="home-context-dialog-overlay"
       onPointerDown={event => {
-        if (event.target === event.currentTarget && !branchPending) {
-          setBranchDialogOpen(false);
-          setBranchDialogError(null);
-          requestAnimationFrame(() => moreButton.current?.focus());
-        }
+        if (event.target === event.currentTarget && !branchPending) closeBranchDialog();
       }}
     >
       <form
@@ -867,11 +867,7 @@ export function HomeContextBar({
           className="home-context-dialog-close"
           aria-label="关闭对话框"
           disabled={branchPending}
-          onClick={() => {
-            setBranchDialogOpen(false);
-            setBranchDialogError(null);
-            requestAnimationFrame(() => moreButton.current?.focus());
-          }}
+          onClick={closeBranchDialog}
         >
           <Icon name="close-dialog" />
         </button>
@@ -907,11 +903,7 @@ export function HomeContextBar({
           <button
             type="button"
             disabled={branchPending}
-            onClick={() => {
-              setBranchDialogOpen(false);
-              setBranchDialogError(null);
-              requestAnimationFrame(() => moreButton.current?.focus());
-            }}
+            onClick={closeBranchDialog}
           >
             关闭
           </button>

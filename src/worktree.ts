@@ -251,7 +251,7 @@ export class WorktreeService {
     },
   ) {}
 
-  get deviceDescriptor(): WorktreeDeviceDescriptor {
+  private get deviceDescriptor(): WorktreeDeviceDescriptor {
     return {
       id: this.options.device.id,
       name: this.options.device.name,
@@ -745,16 +745,15 @@ export class WorktreeService {
     const summary = await this.inspectWorktree(dir, requestedDeviceId);
     const effectiveBaseRef = baseRefOverride?.trim() || summary.baseRef || summary.baseCommit || 'HEAD';
 
-    let diffArgs: string[];
-    if (scope === 'staged') {
-      diffArgs = ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--find-renames', '--src-prefix=a/', '--dst-prefix=b/', '--cached', 'HEAD'];
-    } else if (scope === 'unstaged') {
-      diffArgs = ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--find-renames', '--src-prefix=a/', '--dst-prefix=b/'];
-    } else if (scope === 'base') {
-      diffArgs = ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--find-renames', '--src-prefix=a/', '--dst-prefix=b/', `${effectiveBaseRef}...HEAD`];
-    } else {
-      diffArgs = ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--find-renames', '--src-prefix=a/', '--dst-prefix=b/', 'HEAD'];
-    }
+    const commonDiffArgs = ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--find-renames', '--src-prefix=a/', '--dst-prefix=b/'];
+    const scopeArgs = scope === 'staged'
+      ? ['--cached', 'HEAD']
+      : scope === 'unstaged'
+        ? []
+        : scope === 'base'
+          ? [`${effectiveBaseRef}...HEAD`]
+          : ['HEAD'];
+    const diffArgs = [...commonDiffArgs, ...scopeArgs];
 
     const { stdout } = await runGit(dir, ['-c', 'color.ui=false', '-c', 'core.quotepath=false', ...diffArgs], {
       timeout: 15_000,
@@ -1366,7 +1365,7 @@ export class WorktreeService {
       },
       {
         thinkingLevel: input.thinkingLevel ?? parent.thinkingLevel ?? undefined,
-        modelOverride: input.model ? input.model : parent.modelOverride,
+        modelOverride: input.model ?? parent.modelOverride,
       },
     );
 
@@ -1391,6 +1390,15 @@ export class WorktreeService {
     };
   }
 
+  private async summarizeParallelWorker(worker: SessionRecord): Promise<ParallelWorkerSummary> {
+    const tasks = this.store.listTasks(worker.id);
+    const latestTask = tasks.at(-1) ?? null;
+    const running = tasks.some(item => item.status === 'queued' || item.status === 'running');
+    const worktree = await this.inspectWorktree(worker.cwd).catch(() => null);
+    const summary = latestTask ? this.store.latestAssistantSummaryForTask(worker.id, latestTask.id) : null;
+    return { session: worker, worktree, latestTask, running, summary };
+  }
+
   async listParallelWorkers(orchestratorSessionId: string): Promise<ParallelWorkerSummary[]> {
     const parent = this.runtime.getSession(orchestratorSessionId);
     if (parent.kind !== 'orchestrator') {
@@ -1399,18 +1407,7 @@ export class WorktreeService {
     const children = this.store.listChildSessions(parent.id, 'worker');
     const results: ParallelWorkerSummary[] = [];
     for (const child of children) {
-      const tasks = this.store.listTasks(child.id);
-      const latestTask = tasks.at(-1) ?? null;
-      const running = tasks.some(item => item.status === 'queued' || item.status === 'running');
-      const worktree = await this.inspectWorktree(child.cwd).catch(() => null);
-      const summary = latestTask ? this.store.latestAssistantSummaryForTask(child.id, latestTask.id) : null;
-      results.push({
-        session: child,
-        worktree,
-        latestTask,
-        running,
-        summary,
-      });
+      results.push(await this.summarizeParallelWorker(child));
     }
     return results;
   }
@@ -1429,19 +1426,16 @@ export class WorktreeService {
     if (parent.kind !== 'orchestrator') {
       throw new HttpError(403, 'Only orchestrator sessions can collect worker results');
     }
-    const worker = this.runtime.getSession(workerSessionId);
-    if (worker.kind !== 'worker' || worker.parentSessionId !== parent.id) {
+    const workerSession = this.runtime.getSession(workerSessionId);
+    if (workerSession.kind !== 'worker' || workerSession.parentSessionId !== parent.id) {
       throw new HttpError(404, 'Worker session does not belong to this orchestrator');
     }
-    const tasks = this.store.listTasks(worker.id);
-    const latestTask = tasks.at(-1) ?? null;
-    const running = tasks.some(item => item.status === 'queued' || item.status === 'running');
-    const worktree = await this.inspectWorktree(worker.cwd).catch(() => null);
-    const summary = latestTask ? this.store.latestAssistantSummaryForTask(worker.id, latestTask.id) : null;
+    const workerSummary = await this.summarizeParallelWorker(workerSession);
+    const { worktree, latestTask, summary } = workerSummary;
 
     const lines = [
-      `来自并行 Worker「${worker.title}」（${worker.id}）的执行汇报：`,
-      `- 工作树路径：${worker.cwd}`,
+      `来自并行 Worker「${workerSession.title}」（${workerSession.id}）的执行汇报：`,
+      `- 工作树路径：${workerSession.cwd}`,
       `- 分支：${worktree?.branch ?? '未知'}`,
       `- 任务状态：${latestTask?.status ?? 'idle'}`,
       `- 改动文件数：${worktree?.dirtyFileCount ?? 0}，领先基准提交：${worktree?.ahead ?? 0}`,
@@ -1456,7 +1450,7 @@ export class WorktreeService {
     }
 
     return {
-      worker: { session: worker, worktree, latestTask, running, summary },
+      worker: workerSummary,
       diffStat: {
         dirtyFileCount: worktree?.dirtyFileCount ?? 0,
         ahead: worktree?.ahead ?? 0,
@@ -1464,6 +1458,25 @@ export class WorktreeService {
       },
       reportText,
       ...(handoffTask ? { handoffTask } : {}),
+    };
+  }
+
+  private parseSpawnWorkerArgs(
+    record: Record<string, unknown>,
+    clientId: string,
+    missingPromptMessage: string,
+  ): SpawnWorktreeWorkerInput {
+    const prompt = typeof record.prompt === 'string' ? record.prompt.trim() : '';
+    if (!prompt) throw new HttpError(400, missingPromptMessage);
+    return {
+      title: typeof record.title === 'string' ? record.title : undefined,
+      prompt,
+      clientId,
+      worktreeMode: record.worktreeMode === 'reuse' ? 'reuse' : 'create',
+      baseRef: typeof record.baseRef === 'string' ? record.baseRef : undefined,
+      branchName: typeof record.branchName === 'string' ? record.branchName : undefined,
+      worktreePath: typeof record.worktreePath === 'string' ? record.worktreePath : undefined,
+      reusePath: typeof record.reusePath === 'string' ? record.reusePath : undefined,
     };
   }
 
@@ -1479,38 +1492,22 @@ export class WorktreeService {
       return { workers: await this.listParallelWorkers(context.callerSessionId) };
     }
     if (action === 'spawn') {
-      const prompt = typeof rawArgs.prompt === 'string' ? rawArgs.prompt.trim() : '';
-      if (!prompt) throw new HttpError(400, 'prompt is required for spawn');
-      return this.spawnParallelWorker(context.callerSessionId, {
-        title: typeof rawArgs.title === 'string' ? rawArgs.title : undefined,
-        prompt,
-        clientId: context.clientId,
-        worktreeMode: rawArgs.worktreeMode === 'reuse' ? 'reuse' : 'create',
-        baseRef: typeof rawArgs.baseRef === 'string' ? rawArgs.baseRef : undefined,
-        branchName: typeof rawArgs.branchName === 'string' ? rawArgs.branchName : undefined,
-        worktreePath: typeof rawArgs.worktreePath === 'string' ? rawArgs.worktreePath : undefined,
-        reusePath: typeof rawArgs.reusePath === 'string' ? rawArgs.reusePath : undefined,
-      });
+      return this.spawnParallelWorker(
+        context.callerSessionId,
+        this.parseSpawnWorkerArgs(rawArgs, context.clientId, 'prompt is required for spawn'),
+      );
     }
     if (action === 'spawn_batch') {
       const items = Array.isArray(rawArgs.workers) ? rawArgs.workers : [];
       if (items.length === 0 || items.length > 16) {
         throw new HttpError(400, 'workers must be an array of 1 to 16 worker definitions');
       }
-      const spawned = await Promise.all(items.map(async (item) => {
+      const spawned = await Promise.all(items.map((item) => {
         const record = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
-        const prompt = typeof record.prompt === 'string' ? record.prompt.trim() : '';
-        if (!prompt) throw new HttpError(400, 'Each worker in spawn_batch requires a prompt');
-        return this.spawnParallelWorker(context.callerSessionId, {
-          title: typeof record.title === 'string' ? record.title : undefined,
-          prompt,
-          clientId: context.clientId,
-          worktreeMode: record.worktreeMode === 'reuse' ? 'reuse' : 'create',
-          baseRef: typeof record.baseRef === 'string' ? record.baseRef : undefined,
-          branchName: typeof record.branchName === 'string' ? record.branchName : undefined,
-          worktreePath: typeof record.worktreePath === 'string' ? record.worktreePath : undefined,
-          reusePath: typeof record.reusePath === 'string' ? record.reusePath : undefined,
-        });
+        return this.spawnParallelWorker(
+          context.callerSessionId,
+          this.parseSpawnWorkerArgs(record, context.clientId, 'Each worker in spawn_batch requires a prompt'),
+        );
       }));
       return { workers: spawned };
     }

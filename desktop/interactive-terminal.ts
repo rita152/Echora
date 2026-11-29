@@ -2,7 +2,7 @@ import { realpath, stat } from 'node:fs/promises';
 import { spawn, type IPty } from 'node-pty';
 import type { TerminalViewEvent } from './contracts.js';
 
-export interface OpenTerminalInput { id: string; sessionId: string; cwd: string; cols: number; rows: number }
+interface OpenTerminalInput { id: string; sessionId: string; cwd: string; cols: number; rows: number }
 interface TerminalProcess { process: IPty; output: string[]; outputLength: number; running: boolean; sessionId: string }
 
 export class InteractiveTerminals {

@@ -3,11 +3,13 @@ import type {
   AccountSnapshot,
   BoardAttentionReason,
   BoardColumn,
+  BoardGitHubSource,
+  BoardGitHubSyncResponse,
   BoardItemRecord,
   BoardItemSnapshot,
   BoardPriority,
+  BoardQueueRunNextResult,
   BoardStreamEvent,
-  CheckoutPullRequestWorktreeResult,
   CreatePullRequestResult,
   CustomExtensionItem,
   CustomMcpExposure,
@@ -23,26 +25,19 @@ import type {
   GitHubCheck,
   GitHubComment,
   GitHubHostAccount,
-  GitHubInboxItem,
-  GitHubInboxList,
   GitHubIssueDetail,
   GitHubLifecycleItem,
   GitHubLifecycleStage,
   GitHubTransportPreference,
-  ImageAnnotation,
   ImageAssetDetail,
   ImageAssetSummary,
-  ImageComment,
   ImageDeviceMetadata,
-  ImagePoint,
   ImageSourceMetadata,
   ModelSelection,
   PiThinkingLevel,
-  PullRequestAction,
   PullRequestDetail,
   PullRequestDiff,
   PullRequestMergeMethod,
-  PullRequestReviewEvent,
   ScheduleRule,
   ScheduleStreamEvent,
   ScheduledNotificationRecord,
@@ -54,7 +49,6 @@ import type {
   SessionEnvironmentSnapshot,
   SessionImagesSnapshot,
   SessionRecord,
-  SlashCommandCatalog,
   SlashCommandEntry,
   SlashCommandSkill,
   TaskRecord,
@@ -70,23 +64,14 @@ import type {
   WorktreeRefsSnapshot,
   WorktreeRemoveResult,
   WorktreeSummary,
-  WorktreeSyncExportPayload,
-  WorktreeSyncImportResult,
   WorktreeSyncRecord,
   WorktreeSyncStrategy,
-  WorktreeVerificationResult,
   ParallelWorkerSummary,
   ProviderCatalogEntry,
   RemoteDeviceSummary,
   UsageAgentRole,
-  UsageClientBreakdown,
-  UsageDeviceBreakdown,
-  UsageDeviceFetchStatus,
   UsageReport,
   UsageReportQuery,
-  UsageRoleBreakdown,
-  UsageSessionBreakdown,
-  UsageSummary,
 } from '../src/domain.js';
 import type { ConversationHistory } from '../src/conversation.js';
 
@@ -95,11 +80,12 @@ export type {
   AccountSnapshot,
   BoardAttentionReason,
   BoardColumn,
+  BoardGitHubSource,
+  BoardGitHubSyncResponse,
   BoardItemRecord,
   BoardItemSnapshot,
   BoardPriority,
-  BoardStreamEvent,
-  CheckoutPullRequestWorktreeResult,
+  BoardQueueRunNextResult,
   CreatePullRequestResult,
   CustomExtensionItem,
   CustomMcpExposure,
@@ -114,26 +100,18 @@ export type {
   GitHubCheck,
   GitHubComment,
   GitHubHostAccount,
-  GitHubInboxItem,
-  GitHubInboxList,
   GitHubIssueDetail,
   GitHubLifecycleItem,
   GitHubLifecycleStage,
   GitHubTransportPreference,
-  ImageAnnotation,
   ImageAssetDetail,
   ImageAssetSummary,
-  ImageComment,
   ImageDeviceMetadata,
-  ImagePoint,
   ImageSourceMetadata,
-  PullRequestAction,
   PullRequestDetail,
   PullRequestDiff,
   PullRequestMergeMethod,
-  PullRequestReviewEvent,
   ScheduleRule,
-  ScheduleStreamEvent,
   ScheduledNotificationRecord,
   ScheduledRunStatus,
   ScheduledTaskMode,
@@ -143,7 +121,6 @@ export type {
   SessionEnvironmentSnapshot,
   SessionImagesSnapshot,
   SessionRecord,
-  SlashCommandCatalog,
   SlashCommandEntry,
   SlashCommandSkill,
   TaskRecord,
@@ -159,23 +136,14 @@ export type {
   WorktreeRefsSnapshot,
   WorktreeRemoveResult,
   WorktreeSummary,
-  WorktreeSyncExportPayload,
-  WorktreeSyncImportResult,
   WorktreeSyncRecord,
   WorktreeSyncStrategy,
-  WorktreeVerificationResult,
   ParallelWorkerSummary,
   ProviderCatalogEntry,
   RemoteDeviceSummary,
   UsageAgentRole,
-  UsageClientBreakdown,
-  UsageDeviceBreakdown,
-  UsageDeviceFetchStatus,
   UsageReport,
   UsageReportQuery,
-  UsageRoleBreakdown,
-  UsageSessionBreakdown,
-  UsageSummary,
 };
 
 export interface DeviceAccountSnapshotResult {
@@ -291,7 +259,7 @@ export type TerminalViewEvent =
   | { id: string; data: string }
   | { id: string; exitCode: number };
 
-export interface TerminalSnapshot {
+interface TerminalSnapshot {
   output: string;
   running: boolean;
 }
@@ -304,12 +272,12 @@ export interface PrepareProjectSourcesInput {
   paths: string[];
   createDefault: boolean;
 }
-export interface TaskWorkspace {
+interface TaskWorkspace {
   cwd: string;
   branch: string | null;
 }
 
-export interface TaskWorkspaceOptions {
+interface TaskWorkspaceOptions {
   baseRef?: string;
   branchName?: string;
   worktreePath?: string;
@@ -319,7 +287,7 @@ export interface TaskWorkspaceOptions {
   projectId?: string | null;
 }
 
-export interface RegisterRemoteDeviceInput {
+interface RegisterRemoteDeviceInput {
   id?: string;
   name: string;
   url: string;
@@ -440,7 +408,6 @@ export interface DesktopBridge {
   listExternalEditors(): Promise<ExternalEditorApp[]>;
   openInEditor(path: string, editorId: string): Promise<void>;
   listLocalServers(): Promise<LocalServerEntry[]>;
-  listGitHubInbox(path: string): Promise<GitHubInboxList>;
   prepareTaskWorkspace(
     path: string,
     environment: 'local' | 'worktree',
@@ -456,40 +423,6 @@ export interface DesktopBridge {
   getPullRequest(path: string, number: number): Promise<PullRequestDetail>;
   getPullRequestDiff(path: string, number: number): Promise<PullRequestDiff>;
   getGitHubIssue(path: string, number: number): Promise<GitHubIssueDetail>;
-  applyPullRequestAction(
-    path: string,
-    number: number,
-    action: PullRequestAction,
-    method?: PullRequestMergeMethod,
-  ): Promise<void>;
-  addGitHubItemComment(
-    path: string,
-    kind: 'pullRequest' | 'issue',
-    number: number,
-    body: string,
-  ): Promise<void>;
-  submitPullRequestReview(
-    path: string,
-    number: number,
-    event: PullRequestReviewEvent,
-    body?: string,
-  ): Promise<void>;
-  replyToGitHubReviewComment(
-    path: string,
-    number: number,
-    commentId: string,
-    body: string,
-  ): Promise<void>;
-  setPullRequestReviewThreadResolved(
-    path: string,
-    threadId: string,
-    resolved: boolean,
-  ): Promise<void>;
-  requestGitHubReviewers(
-    path: string,
-    number: number,
-    reviewers: readonly string[],
-  ): Promise<void>;
   openExternal(url: string): Promise<void>;
   openPath(path: string): Promise<void>;
   openInTerminal(path: string): Promise<void>;

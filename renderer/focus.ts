@@ -46,7 +46,7 @@ export function moveMenuFocus(items: readonly HTMLElement[], key: string): boole
     : key === 'End'
       ? items.length - 1
       : (current + (key === 'ArrowUp' ? -1 : 1) + items.length) % items.length;
-  items[next]?.focus();
+  items[next]!.focus();
   return true;
 }
 

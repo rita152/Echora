@@ -605,14 +605,12 @@ function parseCompoundDurationSeconds(text: string): number | null {
   const regex = /(\d+(?:\.\d+)?)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|wks?|w|秒钟?|分钟?|小时|钟头|天|日|周|星期)/gi;
   let total = 0;
   let matched = false;
-  let consumed = '';
   let match: RegExpExecArray | null;
   while ((match = regex.exec(trimmed)) !== null) {
     const amount = Number(match[1]);
     const factor = unitToSeconds(match[2]!);
     if (!Number.isFinite(amount) || amount <= 0 || factor === null) return null;
     total += amount * factor;
-    consumed += match[0];
     matched = true;
   }
   if (!matched) return null;
@@ -665,6 +663,143 @@ function parseEnglishWeekdays(raw: string): number[] | null {
   return days.size > 0 ? [...days].sort((a, b) => a - b) : null;
 }
 
+function parseNaturalScheduleRule(raw: string, tz: string, now: Date): ScheduleRule | null {
+  // 1. Direct cron alias or 5-field cron expression
+  if (/^@(?:yearly|annually|monthly|weekly|daily|midnight|hourly)$/i.test(raw)
+    || /^[\d*,/-]+(?:\s+[\d*,/-a-zA-Z]+){4}$/.test(raw)) {
+    try {
+      parseCronExpression(raw);
+      return { kind: 'cron', expression: raw };
+    } catch {
+      // Fall through to natural language parsing
+    }
+  }
+
+  // 2. Explicit ISO datetime with offset or Z (e.g. 2026-12-01T09:00:00+08:00)
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw)) {
+    const ms = Date.parse(raw);
+    if (!Number.isNaN(ms)) return { kind: 'once', runAt: new Date(ms).toISOString() };
+  }
+
+  // 3. Civil date + time in target timezone: "2026-12-01 09:30" or "2026/12/01 09:30:00"
+  const civil = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(raw);
+  if (civil) {
+    const year = Number(civil[1]);
+    const month = Number(civil[2]);
+    const day = Number(civil[3]);
+    const hour = civil[4] !== undefined ? Number(civil[4]) : 9;
+    const minute = civil[5] !== undefined ? Number(civil[5]) : 0;
+    const second = civil[6] !== undefined ? Number(civil[6]) : 0;
+    if (month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth(year, month) && hour <= 23 && minute <= 59 && second <= 59) {
+      return { kind: 'once', runAt: zonedWallTimeToUtc(year, month, day, hour, minute, second, tz).toISOString() };
+    }
+  }
+
+  // 4. Delay expressions (Chinese: "10分钟后", "半小时后", "1小时30分钟后"; English: "in 10 minutes", "after 30s")
+  const durationCandidate = /^(.+?)\s*(?:之?后|以后)$/.exec(raw)?.[1] ?? /^(?:in|after)\s+(.+)$/i.exec(raw)?.[1];
+  if (durationCandidate) {
+    const seconds = parseCompoundDurationSeconds(durationCandidate);
+    if (seconds !== null) {
+      return { kind: 'delay', delaySeconds: seconds, runAt: new Date(now.getTime() + seconds * 1000).toISOString() };
+    }
+  }
+
+  // 5. Relative day + time (Chinese: 今天/明天/后天; English: today/tomorrow)
+  const relDay = /^(今天|今日|明天|明日|后天)\s*(.+)$/.exec(raw) ?? /^(today|tomorrow)\s+(?:at\s+)?(.+)$/i.exec(raw);
+  if (relDay) {
+    const tod = parseTimeOfDay(relDay[2]!);
+    if (tod) {
+      const dayWord = relDay[1]!.toLowerCase();
+      const offsetDays = dayWord === '明天' || dayWord === '明日' || dayWord === 'tomorrow' ? 1 : dayWord === '后天' ? 2 : 0;
+      const p = getZonedParts(now, tz);
+      const civilDate = new Date(Date.UTC(p.year, p.month - 1, p.day + offsetDays));
+      const utc = zonedWallTimeToUtc(
+        civilDate.getUTCFullYear(),
+        civilDate.getUTCMonth() + 1,
+        civilDate.getUTCDate(),
+        tod.hour,
+        tod.minute,
+        0,
+        tz,
+      );
+      return { kind: 'once', runAt: utc.toISOString() };
+    }
+  }
+
+  // 6. Weekly (Chinese & English): 工作日 / 周末 / 每周一、三、五 / every monday / weekdays / weekends
+  const zhWorkday = /^每?(?:个)?(工作日|周末)\s*(.+)$/.exec(raw);
+  if (zhWorkday) {
+    const tod = parseTimeOfDay(zhWorkday[2]!);
+    if (tod) {
+      return { kind: 'weekly', daysOfWeek: zhWorkday[1] === '工作日' ? [1, 2, 3, 4, 5] : [0, 6], hour: tod.hour, minute: tod.minute };
+    }
+  }
+  const zhWeekly = /^每(?:周|星期|礼拜)\s*([一二三四五六日天1-6、,，\s和与周星期礼拜]+?)\s+(.+)$/.exec(raw)
+    ?? /^每(?:周|星期|礼拜)([一二三四五六日天1-6])(?:[、,，]([一二三四五六日天1-6]))*\s*(.+)$/.exec(raw);
+  if (zhWeekly) {
+    const timeCandidate = zhWeekly[zhWeekly.length - 1]!;
+    const tod = parseTimeOfDay(timeCandidate);
+    const dayText = raw.slice(0, raw.length - timeCandidate.length).replace(/^每/, '').trim();
+    const days = tod ? parseChineseWeekdays(dayText) : null;
+    if (tod && days) return { kind: 'weekly', daysOfWeek: days, hour: tod.hour, minute: tod.minute };
+  }
+  const enWorkday = /^(?:every\s+)?(weekdays?|weekends?)\s+(?:at\s+)?(.+)$/i.exec(raw);
+  if (enWorkday) {
+    const tod = parseTimeOfDay(enWorkday[2]!);
+    if (tod) {
+      const daysOfWeek = enWorkday[1]!.toLowerCase().startsWith('weekday') ? [1, 2, 3, 4, 5] : [0, 6];
+      return { kind: 'weekly', daysOfWeek, hour: tod.hour, minute: tod.minute };
+    }
+  }
+  const enWeekly = /^(?:every|weekly\s+on)\s+([a-z,\s]+?)\s+(?:at\s+)?(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)$/i.exec(raw);
+  if (enWeekly) {
+    const days = parseEnglishWeekdays(enWeekly[1]!);
+    const tod = parseTimeOfDay(enWeekly[2]!);
+    if (days && tod) return { kind: 'weekly', daysOfWeek: days, hour: tod.hour, minute: tod.minute };
+  }
+
+  // 7. Monthly (Chinese & English): 每月15号 09:00, 每月最后一天 23:00, monthly on the 1st at 09:00
+  const zhMonthly = /^每月(?:第)?\s*(最后一天|\d{1,2}\s*[号日]?)\s*(.+)$/.exec(raw);
+  if (zhMonthly) {
+    const dayPart = zhMonthly[1]!.trim();
+    const tod = parseTimeOfDay(zhMonthly[2]!);
+    if (tod) {
+      const dayOfMonth = dayPart === '最后一天' ? 31 : Number(dayPart.replace(/[号日]/g, ''));
+      if (dayOfMonth >= 1 && dayOfMonth <= 31) return { kind: 'monthly', dayOfMonth, hour: tod.hour, minute: tod.minute };
+    }
+  }
+  const enMonthly = /^(?:every\s+month|monthly)\s+(?:on\s+)?(?:the\s+|day\s+)?(\d{1,2})(?:st|nd|rd|th)?\s+(?:at\s+)?(.+)$/i.exec(raw);
+  if (enMonthly) {
+    const dayOfMonth = Number(enMonthly[1]);
+    const tod = parseTimeOfDay(enMonthly[2]!);
+    if (dayOfMonth >= 1 && dayOfMonth <= 31 && tod) return { kind: 'monthly', dayOfMonth, hour: tod.hour, minute: tod.minute };
+  }
+
+  // 8. Daily (Chinese & English): 每天 09:00, 每日早上9点, every day at 09:00, daily at 9am
+  const dailyCandidate = /^(?:每天|每日)\s*(.+)$/.exec(raw)?.[1] ?? /^(?:every\s+day|daily)\s+(?:at\s+)?(.+)$/i.exec(raw)?.[1];
+  if (dailyCandidate) {
+    const tod = parseTimeOfDay(dailyCandidate);
+    if (tod) return { kind: 'daily', hour: tod.hour, minute: tod.minute };
+  }
+
+  // 9. Fixed interval (Chinese & English): 每5分钟, 每隔2小时, every 15 minutes, every 30s
+  const intervalCandidate = /^每隔?\s*(.+)$/.exec(raw)?.[1] ?? /^every\s+(.+)$/i.exec(raw)?.[1];
+  if (intervalCandidate) {
+    // Handle bare unit like "每小时" / "每分钟" / "every hour" / "every minute"
+    const bareNormalized = intervalCandidate
+      .replace(/^(?:小时|钟头)$/, '1小时')
+      .replace(/^分钟$/, '1分钟')
+      .replace(/^秒钟?$/, '1秒')
+      .replace(/^hour$/i, '1 hour')
+      .replace(/^minute$/i, '1 minute')
+      .replace(/^second$/i, '1 second');
+    const seconds = parseCompoundDurationSeconds(bareNormalized);
+    if (seconds !== null) return { kind: 'interval', intervalSeconds: seconds };
+  }
+
+  return null;
+}
+
 export function parseNaturalSchedule(
   input: string,
   timeZone?: string | null,
@@ -676,195 +811,7 @@ export function parseNaturalSchedule(
     throw new Error('Schedule expression cannot be empty');
   }
 
-  let rule: ScheduleRule | null = null;
-
-  // 1. Direct cron alias or 5-field cron expression
-  if (/^@(?:yearly|annually|monthly|weekly|daily|midnight|hourly)$/i.test(raw)
-    || /^[\d*,/-]+(?:\s+[\d*,/-a-zA-Z]+){4}$/.test(raw)) {
-    try {
-      parseCronExpression(raw);
-      rule = { kind: 'cron', expression: raw };
-    } catch {
-      // Fall through to natural language parsing
-    }
-  }
-
-  // 2. Explicit ISO datetime with offset or Z (e.g. 2026-12-01T09:00:00+08:00)
-  if (!rule && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw)) {
-    const ms = Date.parse(raw);
-    if (!Number.isNaN(ms)) {
-      rule = { kind: 'once', runAt: new Date(ms).toISOString() };
-    }
-  }
-
-  // 3. Civil date + time in target timezone: "2026-12-01 09:30" or "2026/12/01 09:30:00"
-  if (!rule) {
-    const civil = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(raw);
-    if (civil) {
-      const year = Number(civil[1]);
-      const month = Number(civil[2]);
-      const day = Number(civil[3]);
-      const hour = civil[4] !== undefined ? Number(civil[4]) : 9;
-      const minute = civil[5] !== undefined ? Number(civil[5]) : 0;
-      const second = civil[6] !== undefined ? Number(civil[6]) : 0;
-      if (month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth(year, month) && hour <= 23 && minute <= 59 && second <= 59) {
-        const utc = zonedWallTimeToUtc(year, month, day, hour, minute, second, tz);
-        rule = { kind: 'once', runAt: utc.toISOString() };
-      }
-    }
-  }
-
-  // 4. Delay expressions (Chinese: "10分钟后", "半小时后", "1小时30分钟后"; English: "in 10 minutes", "after 30s")
-  if (!rule) {
-    const zhDelay = /^(.+?)\s*(?:之?后|以后)$/.exec(raw);
-    const enDelay = /^(?:in|after)\s+(.+)$/i.exec(raw);
-    const durationCandidate = zhDelay?.[1] ?? enDelay?.[1];
-    if (durationCandidate) {
-      const seconds = parseCompoundDurationSeconds(durationCandidate);
-      if (seconds !== null) {
-        rule = {
-          kind: 'delay',
-          delaySeconds: seconds,
-          runAt: new Date(now.getTime() + seconds * 1000).toISOString(),
-        };
-      }
-    }
-  }
-
-  // 5. Relative day + time (Chinese: 今天/明天/后天; English: today/tomorrow)
-  if (!rule) {
-    const zhDay = /^(今天|今日|明天|明日|后天)\s*(.+)$/.exec(raw);
-    const enDay = /^(today|tomorrow)\s+(?:at\s+)?(.+)$/i.exec(raw);
-    if (zhDay || enDay) {
-      const dayWord = (zhDay?.[1] ?? enDay?.[1] ?? '').toLowerCase();
-      const timeStr = zhDay?.[2] ?? enDay?.[2] ?? '';
-      const tod = parseTimeOfDay(timeStr);
-      if (tod) {
-        const offsetDays = dayWord === '明天' || dayWord === '明日' || dayWord === 'tomorrow'
-          ? 1
-          : dayWord === '后天'
-            ? 2
-            : 0;
-        const p = getZonedParts(now, tz);
-        const civil = new Date(Date.UTC(p.year, p.month - 1, p.day + offsetDays));
-        const utc = zonedWallTimeToUtc(
-          civil.getUTCFullYear(),
-          civil.getUTCMonth() + 1,
-          civil.getUTCDate(),
-          tod.hour,
-          tod.minute,
-          0,
-          tz,
-        );
-        rule = { kind: 'once', runAt: utc.toISOString() };
-      }
-    }
-  }
-
-  // 6. Weekly (Chinese & English): 工作日 / 周末 / 每周一、三、五 / every monday / weekdays / weekends
-  if (!rule) {
-    const zhWorkday = /^每?(?:个)?(工作日|周末)\s*(.+)$/.exec(raw);
-    if (zhWorkday) {
-      const tod = parseTimeOfDay(zhWorkday[2]!);
-      if (tod) {
-        const daysOfWeek = zhWorkday[1] === '工作日' ? [1, 2, 3, 4, 5] : [0, 6];
-        rule = { kind: 'weekly', daysOfWeek, hour: tod.hour, minute: tod.minute };
-      }
-    }
-  }
-  if (!rule) {
-    const zhWeekly = /^每(?:周|星期|礼拜)\s*([一二三四五六日天1-6、,，\s和与周星期礼拜]+?)\s+(.+)$/.exec(raw)
-      ?? /^每(?:周|星期|礼拜)([一二三四五六日天1-6])(?:[、,，]([一二三四五六日天1-6]))*\s*(.+)$/.exec(raw);
-    if (zhWeekly) {
-      const timeCandidate = zhWeekly[zhWeekly.length - 1]!;
-      const tod = parseTimeOfDay(timeCandidate);
-      const dayText = raw.slice(0, raw.length - timeCandidate.length).replace(/^每/, '').trim();
-      const days = tod ? parseChineseWeekdays(dayText) : null;
-      if (tod && days) {
-        rule = { kind: 'weekly', daysOfWeek: days, hour: tod.hour, minute: tod.minute };
-      }
-    }
-  }
-  if (!rule) {
-    const enWorkday = /^(?:every\s+)?(weekdays?|weekends?)\s+(?:at\s+)?(.+)$/i.exec(raw);
-    if (enWorkday) {
-      const tod = parseTimeOfDay(enWorkday[2]!);
-      if (tod) {
-        const daysOfWeek = enWorkday[1]!.toLowerCase().startsWith('weekday') ? [1, 2, 3, 4, 5] : [0, 6];
-        rule = { kind: 'weekly', daysOfWeek, hour: tod.hour, minute: tod.minute };
-      }
-    }
-  }
-  if (!rule) {
-    const enWeekly = /^(?:every|weekly\s+on)\s+([a-z,\s]+?)\s+(?:at\s+)?(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)$/i.exec(raw);
-    if (enWeekly) {
-      const days = parseEnglishWeekdays(enWeekly[1]!);
-      const tod = parseTimeOfDay(enWeekly[2]!);
-      if (days && tod) {
-        rule = { kind: 'weekly', daysOfWeek: days, hour: tod.hour, minute: tod.minute };
-      }
-    }
-  }
-
-  // 7. Monthly (Chinese & English): 每月15号 09:00, 每月最后一天 23:00, monthly on the 1st at 09:00
-  if (!rule) {
-    const zhMonthly = /^每月(?:第)?\s*(最后一天|\d{1,2}\s*[号日]?)\s*(.+)$/.exec(raw);
-    if (zhMonthly) {
-      const dayPart = zhMonthly[1]!.trim();
-      const tod = parseTimeOfDay(zhMonthly[2]!);
-      if (tod) {
-        const dayOfMonth = dayPart === '最后一天' ? 31 : Number(dayPart.replace(/[号日]/g, ''));
-        if (dayOfMonth >= 1 && dayOfMonth <= 31) {
-          rule = { kind: 'monthly', dayOfMonth, hour: tod.hour, minute: tod.minute };
-        }
-      }
-    }
-  }
-  if (!rule) {
-    const enMonthly = /^(?:every\s+month|monthly)\s+(?:on\s+)?(?:the\s+|day\s+)?(\d{1,2})(?:st|nd|rd|th)?\s+(?:at\s+)?(.+)$/i.exec(raw);
-    if (enMonthly) {
-      const dayOfMonth = Number(enMonthly[1]);
-      const tod = parseTimeOfDay(enMonthly[2]!);
-      if (dayOfMonth >= 1 && dayOfMonth <= 31 && tod) {
-        rule = { kind: 'monthly', dayOfMonth, hour: tod.hour, minute: tod.minute };
-      }
-    }
-  }
-
-  // 8. Daily (Chinese & English): 每天 09:00, 每日早上9点, every day at 09:00, daily at 9am
-  if (!rule) {
-    const zhDaily = /^(?:每天|每日)\s*(.+)$/.exec(raw);
-    const enDaily = /^(?:every\s+day|daily)\s+(?:at\s+)?(.+)$/i.exec(raw);
-    const timeCandidate = zhDaily?.[1] ?? enDaily?.[1];
-    if (timeCandidate) {
-      const tod = parseTimeOfDay(timeCandidate);
-      if (tod) {
-        rule = { kind: 'daily', hour: tod.hour, minute: tod.minute };
-      }
-    }
-  }
-
-  // 9. Fixed interval (Chinese & English): 每5分钟, 每隔2小时, every 15 minutes, every 30s
-  if (!rule) {
-    const zhInterval = /^每隔?\s*(.+)$/.exec(raw);
-    const enInterval = /^every\s+(.+)$/i.exec(raw);
-    const intervalCandidate = zhInterval?.[1] ?? enInterval?.[1];
-    if (intervalCandidate) {
-      // Handle bare unit like "每小时" / "每分钟" / "every hour" / "every minute"
-      const bareNormalized = intervalCandidate
-        .replace(/^(?:小时|钟头)$/, '1小时')
-        .replace(/^分钟$/, '1分钟')
-        .replace(/^秒钟?$/, '1秒')
-        .replace(/^hour$/i, '1 hour')
-        .replace(/^minute$/i, '1 minute')
-        .replace(/^second$/i, '1 second');
-      const seconds = parseCompoundDurationSeconds(bareNormalized);
-      if (seconds !== null) {
-        rule = { kind: 'interval', intervalSeconds: seconds };
-      }
-    }
-  }
-
+  const rule = parseNaturalScheduleRule(raw, tz, now);
   if (!rule) {
     throw new Error(
       `无法解析定时规则 "${raw}"。示例："5分钟后"、"每天 09:00"、"每周一、三、五 10:00"、"每月1号 09:00"、"每15分钟"、"every day at 09:00"、"in 30 minutes" 或 5 段 Cron（如 "0 9 * * 1-5"）。`,

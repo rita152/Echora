@@ -2,9 +2,6 @@ import type {
   BoardAttentionReason,
   BoardColumn,
   BoardItemSnapshot,
-  BoardPriority,
-  ScheduledNotificationRecord,
-  ScheduledTaskRecord,
   TaskSummary,
   WorktreeSummary,
 } from '../../desktop/contracts.js';
@@ -15,20 +12,24 @@ export { deriveBoardLifecycle };
 
 const BOARD_PREFERENCES_STORAGE_KEY = 'echora.board.preferences.v1';
 
-export type BoardLens = 'kanban' | 'list' | 'review' | 'worktrees' | 'scheduled';
-export type BoardMode = 'attention' | 'classic';
-export type BoardGlobalLayout = 'status' | 'projects';
-export type BoardQuickFilter = 'all' | 'needs_you' | 'active';
-export type BoardInspectorTab = 'overview' | 'changes' | 'execution' | 'timeline';
+type BoardLens = 'review' | 'worktrees' | 'scheduled';
 
-export interface CodeReviewChatHandoff {
-  projectId: string | null;
-  projectPath?: string;
-  repository: string;
-  title: string;
-  text: string;
-  issue?: { number: number; title: string; url: string };
-  pullRequest?: { number: number; title: string; url: string; headRefName: string; baseRefName: string };
+interface ItemGitHubRef {
+  kind: 'issue' | 'pull_request';
+  number: number;
+  state: string;
+  url: string;
+  repoLabel: string;
+  labels?: string[];
+  draft?: boolean;
+  mergeable?: string | null;
+  ciState?: string | null;
+}
+
+interface BoardQueueProjection {
+  queue: BoardItemSnapshot[];
+  active: BoardItemSnapshot[];
+  done: BoardItemSnapshot[];
 }
 
 export interface BoardRouteTarget {
@@ -38,50 +39,17 @@ export interface BoardRouteTarget {
   scheduleId?: string | null;
 }
 
-export interface BoardPreferences {
+interface BoardPreferences {
   version: 1;
-  lens: BoardLens;
-  boardMode: BoardMode;
-  globalLayout: BoardGlobalLayout;
   activeProjectId: string | null;
-  deviceFilter: string; // 'all' or deviceId
-  quickFilter: BoardQuickFilter;
-  needsReviewOnly: boolean;
-  doneExpanded: boolean;
-  revealReviewFold: boolean;
-  searchQuery: string;
 }
 
-export const BOARD_COLUMN_ORDER: readonly BoardColumn[] = [
-  'draft',
-  'in_progress',
-  'needs_attention',
-  'in_review',
-  'done',
-];
-
 export const BOARD_COLUMN_LABELS: Record<BoardColumn, string> = {
-  draft: '待办 / 草稿',
+  draft: '待执行队列',
   in_progress: '执行中',
-  needs_attention: '待介入',
-  in_review: '待审查',
+  needs_attention: '需要处理',
+  in_review: '待确认',
   done: '已完成',
-};
-
-export const BOARD_PRIORITY_LABELS: Record<BoardPriority, string> = {
-  none: '无优先级',
-  low: '低',
-  medium: '中',
-  high: '高',
-  urgent: '紧急',
-};
-
-const BOARD_PRIORITY_RANKS: Record<BoardPriority, number> = {
-  none: 0,
-  low: 1,
-  medium: 2,
-  high: 3,
-  urgent: 4,
 };
 
 export const BOARD_ATTENTION_LABELS: Record<BoardAttentionReason, string> = {
@@ -91,75 +59,25 @@ export const BOARD_ATTENTION_LABELS: Record<BoardAttentionReason, string> = {
   ci_failed: 'CI 失败',
   changes_requested: '需修改',
   verify_failed: '校验失败',
-  unseen_review: '待审阅',
+  unseen_review: '待确认',
 };
-
-export const BOARD_INSPECTOR_TABS: ReadonlyArray<{ id: BoardInspectorTab; label: string }> = [
-  { id: 'overview', label: '概览' },
-  { id: 'changes', label: '代码变更' },
-  { id: 'execution', label: '并行与同步' },
-  { id: 'timeline', label: '动态' },
-];
-
-function defaultBoardPreferences(initialProjectId: string | null = null): BoardPreferences {
-  return {
-    version: 1,
-    lens: 'kanban',
-    boardMode: 'attention',
-    globalLayout: 'status',
-    activeProjectId: initialProjectId,
-    deviceFilter: 'all',
-    quickFilter: 'all',
-    needsReviewOnly: false,
-    doneExpanded: false,
-    revealReviewFold: false,
-    searchQuery: '',
-  };
-}
 
 export function readBoardPreferences(
   storage: Pick<Storage, 'getItem'>,
   initialProjectId: string | null = null,
 ): BoardPreferences {
-  const fallback = defaultBoardPreferences(initialProjectId);
   try {
     const raw = storage.getItem(BOARD_PREFERENCES_STORAGE_KEY);
-    if (!raw) return fallback;
+    if (!raw) return { version: 1, activeProjectId: initialProjectId };
     const parsed = JSON.parse(raw) as Partial<BoardPreferences>;
-    const lens: BoardLens =
-      parsed.lens === 'kanban'
-      || parsed.lens === 'list'
-      || parsed.lens === 'review'
-      || parsed.lens === 'worktrees'
-      || parsed.lens === 'scheduled'
-        ? parsed.lens
-        : fallback.lens;
-    const boardMode: BoardMode = parsed.boardMode === 'classic' ? 'classic' : 'attention';
-    const globalLayout: BoardGlobalLayout = parsed.globalLayout === 'projects' ? 'projects' : 'status';
-    const quickFilter: BoardQuickFilter =
-      parsed.quickFilter === 'needs_you'
-      || parsed.quickFilter === 'active'
-        ? parsed.quickFilter
-        : 'all';
     return {
       version: 1,
-      lens,
-      boardMode,
-      globalLayout,
       activeProjectId: typeof parsed.activeProjectId === 'string'
         ? parsed.activeProjectId
-        : (initialProjectId ?? null),
-      deviceFilter: typeof parsed.deviceFilter === 'string' && parsed.deviceFilter
-        ? parsed.deviceFilter
-        : 'all',
-      quickFilter,
-      needsReviewOnly: Boolean(parsed.needsReviewOnly),
-      doneExpanded: Boolean(parsed.doneExpanded),
-      revealReviewFold: Boolean(parsed.revealReviewFold),
-      searchQuery: typeof parsed.searchQuery === 'string' ? parsed.searchQuery : '',
+        : initialProjectId,
     };
   } catch {
-    return fallback;
+    return { version: 1, activeProjectId: initialProjectId };
   }
 }
 
@@ -222,6 +140,163 @@ export function resolveWorktreeProjectId(
   );
 }
 
+export function getItemGitHubRef(item: BoardItemSnapshot): ItemGitHubRef | null {
+  const source = item.githubSource ?? null;
+  const link = item.githubLink;
+
+  const checks = link?.checksSummary ?? null;
+  const ciState = checks
+    ? checks.failure > 0
+      ? 'failure'
+      : checks.pending > 0
+        ? 'pending'
+        : checks.total > 0 && checks.success === checks.total
+          ? 'success'
+          : null
+    : null;
+
+  if (link?.prNumber != null) {
+    const repoLabel = link.repository || (source ? `${source.owner}/${source.repo}` : '');
+    return {
+      kind: 'pull_request',
+      number: link.prNumber,
+      state: (link.prState ?? source?.state ?? 'open').toLowerCase(),
+      url: link.prUrl ?? source?.url ?? '',
+      repoLabel,
+      labels: source?.labels,
+      draft: source?.draft,
+      mergeable: link.prMergeable ?? null,
+      ciState,
+    };
+  }
+
+  if (source) {
+    return {
+      kind: source.kind,
+      number: source.number,
+      state: source.state.toLowerCase(),
+      url: source.url,
+      repoLabel: `${source.owner}/${source.repo}`,
+      labels: source.labels,
+      draft: source.draft,
+      mergeable: link?.prMergeable ?? null,
+      ciState,
+    };
+  }
+
+  if (link?.issueNumber != null) {
+    return {
+      kind: 'issue',
+      number: link.issueNumber,
+      state: 'open',
+      url: link.issueUrl ?? '',
+      repoLabel: link.repository,
+      mergeable: null,
+      ciState: null,
+    };
+  }
+
+  return null;
+}
+
+export function buildQueueReorderEntries(
+  orderedIds: readonly string[],
+): Array<{ id: string; sortOrder: number }> {
+  return orderedIds.map((id, index) => ({
+    id,
+    sortOrder: (index + 1) * 1000,
+  }));
+}
+
+export function moveIdInQueue(
+  orderedIds: readonly string[],
+  id: string,
+  direction: 'top' | 'up' | 'down',
+): string[] {
+  const index = orderedIds.indexOf(id);
+  if (index < 0) return [...orderedIds];
+  const next = [...orderedIds];
+  if (direction === 'top') {
+    if (index === 0) return next;
+    next.splice(index, 1);
+    next.unshift(id);
+    return next;
+  }
+  const targetIndex = direction === 'up' ? index - 1 : index + 1;
+  if (targetIndex < 0 || targetIndex >= next.length) return next;
+  next.splice(index, 1);
+  next.splice(targetIndex, 0, id);
+  return next;
+}
+
+export function projectTaskQueueColumns(
+  items: readonly BoardItemSnapshot[],
+  searchQuery = '',
+  projects: readonly SidebarProject[] = [],
+): BoardQueueProjection {
+  const query = searchQuery.trim().toLowerCase();
+  const projectNameById = new Map(projects.map(project => [project.id, project.name]));
+
+  const queue: BoardItemSnapshot[] = [];
+  const active: BoardItemSnapshot[] = [];
+  const done: BoardItemSnapshot[] = [];
+
+  for (const item of items) {
+    if (item.archived) continue;
+    if (query) {
+      const gh = getItemGitHubRef(item);
+      const projectId = projects.length > 0 ? resolveItemProjectId(item, projects) : item.projectId;
+      const projectName = projectId ? (projectNameById.get(projectId) ?? '') : '';
+      const haystack = [
+        item.title,
+        item.notes,
+        item.goal ?? '',
+        projectName,
+        item.worktree?.branch ?? '',
+        item.session?.title ?? '',
+        gh ? `#${gh.number}` : '',
+        gh ? `${gh.kind === 'pull_request' ? 'pr' : 'issue'} #${gh.number}` : '',
+        gh?.repoLabel ?? '',
+        ...(gh?.labels ?? []),
+        item.githubLink?.prTitle ?? '',
+        item.githubLink?.issueTitle ?? '',
+      ].join('\n').toLowerCase();
+      if (!haystack.includes(query)) continue;
+    }
+
+    if (item.column === 'draft') {
+      queue.push(item);
+    } else if (item.column === 'needs_attention' || item.column === 'in_progress') {
+      active.push(item);
+    } else {
+      done.push(item);
+    }
+  }
+
+  queue.sort((left, right) => {
+    if (left.sortOrder !== right.sortOrder) return left.sortOrder - right.sortOrder;
+    const createdCmp = left.createdAt.localeCompare(right.createdAt);
+    if (createdCmp !== 0) return createdCmp;
+    return left.id.localeCompare(right.id);
+  });
+
+  active.sort((left, right) => {
+    const leftAttention = left.column === 'needs_attention' ? 0 : 1;
+    const rightAttention = right.column === 'needs_attention' ? 0 : 1;
+    if (leftAttention !== rightAttention) return leftAttention - rightAttention;
+    return right.updatedAt.localeCompare(left.updatedAt);
+  });
+
+  done.sort((left, right) => {
+    const leftReview = left.column === 'in_review' ? 0 : 1;
+    const rightReview = right.column === 'in_review' ? 0 : 1;
+    if (leftReview !== rightReview) return leftReview - rightReview;
+    return right.updatedAt.localeCompare(left.updatedAt);
+  });
+
+  return { queue, active, done };
+}
+
 function isNeedsYouItem(item: Pick<BoardItemSnapshot, 'column' | 'attentionReasons'>): boolean {
   return item.column === 'needs_attention'
     || item.column === 'in_review'
@@ -232,174 +307,51 @@ function isActiveItem(item: Pick<BoardItemSnapshot, 'column' | 'workers'>): bool
   return item.column === 'in_progress' || item.workers.running > 0;
 }
 
-export function filterBoardItems(
-  items: readonly BoardItemSnapshot[],
-  options: {
-    projectId: string | null;
-    deviceId: string;
-    quickFilter: BoardQuickFilter;
-    needsReviewOnly: boolean;
-    searchQuery: string;
-    projects: readonly SidebarProject[];
-  },
-): BoardItemSnapshot[] {
-  const query = options.searchQuery.trim().toLowerCase();
-  return items.filter(item => {
-    if (item.archived) return false;
-    if (options.projectId) {
-      if (resolveItemProjectId(item, options.projects) !== options.projectId) return false;
-    }
-    if (options.deviceId !== 'all') {
-      const itemDeviceId = item.worktree?.device.id ?? item.draftConfig?.deviceId ?? 'local';
-      if (itemDeviceId !== options.deviceId) return false;
-    }
-    if (options.needsReviewOnly && item.column !== 'in_review' && !item.attentionReasons.includes('unseen_review')) {
-      return false;
-    }
-    if (options.quickFilter === 'needs_you' && !isNeedsYouItem(item)) return false;
-    if (options.quickFilter === 'active' && !isActiveItem(item)) return false;
-    if (query) {
-      const haystack = [
-        item.title,
-        item.notes,
-        item.goal ?? '',
-        item.worktree?.branch ?? '',
-        item.githubLink?.prNumber != null ? `#${item.githubLink.prNumber}` : '',
-        item.githubLink?.prTitle ?? '',
-        item.githubLink?.issueTitle ?? '',
-        item.session?.title ?? '',
-      ].join('\n').toLowerCase();
-      if (!haystack.includes(query)) return false;
-    }
-    return true;
-  });
-}
-
-export function sortBoardItemsForColumn(
-  items: readonly BoardItemSnapshot[],
-  column: BoardColumn,
-): BoardItemSnapshot[] {
-  return [...items].sort((left, right) => {
-    if (left.pinned !== right.pinned) return left.pinned ? -1 : 1;
-    if (column === 'draft') {
-      if (left.sortOrder !== right.sortOrder) return left.sortOrder - right.sortOrder;
-      return left.createdAt.localeCompare(right.createdAt);
-    }
-    if (column === 'needs_attention' || column === 'in_review') {
-      const priorityDiff = BOARD_PRIORITY_RANKS[right.priority] - BOARD_PRIORITY_RANKS[left.priority];
-      if (priorityDiff !== 0) return priorityDiff;
-      return right.updatedAt.localeCompare(left.updatedAt);
-    }
-    if (column === 'done') {
-      const leftDone = left.completedAt ?? left.updatedAt;
-      const rightDone = right.completedAt ?? right.updatedAt;
-      return rightDone.localeCompare(leftDone);
-    }
-    return right.updatedAt.localeCompare(left.updatedAt);
-  });
-}
-
-export interface ProjectedBoardColumn {
-  id: BoardColumn;
-  label: string;
-  items: BoardItemSnapshot[];
-}
-
-export function projectBoardColumns(
-  items: readonly BoardItemSnapshot[],
-  mode: BoardMode,
-): ProjectedBoardColumn[] {
-  if (mode === 'classic') {
-    const draftItems = sortBoardItemsForColumn(items.filter(i => i.column === 'draft'), 'draft');
-    const activeItems = sortBoardItemsForColumn(
-      items.filter(i => i.column === 'in_progress' || i.column === 'needs_attention' || i.column === 'in_review'),
-      'in_progress',
-    );
-    const doneItems = sortBoardItemsForColumn(items.filter(i => i.column === 'done'), 'done');
-    return [
-      { id: 'draft', label: BOARD_COLUMN_LABELS.draft, items: draftItems },
-      { id: 'in_progress', label: BOARD_COLUMN_LABELS.in_progress, items: activeItems },
-      { id: 'done', label: BOARD_COLUMN_LABELS.done, items: doneItems },
-    ];
-  }
-
-  return BOARD_COLUMN_ORDER.map(column => ({
-    id: column,
-    label: BOARD_COLUMN_LABELS[column],
-    items: sortBoardItemsForColumn(items.filter(i => i.column === column), column),
-  }));
-}
-
-export interface BoardSummaryCounts {
+interface BoardSummaryCounts {
   total: number;
   needsYou: number;
-  inReview: number;
   active: number;
-  dirtyOrRunningWorktrees: number;
-  activeSchedules: number;
-  unreadScheduleNotifications: number;
-  byProject: Map<string, { total: number; attention: number }>;
+  byProject: Map<string, { total: number; attention: number; open: number; active: number }>;
 }
 
 export function summarizeBoardCounts(
   items: readonly BoardItemSnapshot[],
   projects: readonly SidebarProject[],
-  worktrees: readonly WorktreeSummary[],
-  schedules: readonly ScheduledTaskRecord[],
-  scheduleNotifications: readonly ScheduledNotificationRecord[],
 ): BoardSummaryCounts {
   const unarchived = items.filter(i => !i.archived);
-  const byProject = new Map<string, { total: number; attention: number }>();
+  const byProject = new Map<string, { total: number; attention: number; open: number; active: number }>();
   for (const project of projects) {
-    byProject.set(project.id, { total: 0, attention: 0 });
+    byProject.set(project.id, { total: 0, attention: 0, open: 0, active: 0 });
   }
 
   let needsYou = 0;
-  let inReview = 0;
   let active = 0;
 
   for (const item of unarchived) {
-    if (isNeedsYouItem(item)) needsYou += 1;
-    if (item.column === 'in_review' || item.attentionReasons.includes('unseen_review')) inReview += 1;
+    const needsAttention = isNeedsYouItem(item);
+    if (needsAttention) needsYou += 1;
     if (isActiveItem(item)) active += 1;
     const projectId = resolveItemProjectId(item, projects);
     if (projectId) {
-      const bucket = byProject.get(projectId) ?? { total: 0, attention: 0 };
+      const bucket = byProject.get(projectId) ?? { total: 0, attention: 0, open: 0, active: 0 };
       bucket.total += 1;
-      if (isNeedsYouItem(item)) bucket.attention += 1;
+      if (needsAttention) bucket.attention += 1;
+      if (item.column === 'draft' || item.column === 'in_progress' || item.column === 'needs_attention') {
+        bucket.open += 1;
+      }
+      if (item.column === 'in_progress' || item.column === 'needs_attention') {
+        bucket.active += 1;
+      }
       byProject.set(projectId, bucket);
     }
   }
 
-  const dirtyOrRunningWorktrees = worktrees.filter(
-    wt => wt.dirtyFileCount > 0 || wt.sessions.some(s => s.taskStatus === 'running' || s.taskStatus === 'queued'),
-  ).length;
-
   return {
     total: unarchived.length,
     needsYou,
-    inReview,
     active,
-    dirtyOrRunningWorktrees,
-    activeSchedules: schedules.filter(s => s.status === 'active').length,
-    unreadScheduleNotifications: scheduleNotifications.filter(n => !n.readAt).length,
     byProject,
   };
-}
-
-export function formatBoardRelativeTime(iso: string | null | undefined, nowMs = Date.now()): string {
-  if (!iso) return '';
-  const ts = Date.parse(iso);
-  if (!Number.isFinite(ts)) return '';
-  const diffSec = Math.max(0, Math.round((nowMs - ts) / 1000));
-  if (diffSec < 60) return '刚刚';
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}分钟前`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}小时前`;
-  const diffDay = Math.floor(diffHr / 24);
-  if (diffDay < 30) return `${diffDay}天前`;
-  return new Date(ts).toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' });
 }
 
 export function latestTaskBySession(tasks: readonly TaskSummary[]): Map<string, TaskSummary> {
@@ -411,19 +363,4 @@ export function latestTaskBySession(tasks: readonly TaskSummary[]): Map<string, 
     }
   }
   return map;
-}
-
-export function formatBoardDueDate(dueDate: string | null | undefined): string {
-  if (!dueDate) return '';
-  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(dueDate);
-  if (!match) return dueDate;
-  const target = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const diffDays = Math.round((target.getTime() - today.getTime()) / 86_400_000);
-  if (diffDays === 0) return '今天';
-  if (diffDays === 1) return '明天';
-  if (diffDays === -1) return '昨天';
-  if (diffDays < -1) return `逾期 ${Math.abs(diffDays)}天`;
-  return `${Number(match[2])}月${Number(match[3])}日`;
 }

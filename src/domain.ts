@@ -186,12 +186,14 @@ export interface UsageReport {
 export type AccountAuthMethod = 'oauth' | 'api_key' | 'environment';
 export type AccountProfileStatus = 'connected' | 'expired' | 'signed_out' | 'environment';
 
-export interface AccountDeviceDescriptor {
+export interface DeviceDescriptor {
   id: string;
   name: string;
   platform: string;
   mode: 'local' | 'device';
 }
+
+export type AccountDeviceDescriptor = DeviceDescriptor;
 
 export interface AccountProfileSummary {
   id: string;
@@ -531,7 +533,7 @@ export interface GitHubLifecycleItem extends GitHubSessionLinkRecord {
 
 export interface SessionEnvironmentSnapshot {
   sessionId: string;
-  device: { id: string; name: string; platform: string; mode: 'local' | 'device' };
+  device: DeviceDescriptor;
   cwd: string;
   git: {
     isRepository: boolean;
@@ -862,12 +864,7 @@ export interface ParsedSchedulePreview {
   upcomingRuns: string[];
 }
 
-export interface WorktreeDeviceDescriptor {
-  id: string;
-  name: string;
-  platform: string;
-  mode: 'local' | 'device';
-}
+export type WorktreeDeviceDescriptor = DeviceDescriptor;
 
 export interface WorktreeDeviceConfig {
   deviceId: string;
@@ -1125,12 +1122,7 @@ export type CustomMcpConnectionStatus =
   | 'failed'
   | 'disabled';
 
-export interface CustomDeviceDescriptor {
-  id: string;
-  name: string;
-  platform: string;
-  mode: 'local' | 'device';
-}
+export type CustomDeviceDescriptor = DeviceDescriptor;
 
 export interface CustomSkillItem {
   id: string;
@@ -1277,6 +1269,55 @@ export type BoardColumn = z.infer<typeof boardColumnSchema>;
 export const boardPrioritySchema = z.enum(['none', 'low', 'medium', 'high', 'urgent']);
 export type BoardPriority = z.infer<typeof boardPrioritySchema>;
 
+export const boardGitHubSourceSchema = z.object({
+  host: z.string().min(1).max(253),
+  owner: z.string().min(1).max(200),
+  repo: z.string().min(1).max(200),
+  kind: z.enum(['issue', 'pull_request']),
+  number: z.number().int().positive(),
+  url: z.string().min(1).max(2048),
+  state: z.enum(['open', 'closed', 'merged']),
+  author: z.string().max(200).nullable().optional(),
+  labels: z.array(z.string().max(200)).max(100).optional(),
+  draft: z.boolean().optional(),
+  headBranch: z.string().max(500).nullable().optional(),
+  baseBranch: z.string().max(500).nullable().optional(),
+  bodyPreview: z.string().max(4000).nullable().optional(),
+  updatedAt: z.number().finite().nullable().optional(),
+}).strict();
+
+export type BoardGitHubSource = z.infer<typeof boardGitHubSourceSchema>;
+
+export function formatBoardGitHubSourceKey(
+  source: Pick<BoardGitHubSource, 'host' | 'owner' | 'repo' | 'kind' | 'number'>,
+): string {
+  return `${source.host.trim().toLowerCase()}/${source.owner.trim().toLowerCase()}/${source.repo.trim().toLowerCase()}#${source.kind}:${source.number}`;
+}
+
+export interface BoardGitHubSyncRepoResult {
+  cwd: string;
+  projectId: string | null;
+  status: 'ok' | 'unauthenticated' | 'not-repository' | 'no-origin' | 'error';
+  repoLabel?: string;
+  transport?: 'api' | 'gh';
+  error?: string;
+  openIssues: number;
+  openPullRequests: number;
+}
+
+export interface BoardGitHubSyncResponse {
+  syncedRepos: number;
+  created: number;
+  updated: number;
+  results: BoardGitHubSyncRepoResult[];
+}
+
+export interface BoardQueueRunNextResult {
+  item: BoardItemRecord;
+  sessionId: string;
+  taskId: string;
+}
+
 export const draftTaskConfigSchema = z.object({
   prompt: z.string().max(1_000_000).optional(),
   environment: z.enum(['local', 'worktree']).optional(),
@@ -1316,6 +1357,7 @@ export interface BoardItemRecord {
   sessionId: string | null;
   worktreeId: string | null;
   githubLinkId: string | null;
+  githubSource?: BoardGitHubSource | null;
   scheduleId: string | null;
   draftConfig: DraftTaskConfig | null;
   reviewSeenAt: string | null;

@@ -42,7 +42,6 @@ import {
 } from '../../../src/schedule-expr.js';
 import { useComposerModel } from '../../composer-model.js';
 import type { SidebarProject } from '../../sidebar-state.js';
-import type { BoardInspectorTab } from '../board-model.js';
 
 type RuleInputMode = 'natural' | ScheduleRule['kind'];
 
@@ -58,18 +57,17 @@ const WEEKDAY_OPTIONS = [
 
 const QUICK_NATURAL_PRESETS = ['每天 09:00', '工作日 09:30', '每30分钟', '5分钟后', '每周一 10:00'];
 
+const RUN_STATUS_LABELS: Record<ScheduledRunStatus, string> = {
+  running: '执行中',
+  completed: '已完成',
+  failed: '失败',
+  aborted: '已停止',
+  interrupted: '已中断',
+};
+
 function formatDateTimeInZoneSafe(iso: string | null | undefined, timeZone: string): string {
   if (!iso) return '—';
   return formatDateTimeInZone(iso, timeZone);
-}
-
-function runStatusLabel(status: ScheduledRunStatus | string | null | undefined): string {
-  if (status === 'completed') return '已完成';
-  if (status === 'running' || status === 'queued') return '执行中';
-  if (status === 'failed') return '失败';
-  if (status === 'aborted') return '已停止';
-  if (status === 'interrupted') return '已中断';
-  return status ?? '未执行';
 }
 
 export function ScheduledView({
@@ -105,7 +103,7 @@ export function ScheduledView({
   onConsumeOpenEditorRequest(): void;
   onSelectScheduleId(id: string | null): void;
   onOpenSession(sessionId: string): void;
-  onInspectBoardItem(itemId: string, tab?: BoardInspectorTab): void;
+  onInspectBoardItem(itemId: string): void;
   onRefresh(): Promise<void>;
   onMarkNotificationRead(id: string): Promise<void>;
   onMarkAllNotificationsRead(): Promise<void>;
@@ -304,7 +302,7 @@ export function ScheduledView({
             <div key={n.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '6px 0', borderBottom: '1px solid color-mix(in srgb, var(--board-border) 45%, transparent)' }}>
               <div style={{ minWidth: 0 }}>
                 <div style={{ fontSize: 12, fontWeight: n.readAt ? 400 : 600 }}>
-                  {n.scheduleTitle} · {runStatusLabel(n.status)} · {formatDateTimeInZoneSafe(n.createdAt, schedules.find(s => s.id === n.scheduleId)?.timezone ?? defaultTimeZone())}
+                  {n.scheduleTitle} · {RUN_STATUS_LABELS[n.status]} · {formatDateTimeInZoneSafe(n.createdAt, schedules.find(s => s.id === n.scheduleId)?.timezone ?? defaultTimeZone())}
                 </div>
                 <div style={{ fontSize: 11, color: 'var(--board-muted)' }} className="truncate">{n.error ?? n.summary ?? '执行完成'}</div>
               </div>
@@ -445,19 +443,19 @@ export function ScheduledView({
                             : run.status === 'failed' || run.status === 'interrupted'
                               ? <AlertCircle size={13} style={{ color: 'var(--board-red)' }} />
                               : <Clock size={13} />}
-                          <span>{runStatusLabel(run.status)}</span>
+                          <span>{RUN_STATUS_LABELS[run.status]}</span>
                           <span className="board-pill">{run.triggerKind === 'manual' ? '手动' : '定时'}</span>
                           <span style={{ color: 'var(--board-muted)', fontWeight: 400 }}>{formatDateTimeInZoneSafe(run.startedAt, activeSchedule.timezone)}</span>
                         </button>
 
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                           {linkedCard ? (
-                            <button type="button" className="board-secondary-btn" style={{ height: 24, fontSize: 11 }} onClick={() => onInspectBoardItem(linkedCard.id, 'overview')}>
+                            <button type="button" className="board-secondary-btn" style={{ height: 24, fontSize: 11 }} onClick={() => onInspectBoardItem(linkedCard.id)}>
                               看板卡片
                             </button>
                           ) : null}
                           {linkedCard?.worktree ? (
-                            <button type="button" className="board-secondary-btn" style={{ height: 24, fontSize: 11 }} onClick={() => onInspectBoardItem(linkedCard.id, 'changes')}>
+                            <button type="button" className="board-secondary-btn" style={{ height: 24, fontSize: 11 }} onClick={() => onInspectBoardItem(linkedCard.id)}>
                               查看 Diff
                             </button>
                           ) : null}

@@ -1,12 +1,12 @@
 export const conversationBottomThreshold = 8;
 
-export interface ConversationScrollMetrics {
+interface ConversationScrollMetrics {
   scrollTop: number;
   scrollHeight: number;
   clientHeight: number;
 }
 
-export interface ConversationScrollState {
+interface ConversationScrollState {
   follow: boolean;
   lastScrollTop: number;
   programmaticScrollTop: number | null;

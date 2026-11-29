@@ -40,7 +40,7 @@ import {
 } from './model';
 import { CustomPage, SettingsPage } from './Pages';
 import { BoardPage } from './board/BoardPage';
-import type { BoardRouteTarget, CodeReviewChatHandoff } from './board/board-model';
+import type { BoardRouteTarget } from './board/board-model';
 import { SidePanel, type PanelTab } from './SidePanel';
 import { FilePanel } from './WorkspaceFiles';
 import {
@@ -93,6 +93,25 @@ function sameModelPreference(
     && left.explicit === right.explicit;
 }
 
+function removeStandaloneTab(
+  current: { tabs: StandaloneBrowserTab[]; activeId: string },
+  tabId: string,
+  preserveIndex = false,
+): { tabs: StandaloneBrowserTab[]; activeId: string } {
+  const index = current.tabs.findIndex(entry => entry.id === tabId);
+  if (index < 0) return current;
+  const remaining = current.tabs.filter(entry => entry.id !== tabId);
+  if (!remaining.length) {
+    const fallback: StandaloneBrowserTab = { id: crypto.randomUUID(), title: '新标签页', url: null };
+    return { tabs: [fallback], activeId: fallback.id };
+  }
+  const nextActiveIndex = preserveIndex ? Math.min(index, remaining.length - 1) : 0;
+  return {
+    tabs: remaining,
+    activeId: current.activeId === tabId ? remaining[nextActiveIndex]!.id : current.activeId,
+  };
+}
+
 const LAUNCH_ID_STORAGE_KEY = 'echora.launchId';
 const LAST_WORKING_DIRECTORY_STORAGE_KEY = 'echora.lastWorkingDirectory.v1';
 const LAST_WORKING_PROJECT_STORAGE_KEY = 'echora.lastWorkingProject.v1';
@@ -134,9 +153,8 @@ export function App() {
   const [navigation, setNavigation] = useState<{ entries: NavigationLocation[]; index: number }>({ entries: [], index: -1 });
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(true);
-  const [sidebar, setSidebar] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
   const hasSidebar = page !== 'settings';
-  const sidebarOpen = sidebar;
   const sidebarVisible = sidebarOpen && hasSidebar;
   const chatSidebarVisible = sidebarOpen && page === 'chat';
   const [environmentDefaultOpen, setEnvironmentDefaultOpen] = useState(
@@ -171,7 +189,6 @@ export function App() {
   const browserAgentEventSequence = useRef(0);
   const browserOpenTabSequence = useRef(0);
   const seenModelUrlsBySession = useRef(new Map<string, Set<string>>());
-  const pendingHomeHandoffs = useRef<Map<string, CodeReviewChatHandoff>>(new Map());
   const latestDraftProjectPath = useRef<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchMode, setSearchMode] = useState<ChatSearchMode>('chats');
@@ -226,10 +243,13 @@ export function App() {
     },
   }), []);
   const draftWorkspaceName = draftProject?.name ?? sidebarProjectName(draftDirectory);
-  const filesCwd = currentWorkingDirectory;
   const orderedProjects = useMemo(
     () => orderSidebarProjects(sidebarPreferences.projects, sidebarPreferences.projectOrder),
     [sidebarPreferences.projectOrder, sidebarPreferences.projects],
+  );
+  const sourceProjects = useMemo(
+    () => orderedProjects.filter(p => p.hasSources).map(p => ({ id: p.id, name: p.name, path: p.path })),
+    [orderedProjects],
   );
   useEffect(() => {
     setDraftWorktree(false);
@@ -266,8 +286,8 @@ export function App() {
     void window.echora.listDevices().then(setDevices).catch(() => {});
   }, [bootstrap, page]);
   useEffect(() => {
-    setFilesPath(filesCwd ? localStorage.getItem(`echora.files.path.${filesCwd}`) : null);
-  }, [filesCwd]);
+    setFilesPath(currentWorkingDirectory ? localStorage.getItem(`echora.files.path.${currentWorkingDirectory}`) : null);
+  }, [currentWorkingDirectory]);
   const searchSessions = useMemo(() => [...sidebarView.pinned, ...sessions
     .filter(session => session.kind === 'orchestrator' && !sidebarPreferences.pinned.includes(session.id) && !sidebarPreferences.archived.includes(session.id))
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))], [sidebarView.pinned, sessions, sidebarPreferences]);
@@ -478,12 +498,12 @@ export function App() {
     }
   }, [feed.lastListUpdateId, refreshSessions]);
   useEffect(() => {
-    if (!bootstrap || !window.echora) return;
+    if (!bootstrap) return;
     let active = true;
     let unsubscribe: (() => void) | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     const connect = () => {
-      if (!active || !window.echora) return;
+      if (!active) return;
       unsubscribe?.();
       unsubscribe = window.echora.subscribeSchedules(
         event => {
@@ -621,16 +641,13 @@ export function App() {
     if (latestDraftProjectPath.current !== projectPath) return;
     setBranchContext(context);
   }
-  function resetDraftTarget(project: SidebarProject | null) {
+  function startDraft(project: SidebarProject | null) {
     setRequestedFile(null);
     setDraftFile(null);
     setDraftSectionId(null);
     selectProject(project);
     setSelectedId(null);
     setPage('chat');
-  }
-  function startDraft(project: SidebarProject | null) {
-    resetDraftTarget(project);
     setRenaming(false);
   }
   function openSession(id: string, project = sidebarView.projectBySession.get(id)) {
@@ -642,23 +659,6 @@ export function App() {
     setSelectedId(id);
     setPage('chat');
     setRenaming(false);
-  }
-  async function openChatDraft(input: CodeReviewChatHandoff | { projectId: string | null; text: string }): Promise<void> {
-    const project = input.projectId
-      ? latestSidebar.current.projects.find(candidate => candidate.id === input.projectId) ?? null
-      : null;
-    resetDraftTarget(project);
-    const cwd = project?.hasSources ? project.path : '';
-    const key = JSON.stringify(['home', project?.id ?? null, null, cwd]);
-    if ('repository' in input) {
-      pendingHomeHandoffs.current.set(key, input);
-      if (project?.path && cwd !== project.path) {
-        pendingHomeHandoffs.current.set(JSON.stringify(['home', project.id, null, project.path]), input);
-      }
-    } else {
-      pendingHomeHandoffs.current.delete(key);
-    }
-    composerDrafts.update(key, current => ({ ...current, text: input.text, references: [] }));
   }
 
   function openReviewItem(target: OpenReviewTarget) {
@@ -717,18 +717,7 @@ export function App() {
     setPage('browser');
   }, [selectedId, updateStandaloneBrowser]);
   const handleBrowserTabClosedFromSide = useCallback((tabId: string) => {
-    updateStandaloneBrowser(current => {
-      if (!current.tabs.some(entry => entry.id === tabId)) return current;
-      const remaining = current.tabs.filter(entry => entry.id !== tabId);
-      if (!remaining.length) {
-        const fallback: StandaloneBrowserTab = { id: crypto.randomUUID(), title: '新标签页', url: null };
-        return { tabs: [fallback], activeId: fallback.id };
-      }
-      return {
-        tabs: remaining,
-        activeId: current.activeId === tabId ? remaining[0]!.id : current.activeId,
-      };
-    });
+    updateStandaloneBrowser(current => removeStandaloneTab(current, tabId));
   }, [updateStandaloneBrowser]);
   const handleStandaloneNewTab = useCallback((url?: string) => {
     updateStandaloneBrowser(current => {
@@ -747,18 +736,7 @@ export function App() {
   }, [selectedId, updateStandaloneBrowser]);
   const handleStandaloneCloseTab = useCallback((tabId: string) => {
     void window.echora.browserClose(tabId).catch(cause => setError(String(cause)));
-    updateStandaloneBrowser(current => {
-      const index = current.tabs.findIndex(entry => entry.id === tabId);
-      const remaining = current.tabs.filter(entry => entry.id !== tabId);
-      if (!remaining.length) {
-        const fallback: StandaloneBrowserTab = { id: crypto.randomUUID(), title: '新标签页', url: null };
-        return { tabs: [fallback], activeId: fallback.id };
-      }
-      return {
-        tabs: remaining,
-        activeId: current.activeId === tabId ? remaining[Math.min(index, remaining.length - 1)]!.id : current.activeId,
-      };
-    });
+    updateStandaloneBrowser(current => removeStandaloneTab(current, tabId, true));
   }, [updateStandaloneBrowser]);
   useEffect(() => {
     if (!selectedId || feed.loading || feed.id !== selectedId) return;
@@ -787,16 +765,7 @@ export function App() {
     return window.echora.onBrowserAgentEvent(event => {
       updateStandaloneBrowser(current => {
         if (event.kind === 'close') {
-          if (!current.tabs.some(entry => entry.id === event.tabId)) return current;
-          const remaining = current.tabs.filter(entry => entry.id !== event.tabId);
-          if (!remaining.length) {
-            const fallback: StandaloneBrowserTab = { id: crypto.randomUUID(), title: '新标签页', url: null };
-            return { tabs: [fallback], activeId: fallback.id };
-          }
-          return {
-            tabs: remaining,
-            activeId: current.activeId === event.tabId ? remaining[0]!.id : current.activeId,
-          };
+          return removeStandaloneTab(current, event.tabId);
         }
         const existing = current.tabs.find(entry => entry.id === event.tabId);
         const tabs = existing
@@ -1116,36 +1085,6 @@ export function App() {
       });
     }
     pendingHomeSession.current = { signature, cwd: sessionCwd, session, preference: preference ?? pending?.preference ?? null };
-    const draftKey = JSON.stringify(['home', draftProjectId, draftSectionId, projectDraftCwd]);
-    const handoff = pendingHomeHandoffs.current.get(draftKey)
-      ?? (draftProjectId ? pendingHomeHandoffs.current.get(JSON.stringify(['home', draftProjectId, null, sessionCwd])) : undefined);
-    if (handoff && (handoff.issue || handoff.pullRequest)) {
-      pendingHomeHandoffs.current.delete(draftKey);
-      pendingHomeHandoffs.current.delete(JSON.stringify(['home', draftProjectId, null, sessionCwd]));
-      await window.echora.request('POST', `/sessions/${encodeURIComponent(session.id)}/github/links`, {
-        ...(handoff.issue
-          ? {
-              kind: 'issue' as const,
-              number: handoff.issue.number,
-              issueNumber: handoff.issue.number,
-              issueTitle: handoff.issue.title,
-              issueUrl: handoff.issue.url,
-            }
-          : {}),
-        ...(handoff.pullRequest
-          ? {
-              kind: 'pullRequest' as const,
-              number: handoff.pullRequest.number,
-              prNumber: handoff.pullRequest.number,
-              prTitle: handoff.pullRequest.title,
-              prUrl: handoff.pullRequest.url,
-              prHeadRef: handoff.pullRequest.headRefName,
-              prBaseRef: handoff.pullRequest.baseRefName,
-            }
-          : {}),
-        linkSource: 'handoff' as const,
-      }).catch(() => undefined);
-    }
     await window.echora.request('POST', `/sessions/${session.id}/prompts`, {
       clientId: bootstrap!.clientId,
       ...request,
@@ -1172,7 +1111,7 @@ export function App() {
               className="titlebar-sidebar-toggle"
               aria-label="切换侧边栏"
               title="切换侧边栏"
-              onClick={() => setSidebar((value) => !value)}
+              onClick={() => setSidebarOpen((value) => !value)}
             >
               <Icon name={sidebarOpen ? 'sidebar-toggle' : 'sidebar-toggle-closed'} />
             </button>
@@ -1228,7 +1167,6 @@ export function App() {
         onBrowser={() => { setBrowserReturnToChat(false); setPage('browser'); }}
         onSettings={() => setPage('settings')}
       />
-        <>
           <aside className={`sidebar ${archivedSidebarOpen ? 'sidebar-archived' : ''}`} aria-label="主导航" aria-hidden={!chatSidebarVisible} inert={!chatSidebarVisible}>
             <div className="sidebar-brand">
               <div className="sidebar-brand-mode" title="Echora">
@@ -1281,7 +1219,6 @@ export function App() {
             className="resize-handle left-handle"
             onPointerDown={(event) => resize(event, 'left')}
           />
-        </>
       <div className="workspace">
         {error && (
           <div className="global-error" role="alert">
@@ -1297,20 +1234,20 @@ export function App() {
           <div className="welcome" />
         ) : page === 'files' ? (
           <FilePanel
-            key={`files:${selected?.id ?? filesCwd}`}
+            key={`files:${selected?.id ?? currentWorkingDirectory}`}
             sessionId={selected?.id ?? null}
-            cwd={filesCwd}
+            cwd={currentWorkingDirectory}
             active
             layout="page"
             sidebarOpen={sidebarOpen}
             onResizeSidebar={(event) => resize(event, 'left')}
             readOnly={selected?.kind === 'worker'}
             documentPath={filesPath}
-            requestedFile={selected ? (requestedFile?.sessionId === selected.id ? requestedFile : null) : draftFile?.cwd === filesCwd ? draftFile : null}
+            requestedFile={selected ? (requestedFile?.sessionId === selected.id ? requestedFile : null) : draftFile?.cwd === currentWorkingDirectory ? draftFile : null}
             onRequestHandled={() => { if (selected) setRequestedFile(null); else setDraftFile(null); }}
             onTitle={path => {
               setFilesPath(path);
-              localStorage.setItem(`echora.files.path.${filesCwd}`, path);
+              localStorage.setItem(`echora.files.path.${currentWorkingDirectory}`, path);
             }}
           />
         ) : page === 'browser' ? (
@@ -1369,19 +1306,7 @@ export function App() {
             onConsumeRouteTarget={() => setBoardRouteTarget(null)}
             onResizeSidebar={(event) => resize(event, 'left')}
             onOpenSession={sessionId => openSession(sessionId)}
-            onOpenChatDraft={openChatDraft}
             onStopTask={taskId => window.echora.request('POST', `/tasks/${taskId}/abort`).then(() => undefined)}
-            onArchiveSession={async sessionId => {
-              await abortPendingTasks(tasks.filter(task => task.sessionId === sessionId));
-              const current = latestSidebar.current;
-              updateSidebar({
-                ...current,
-                archived: current.archived.includes(sessionId)
-                  ? current.archived
-                  : [...current.archived, sessionId],
-                unread: current.unread.filter(id => id !== sessionId),
-              });
-            }}
             onRefresh={async () => {
               await Promise.all([refreshSessions(), refreshSchedules()]);
             }}
@@ -1393,7 +1318,7 @@ export function App() {
         ) : page === 'custom' ? (
           <CustomPage
             session={selected}
-            projects={orderedProjects.filter(p => p.hasSources).map(p => ({ id: p.id, name: p.name, path: p.path }))}
+            projects={sourceProjects}
             activeCwd={currentWorkingDirectory || null}
             sidebarOpen={sidebarOpen}
             onResizeSidebar={(event) => resize(event, 'left')}
@@ -1402,7 +1327,7 @@ export function App() {
           <SettingsPage
             bootstrap={bootstrap}
             session={selected}
-            projects={orderedProjects.filter(p => p.hasSources).map(p => ({ id: p.id, name: p.name, path: p.path }))}
+            projects={sourceProjects}
             activeCwd={currentWorkingDirectory || null}
             theme={theme}
             onThemeChange={setTheme}
@@ -1414,7 +1339,7 @@ export function App() {
             onEnvironmentShowPullRequestChange={value => { setEnvironmentShowPullRequest(value); localStorage.setItem('echora.environment.showPullRequest', String(value)); }}
             environmentShowEditor={environmentShowEditor}
             onEnvironmentShowEditorChange={value => { setEnvironmentShowEditor(value); localStorage.setItem('echora.environment.showEditor', String(value)); }}
-            onOpenArchived={() => { setPage('chat'); setSidebar(true); setArchivedSidebarOpen(true); }}
+            onOpenArchived={() => { setPage('chat'); setSidebarOpen(true); setArchivedSidebarOpen(true); }}
             onClose={() => {
               const location = navigation.entries[navigation.index];
               if (location) restoreLocation(location); else setPage('chat');
@@ -1440,7 +1365,7 @@ export function App() {
             <Composer
               sessionId=""
               workspaceCwd={workspaceCwd}
-              draftKey={JSON.stringify(['home', draftProjectId, draftSectionId, projectDraftCwd])}
+              draftKey={homeDraftKey}
               busy={false}
               topBar={(
                 <HomeContextBar
@@ -1666,10 +1591,10 @@ export function App() {
             <button
               type="button"
               onClick={() => {
-                const target = activeScheduleToast;
+                const { id, sessionId } = activeScheduleToast;
                 setActiveScheduleToast(null);
-                void markScheduleNotificationRead(target.id).catch(() => {});
-                if (target.sessionId) openSession(target.sessionId);
+                void markScheduleNotificationRead(id).catch(() => {});
+                openSession(sessionId!);
               }}
             >
               打开会话

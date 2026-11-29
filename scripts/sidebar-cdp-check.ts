@@ -956,12 +956,14 @@ try {
     assert.deepEqual((await page.evaluate(() => window.echora.request<SessionRecord[]>('GET', '/sessions'))).map(session => session.id),
       before.map(session => session.id));
   });
-  await check('pull requests navigation opens a real project-backed code review page and returns through history', async () => {
+  await check('board navigation shows the streamlined queue board, project filtering, GitHub credentials entry and returns through history', async () => {
     const sessionsBefore = await page.evaluate(() => window.echora.request<SessionRecord[]>('GET', '/sessions'));
     await page.getByRole('button', { name: '看板', exact: true }).click();
     await expect(page.getByRole('button', { name: '看板', exact: true })).toHaveClass(/active/);
-    await page.locator('.board-sidebar').getByRole('button', { name: /代码审查/ }).click();
-    await expect(page.getByRole('heading', { name: '代码审查与 PR', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '看板总览', exact: true })).toBeVisible();
+    await expect(page.locator('.board-sidebar').getByRole('button', { name: 'GitHub 凭据', exact: true })).toBeVisible();
+    await expect(page.locator('.board-sidebar').getByRole('button', { name: /代码审查/ })).toHaveCount(0);
+    await expect(page.getByRole('region', { name: '待执行队列', exact: true })).toBeVisible();
     await page.locator('.board-sidebar').getByRole('button', { name: /Echora|Widgets|全部项目/ }).first().click();
     await page.getByRole('button', { name: '返回', exact: true }).click();
     await expect(page.locator('.board-page')).toHaveCount(0);

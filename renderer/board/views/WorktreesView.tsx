@@ -22,7 +22,6 @@ import { BoardStatusGlyph } from '../board-glyphs.js';
 import {
   BOARD_COLUMN_LABELS,
   resolveWorktreeProjectId,
-  type BoardInspectorTab,
 } from '../board-model.js';
 import { MergeAndCleanupDialog } from '../modals/MergeAndCleanupDialog.js';
 
@@ -36,7 +35,6 @@ export function WorktreesView({
   devices,
   clientId,
   activeProjectId,
-  deviceFilter,
   selectedWorktreePath,
   onSelectWorktreePath,
   onRefreshBoard,
@@ -51,12 +49,11 @@ export function WorktreesView({
   devices: readonly RemoteDeviceSummary[];
   clientId: string;
   activeProjectId: string | null;
-  deviceFilter: string;
   selectedWorktreePath: string | null;
   onSelectWorktreePath(path: string | null): void;
   onRefreshBoard(): Promise<void>;
   onOpenSession(sessionId: string): void;
-  onInspectBoardItem(itemId: string, tab?: BoardInspectorTab): void;
+  onInspectBoardItem(itemId: string): void;
   onOpenCreateWorktree(): void;
   onNotify(msg: string, tone?: 'info' | 'error'): void;
 }) {
@@ -108,12 +105,9 @@ export function WorktreesView({
   }, [items]);
 
   const scopedWorktrees = useMemo(() => {
-    return worktrees.filter(wt => {
-      if (activeProjectId && resolveWorktreeProjectId(wt, projects) !== activeProjectId) return false;
-      if (deviceFilter !== 'all' && wt.device.id !== deviceFilter) return false;
-      return true;
-    });
-  }, [worktrees, activeProjectId, deviceFilter, projects]);
+    if (!activeProjectId) return worktrees;
+    return worktrees.filter(wt => resolveWorktreeProjectId(wt, projects) === activeProjectId);
+  }, [worktrees, activeProjectId, projects]);
 
   const filteredWorktrees = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -259,7 +253,7 @@ export function WorktreesView({
   async function handleCommit(selectedOnly: boolean) {
     if (!selected || !commitMessage.trim()) return;
     const files = selectedOnly ? [...selectedFiles].filter(p => parsedPaths.includes(p)) : undefined;
-    if (selectedOnly && (!files || files.length === 0)) {
+    if (files && files.length === 0) {
       onNotify('请先勾选需要提交的文件。', 'error');
       return;
     }
@@ -590,7 +584,7 @@ export function WorktreesView({
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
                   {selectedLinkedItem ? (
-                    <button type="button" className="board-secondary-btn" onClick={() => onInspectBoardItem(selectedLinkedItem.id, 'overview')}>
+                    <button type="button" className="board-secondary-btn" onClick={() => onInspectBoardItem(selectedLinkedItem.id)}>
                       在看板检查卡片
                     </button>
                   ) : null}

@@ -81,6 +81,42 @@ function extractClosingIssueNumbers(title: string, body: string, currentRepo: st
   return [...numbers];
 }
 
+function prDetailLinkFields(
+  detail: PullRequestDetail,
+  fallbackHeadOid: string | null = null,
+): Pick<
+  UpsertGitHubLinkInput,
+  | 'prNumber'
+  | 'prTitle'
+  | 'prUrl'
+  | 'prState'
+  | 'prIsDraft'
+  | 'prHeadRef'
+  | 'prBaseRef'
+  | 'prHeadOid'
+  | 'prMergeable'
+  | 'prReviewDecision'
+  | 'checksSummary'
+  | 'commentCount'
+  | 'commitCount'
+> {
+  return {
+    prNumber: detail.number,
+    prTitle: detail.title,
+    prUrl: detail.url,
+    prState: detail.state,
+    prIsDraft: detail.isDraft,
+    prHeadRef: detail.headRefName,
+    prBaseRef: detail.baseRefName,
+    prHeadOid: detail.headRefOid ?? fallbackHeadOid,
+    prMergeable: detail.mergeable,
+    prReviewDecision: detail.reviewDecision,
+    checksSummary: summarizeChecks(detail.checks),
+    commentCount: detail.commentCount,
+    commitCount: detail.commits.length,
+  };
+}
+
 function deriveLifecycleStage(
   link: GitHubSessionLinkRecord,
   dirtyFileCount: number,
@@ -297,7 +333,7 @@ export class GitHubSyncService {
     });
   }
 
-  async runPollCycle(): Promise<void> {
+  private async runPollCycle(): Promise<void> {
     if (this.closed || this.polling) return;
     const configuredSeconds = this.options.pollIntervalMs !== undefined
       ? (this.options.pollIntervalMs > 0 ? 1 : 0)
@@ -374,7 +410,7 @@ export class GitHubSyncService {
     const promise = (async () => {
       const inbox = await this.client.listInbox(cwd);
       if (inbox.status === 'ready') {
-        await this.reconcileLinksFromInbox(repo, inbox);
+        this.reconcileLinksFromInbox(repo, inbox);
       }
       return inbox;
     })();
@@ -397,7 +433,7 @@ export class GitHubSyncService {
     } else {
       this.pendingCheckItems.delete(itemKey);
     }
-    await this.reconcileLinksFromPullRequest(repo, detail);
+    this.reconcileLinksFromPullRequest(repo, detail);
     return detail;
   }
 
@@ -410,11 +446,11 @@ export class GitHubSyncService {
     this.rememberRepo(repo, cwd);
     this.rememberItem(repo, cwd, 'issue', number);
     const detail = await this.client.getIssue(cwd, number);
-    await this.reconcileLinksFromIssue(repo, detail);
+    this.reconcileLinksFromIssue(repo, detail);
     return detail;
   }
 
-  private async reconcileLinksFromInbox(repo: ResolvedGitHubRepository, inbox: Extract<GitHubInboxList, { status: 'ready' }>): Promise<void> {
+  private reconcileLinksFromInbox(repo: ResolvedGitHubRepository, inbox: Extract<GitHubInboxList, { status: 'ready' }>): void {
     const links = this.store.listRepositoryGitHubLinks(repo.label, repo.host);
     if (!links.length) return;
     const syncedAt = inbox.syncedAt ?? new Date().toISOString();
@@ -463,11 +499,11 @@ export class GitHubSyncService {
     }
   }
 
-  private async reconcileLinksFromPullRequest(repo: ResolvedGitHubRepository, detail: PullRequestDetail): Promise<void> {
+  private reconcileLinksFromPullRequest(repo: ResolvedGitHubRepository, detail: PullRequestDetail): void {
     const links = this.store.listRepositoryGitHubLinks(repo.label, repo.host);
     if (!links.length) return;
     const syncedAt = detail.syncedAt ?? new Date().toISOString();
-    const checksSummary = summarizeChecks(detail.checks);
+    const prFields = prDetailLinkFields(detail);
     const closingIssues = extractClosingIssueNumbers(detail.title, detail.body, repo.label);
     const changedSessions = new Set<string>();
 
@@ -484,19 +520,8 @@ export class GitHubSyncService {
         repository: repo.label,
         host: repo.host,
         issueNumber: link.issueNumber,
-        prNumber: detail.number,
-        prTitle: detail.title,
-        prUrl: detail.url,
-        prState: detail.state,
-        prIsDraft: detail.isDraft,
-        prHeadRef: detail.headRefName,
-        prBaseRef: detail.baseRefName,
+        ...prFields,
         prHeadOid: detail.headRefOid ?? link.prHeadOid,
-        prMergeable: detail.mergeable,
-        prReviewDecision: detail.reviewDecision,
-        checksSummary,
-        commentCount: detail.commentCount,
-        commitCount: detail.commits.length,
         linkSource: matchesClosingIssue ? 'closing_reference' : link.linkSource,
         syncedAt,
       });
@@ -511,7 +536,7 @@ export class GitHubSyncService {
     }
   }
 
-  private async reconcileLinksFromIssue(repo: ResolvedGitHubRepository, detail: GitHubIssueDetail): Promise<void> {
+  private reconcileLinksFromIssue(repo: ResolvedGitHubRepository, detail: GitHubIssueDetail): void {
     const links = this.store.listRepositoryGitHubLinks(repo.label, repo.host);
     if (!links.length) return;
     const syncedAt = detail.syncedAt ?? new Date().toISOString();
@@ -653,7 +678,7 @@ export class GitHubSyncService {
     return this.syncSessionEnvironment(sessionId, refresh);
   }
 
-  async syncSessionEnvironment(sessionId: string, syncRemote = false): Promise<SessionEnvironmentSnapshot> {
+  private async syncSessionEnvironment(sessionId: string, syncRemote = false): Promise<SessionEnvironmentSnapshot> {
     if (!syncRemote) {
       const existing = this.inflightSessions.get(sessionId);
       if (existing) return existing;
@@ -792,19 +817,7 @@ export class GitHubSyncService {
                   issueUrl: issueSummary.url,
                   issueState: issueSummary.state,
                 } : {}),
-                prNumber: prDetail.number,
-                prTitle: prDetail.title,
-                prUrl: prDetail.url,
-                prState: prDetail.state,
-                prIsDraft: prDetail.isDraft,
-                prHeadRef: prDetail.headRefName,
-                prBaseRef: prDetail.baseRefName,
-                prHeadOid: prDetail.headRefOid ?? link.prHeadOid,
-                prMergeable: prDetail.mergeable,
-                prReviewDecision: prDetail.reviewDecision,
-                checksSummary: summarizeChecks(prDetail.checks),
-                commentCount: prDetail.commentCount,
-                commitCount: prDetail.commits.length,
+                ...prDetailLinkFields(prDetail, link.prHeadOid),
                 linkSource: link.linkSource,
                 syncedAt,
               });
@@ -1003,19 +1016,7 @@ export class GitHubSyncService {
         repository: repo.label,
         host: repo.host,
         issueNumber: input.closesIssueNumber ?? null,
-        prNumber: detail.number,
-        prTitle: detail.title,
-        prUrl: detail.url,
-        prState: detail.state,
-        prIsDraft: detail.isDraft,
-        prHeadRef: detail.headRefName,
-        prBaseRef: detail.baseRefName,
-        prHeadOid: detail.headRefOid ?? null,
-        prMergeable: detail.mergeable,
-        prReviewDecision: detail.reviewDecision,
-        checksSummary: summarizeChecks(detail.checks),
-        commentCount: detail.commentCount,
-        commitCount: detail.commits.length,
+        ...prDetailLinkFields(detail),
         linkSource: 'manual',
         syncedAt,
       });
@@ -1096,19 +1097,7 @@ export class GitHubSyncService {
       repository: repo.label,
       host: repo.host,
       issueNumber: closingIssues[0] ?? null,
-      prNumber: detail.number,
-      prTitle: detail.title,
-      prUrl: detail.url,
-      prState: detail.state,
-      prIsDraft: detail.isDraft,
-      prHeadRef: detail.headRefName,
-      prBaseRef: detail.baseRefName,
-      prHeadOid: detail.headRefOid ?? null,
-      prMergeable: detail.mergeable,
-      prReviewDecision: detail.reviewDecision,
-      checksSummary: summarizeChecks(detail.checks),
-      commentCount: detail.commentCount,
-      commitCount: detail.commits.length,
+      ...prDetailLinkFields(detail),
       linkSource: 'manual',
       syncedAt,
     });

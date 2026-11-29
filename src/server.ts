@@ -1,5 +1,6 @@
-import Fastify from 'fastify';
+import Fastify, { type FastifyReply } from 'fastify';
 import { timingSafeEqual, randomBytes } from 'node:crypto';
+import type { EventEmitter } from 'node:events';
 import { mkdir, readFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { resolve, join, dirname, isAbsolute } from 'node:path';
@@ -10,6 +11,7 @@ import { Store } from './store.js';
 import { Runtime } from './runtime.js';
 import {
   boardColumnSchema,
+  boardGitHubSourceSchema,
   boardPrioritySchema,
   customMcpExposureSchema,
   customMcpTransportSchema,
@@ -28,9 +30,8 @@ import {
   thinkingLevelSchema,
   usageAgentRoleSchema,
   worktreeSyncStrategySchema,
-  type BoardStreamEvent,
+  type DeviceDescriptor,
   type EventRecord,
-  type ScheduleStreamEvent,
 } from './domain.js';
 import { BoardService } from './board.js';
 import { HttpError, errorMessage } from './errors.js';
@@ -69,10 +70,26 @@ async function installedSdkVersion(): Promise<string> {
 const identifier = z.string().min(1).max(200);
 const client = z.object({ clientId: identifier });
 const cursor = z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const booleanQueryFlag = z.enum(['0', '1', 'true', 'false']);
+const parseBooleanFlag = (value?: string): boolean => value === '1' || value === 'true';
+const isoDateQuery = z.iso.datetime({ offset: true }).transform((value) => new Date(value).toISOString());
+const modelSelectionSchema = z.object({ provider: identifier, modelId: identifier });
+const sseHeaders = {
+  'Content-Type': 'text/event-stream; charset=utf-8',
+  'Cache-Control': 'no-cache',
+  Connection: 'keep-alive',
+  'X-Accel-Buffering': 'no',
+} as const;
 const workspaceCwdSchema = z.string().min(1).max(32_768)
   .refine(path => isAbsolute(path) && !path.includes('\0'), 'cwd must be an absolute local directory');
 const deviceIdSchema = z.string().min(1).max(200);
 const assetIdSchema = z.string().regex(/^(?!\.\.?$)[A-Za-z0-9._-]{1,200}$/, 'Invalid image asset id');
+const promptImageSchema = z.object({
+  type: z.literal('image'),
+  data: z.string().min(1),
+  mimeType: z.string().regex(/^image\/(?:png|jpeg|webp|gif)$/),
+  assetId: assetIdSchema.optional(),
+}).strict();
 const workspaceInput = z.object({ cwd: workspaceCwdSchema, deviceId: deviceIdSchema.optional() });
 const workspaceTreeQuery = z.object({
   path: z.string().max(32_768).default(''),
@@ -81,7 +98,7 @@ const workspaceTreeQuery = z.object({
 });
 const workspaceFileQuery = z.object({
   path: z.string().min(1).max(32_768),
-  includeMetadata: z.enum(['0', '1', 'true', 'false']).optional(),
+  includeMetadata: booleanQueryFlag.optional(),
   startLine: z.coerce.number().int().positive().max(1_000_000).optional(),
   endLine: z.coerce.number().int().positive().max(1_000_000).optional(),
   worktree: workspaceCwdSchema.optional(),
@@ -151,7 +168,7 @@ function mapSessionDirectoryError(cause: unknown): unknown {
 }
 const sessionInput = z.object({
   cwd: workspaceCwdSchema,
-  model: z.object({ provider: identifier, modelId: identifier }).optional(),
+  model: modelSelectionSchema.optional(),
   thinkingLevel: thinkingLevelSchema.optional(),
   explicitModel: z.boolean().optional(),
   title: z.string().trim().min(1).max(200).default('新会话'),
@@ -160,7 +177,7 @@ const sessionInput = z.object({
   projectId: z.string().max(1000).nullable().optional(),
   worktreeId: z.string().max(200).nullable().optional(),
 }).strict();
-const scheduleModelSchema = z.object({ provider: identifier, modelId: identifier }).strict();
+const scheduleModelSchema = modelSelectionSchema.strict();
 const createScheduleBody = z.object({
   title: z.string().trim().max(200).optional(),
   mode: scheduledTaskModeSchema,
@@ -230,19 +247,39 @@ export async function createServer(options: ServerOptions) {
     mode: options.device?.mode ?? 'local',
     ...(options.device?.allowedRoots ? { allowedRoots: options.device.allowedRoots } : {}),
   };
+  const serverDeviceInfo: DeviceDescriptor = {
+    id: serverDevice.id,
+    name: serverDevice.name,
+    platform: serverDevice.platform,
+    mode: serverDevice.mode,
+  };
   const parseWorkspaceDirectory = (cwd: string, requestedDeviceId?: string, worktree?: string) =>
     worktree
       ? resolveWorkspaceTargetDirectory(cwd, worktree, serverDevice, requestedDeviceId, mapWorkspaceDirectoryError)
       : assertDeviceDirectoryAccess(cwd, serverDevice, requestedDeviceId, mapWorkspaceDirectoryError);
+  const readWorkspaceFileEntry = (
+    directory: string,
+    input: Pick<z.infer<typeof workspaceFileQuery>, 'path' | 'includeMetadata' | 'startLine' | 'endLine'>,
+  ) => {
+    const includeMetadata = parseBooleanFlag(input.includeMetadata);
+    const hasLineRange = input.startLine !== undefined || input.endLine !== undefined;
+    return includeMetadata || hasLineRange
+      ? workspaceFileWithMetadata(directory, input.path, serverDevice, 'workspace', {
+          startLine: input.startLine,
+          endLine: input.endLine,
+          includeMetadata,
+        })
+      : workspaceFile(directory, input.path);
+  };
   const sdkVersion = await installedSdkVersion();
   const release = acquireServerLock(dataDir);
   let store: Store;
   try { store = new Store(join(dataDir, 'server.sqlite')); }
-  catch (error) { await release(); throw error; }
+  catch (error) { release(); throw error; }
   const token = options.token ?? randomBytes(32).toString('hex');
   if (token.length < 32) {
     store.close();
-    await release();
+    release();
     throw new Error('Server token must contain at least 32 characters');
   }
   const runtime = new Runtime(store, dataDir, resolve(options.agentDir), {
@@ -252,14 +289,34 @@ export async function createServer(options: ServerOptions) {
   const imageAssets = new ImageAssetService(store, dataDir, serverDevice);
   const app = Fastify({ logger: options.logger ?? false, bodyLimit: 4 * 1024 * 1024, requestTimeout: 30_000 });
   const streams = new Set<() => void>();
+  const attachEventStream = (reply: FastifyReply, emitter: EventEmitter): void => {
+    reply.hijack();
+    const output = reply.raw;
+    output.writeHead(200, sseHeaders);
+    output.write(': connected\n\n');
+    let closed = false;
+    const onEvent = (event: { id: number; type: string }) => {
+      if (closed) return;
+      output.write(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    };
+    const heartbeat = setInterval(() => {
+      if (!closed && !output.writableNeedDrain) output.write(': heartbeat\n\n');
+    }, 15_000);
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(heartbeat);
+      emitter.off('event', onEvent);
+      streams.delete(close);
+      output.end();
+    };
+    output.on('close', close);
+    streams.add(close);
+    emitter.on('event', onEvent);
+  };
   const terminals = new Terminals(store, event => { runtime.events.emit(event.sessionId, event); });
   const accounts = new Accounts(resolve(options.agentDir), {
-    device: {
-      id: serverDevice.id,
-      name: serverDevice.name,
-      platform: serverDevice.platform,
-      mode: serverDevice.mode,
-    },
+    device: serverDeviceInfo,
     onCredentialsChanged: (providerId) => runtime.refreshModels(providerId),
   });
   const githubCredentials = new GitHubCredentials(dataDir);
@@ -270,12 +327,7 @@ export async function createServer(options: ServerOptions) {
   const githubSync = new GitHubSyncService(store, runtime, githubCredentials, githubClient, {
     pollIntervalMs: options.githubPollIntervalMs
       ?? (envPollMs !== undefined && Number.isFinite(envPollMs) ? envPollMs : undefined),
-    device: {
-      id: serverDevice.id,
-      name: serverDevice.name,
-      platform: serverDevice.platform,
-      mode: serverDevice.mode,
-    },
+    device: serverDeviceInfo,
   });
   const worktrees = new WorktreeService(store, runtime, {
     dataDir,
@@ -340,12 +392,7 @@ export async function createServer(options: ServerOptions) {
     status: 'ok',
     apiVersion: SERVER_API_VERSION,
     mode: serverDevice.mode,
-    device: {
-      id: serverDevice.id,
-      name: serverDevice.name,
-      platform: serverDevice.platform,
-      mode: serverDevice.mode,
-    },
+    device: serverDeviceInfo,
     sdk: '@earendil-works/pi-coding-agent',
     sdkVersion,
   }));
@@ -437,8 +484,18 @@ export async function createServer(options: ServerOptions) {
     return snapshot;
   });
   app.get('/github/inbox', async request => {
-    const input = workspaceInput.strict().parse(request.query);
-    return githubSync.listInbox(await parseWorkspaceDirectory(input.cwd, input.deviceId));
+    const input = workspaceInput.extend({
+      state: z.enum(['open', 'closed', 'all']).optional(),
+    }).strict().parse(request.query);
+    const inbox = await githubSync.listInbox(await parseWorkspaceDirectory(input.cwd, input.deviceId));
+    if (inbox.status === 'ready' && input.state && input.state !== 'all') {
+      return {
+        ...inbox,
+        items: inbox.items.filter(item =>
+          input.state === 'open' ? item.state === 'OPEN' : item.state !== 'OPEN'),
+      };
+    }
+    return inbox;
   });
   app.get('/github/pull-request', async request => {
     const input = workspaceInput.extend({ number: z.coerce.number().int().positive() }).strict().parse(request.query);
@@ -549,8 +606,8 @@ export async function createServer(options: ServerOptions) {
     return githubSync.listRepositoryLifecycle(await parseWorkspaceDirectory(input.cwd, input.deviceId));
   });
   app.get<{ Params: { id: string } }>('/sessions/:id/environment', async request => {
-    const query = z.object({ refresh: z.enum(['1', 'true', '0', 'false']).optional() }).strict().parse(request.query);
-    return githubSync.getSessionEnvironment(request.params.id, query.refresh === '1' || query.refresh === 'true');
+    const query = z.object({ refresh: booleanQueryFlag.optional() }).strict().parse(request.query);
+    return githubSync.getSessionEnvironment(request.params.id, parseBooleanFlag(query.refresh));
   });
   app.post<{ Params: { id: string } }>('/sessions/:id/github/links', async request => {
     const input = z.object({
@@ -620,16 +677,7 @@ export async function createServer(options: ServerOptions) {
   });
   app.get('/workspace/file', async request => {
     const input = workspaceInput.extend(workspaceFileQuery.shape).strict().parse(request.query);
-    const directory = await parseWorkspaceDirectory(input.cwd, input.deviceId, input.worktree);
-    const includeMetadata = input.includeMetadata === '1' || input.includeMetadata === 'true';
-    const hasLineRange = input.startLine !== undefined || input.endLine !== undefined;
-    return includeMetadata || hasLineRange
-      ? workspaceFileWithMetadata(directory, input.path, serverDevice, 'workspace', {
-          startLine: input.startLine,
-          endLine: input.endLine,
-          includeMetadata,
-        })
-      : workspaceFile(directory, input.path);
+    return readWorkspaceFileEntry(await parseWorkspaceDirectory(input.cwd, input.deviceId, input.worktree), input);
   });
   app.patch('/workspace/file', { bodyLimit: 12 * 1024 * 1024 }, async request => {
     const input = workspaceInput.extend(workspaceSaveBody.shape).strict().parse(request.body);
@@ -698,12 +746,7 @@ export async function createServer(options: ServerOptions) {
   app.post<{ Params: { id: string } }>('/sessions/:id/prompts', { bodyLimit: 4 * 1024 * 1024 }, async (request, reply) => {
     const input = client.extend({
       text: z.string().trim().min(1).max(1_000_000),
-      images: z.array(z.object({
-        type: z.literal('image'),
-        data: z.string().min(1),
-        mimeType: z.string().regex(/^image\/(?:png|jpeg|webp|gif)$/),
-        assetId: assetIdSchema.optional(),
-      }).strict()).max(8).default([]),
+      images: z.array(promptImageSchema).max(8).default([]),
     }).strict().parse(request.body);
     const task = runtime.submit(
       request.params.id,
@@ -763,16 +806,7 @@ export async function createServer(options: ServerOptions) {
   app.get<{ Params: { id: string } }>('/sessions/:id/workspace/file', async request => {
     const session = runtime.getSession(request.params.id);
     const input = workspaceFileQuery.strict().parse(request.query);
-    const directory = await parseWorkspaceDirectory(session.cwd, input.deviceId, input.worktree);
-    const includeMetadata = input.includeMetadata === '1' || input.includeMetadata === 'true';
-    const hasLineRange = input.startLine !== undefined || input.endLine !== undefined;
-    return includeMetadata || hasLineRange
-      ? workspaceFileWithMetadata(directory, input.path, serverDevice, 'workspace', {
-          startLine: input.startLine,
-          endLine: input.endLine,
-          includeMetadata,
-        })
-      : workspaceFile(directory, input.path);
+    return readWorkspaceFileEntry(await parseWorkspaceDirectory(session.cwd, input.deviceId, input.worktree), input);
   });
   app.get<{ Params: { id: string } }>('/sessions/:id/workspace/search', async request => {
     const session = runtime.getSession(request.params.id);
@@ -850,7 +884,7 @@ export async function createServer(options: ServerOptions) {
     let after = query.after ?? cursor.parse(request.headers['last-event-id'] ?? 0);
     reply.hijack();
     const output = reply.raw;
-    output.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+    output.writeHead(200, sseHeaders);
     output.write(': connected\n\n');
     let closed = false;
     let scheduled = false;
@@ -898,17 +932,15 @@ export async function createServer(options: ServerOptions) {
   });
 
   app.get('/usage', async (request) => {
-    const date = z.iso.datetime({ offset: true }).transform((value) => new Date(value).toISOString());
-    const query = z.object({ clientId: identifier, from: date.optional(), to: date.optional() }).strict().parse(request.query);
+    const query = z.object({ clientId: identifier, from: isoDateQuery.optional(), to: isoDateQuery.optional() }).strict().parse(request.query);
     if (query.from && query.to && query.from > query.to) throw new HttpError(400, 'from must be before to');
     return store.usageSummary(query);
   });
   app.get('/usage/report', async (request) => {
-    const date = z.iso.datetime({ offset: true }).transform((value) => new Date(value).toISOString());
     const query = z.object({
       clientId: identifier.optional(),
-      from: date.optional(),
-      to: date.optional(),
+      from: isoDateQuery.optional(),
+      to: isoDateQuery.optional(),
       deviceId: deviceIdSchema.optional(),
       agentRole: usageAgentRoleSchema.optional(),
     }).strict().parse(request.query);
@@ -941,11 +973,11 @@ export async function createServer(options: ServerOptions) {
   });
   app.get('/schedules/notifications', async (request) => {
     const query = z.object({
-      unreadOnly: z.enum(['0', '1', 'true', 'false']).optional(),
+      unreadOnly: booleanQueryFlag.optional(),
       limit: z.coerce.number().int().min(1).max(200).default(50),
     }).strict().parse(request.query);
     return scheduler.listNotifications({
-      unreadOnly: query.unreadOnly === '1' || query.unreadOnly === 'true',
+      unreadOnly: parseBooleanFlag(query.unreadOnly),
       limit: query.limit,
     });
   });
@@ -954,34 +986,7 @@ export async function createServer(options: ServerOptions) {
     return scheduler.markNotificationRead(z.uuid().parse(request.params.id));
   });
   app.get('/schedules/stream', async (_request, reply) => {
-    reply.hijack();
-    const output = reply.raw;
-    output.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache',
-      Connection: 'keep-alive',
-      'X-Accel-Buffering': 'no',
-    });
-    output.write(': connected\n\n');
-    let closed = false;
-    const onEvent = (event: ScheduleStreamEvent) => {
-      if (closed) return;
-      output.write(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
-    };
-    const heartbeat = setInterval(() => {
-      if (!closed && !output.writableNeedDrain) output.write(': heartbeat\n\n');
-    }, 15_000);
-    const close = () => {
-      if (closed) return;
-      closed = true;
-      clearInterval(heartbeat);
-      scheduler.streamEvents.off('event', onEvent);
-      streams.delete(close);
-      output.end();
-    };
-    output.on('close', close);
-    streams.add(close);
-    scheduler.streamEvents.on('event', onEvent);
+    attachEventStream(reply, scheduler.streamEvents);
   });
   app.get<{ Params: { id: string } }>('/schedules/:id', async (request) => {
     return scheduler.get(z.uuid().parse(request.params.id));
@@ -1255,7 +1260,7 @@ export async function createServer(options: ServerOptions) {
     branchName: z.string().trim().min(1).max(500).optional(),
     worktreePath: workspaceCwdSchema.optional(),
     reusePath: workspaceCwdSchema.optional(),
-    model: z.object({ provider: identifier, modelId: identifier }).nullable().optional(),
+    model: modelSelectionSchema.nullable().optional(),
     thinkingLevel: thinkingLevelSchema.optional(),
     projectId: z.string().max(1000).nullable().optional(),
   }).strict();
@@ -1310,6 +1315,15 @@ export async function createServer(options: ServerOptions) {
     deviceId: deviceIdSchema.optional(),
   }).strict();
 
+  const customPathQuery = z.object({
+    path: z.string().min(1).max(32_768),
+    cwd: workspaceCwdSchema.optional(),
+    deviceId: deviceIdSchema.optional(),
+  }).strict();
+  const customPathSaveBody = customPathQuery.extend({
+    content: z.string().max(2 * 1024 * 1024),
+  }).strict();
+
   app.get('/custom/resources', async (request) => {
     const query = z.object({
       cwd: workspaceCwdSchema.optional(),
@@ -1319,11 +1333,7 @@ export async function createServer(options: ServerOptions) {
   });
 
   app.get('/custom/skills/content', async (request) => {
-    const query = z.object({
-      path: z.string().min(1).max(32_768),
-      cwd: workspaceCwdSchema.optional(),
-      deviceId: deviceIdSchema.optional(),
-    }).strict().parse(request.query);
+    const query = customPathQuery.parse(request.query);
     return customResources.readSkillContent({
       filePath: query.path,
       cwd: query.cwd,
@@ -1332,12 +1342,7 @@ export async function createServer(options: ServerOptions) {
   });
 
   app.patch('/custom/skills/content', async (request) => {
-    const input = z.object({
-      path: z.string().min(1).max(32_768),
-      content: z.string().max(2 * 1024 * 1024),
-      cwd: workspaceCwdSchema.optional(),
-      deviceId: deviceIdSchema.optional(),
-    }).strict().parse(request.body);
+    const input = customPathSaveBody.parse(request.body);
     return customResources.saveSkillContent({
       filePath: input.path,
       content: input.content,
@@ -1373,11 +1378,7 @@ export async function createServer(options: ServerOptions) {
   });
 
   app.post('/custom/skills/update', async (request) => {
-    const input = z.object({
-      path: z.string().min(1).max(32_768),
-      cwd: workspaceCwdSchema.optional(),
-      deviceId: deviceIdSchema.optional(),
-    }).strict().parse(request.body);
+    const input = customPathQuery.parse(request.body);
     return customResources.updateSkill({
       filePath: input.path,
       cwd: input.cwd,
@@ -1386,12 +1387,9 @@ export async function createServer(options: ServerOptions) {
   });
 
   app.post('/custom/skills/toggle', async (request) => {
-    const input = z.object({
-      path: z.string().min(1).max(32_768),
+    const input = customPathQuery.extend({
       enabled: z.boolean(),
       scope: customResourceScopeSchema.optional(),
-      cwd: workspaceCwdSchema.optional(),
-      deviceId: deviceIdSchema.optional(),
     }).strict().parse(request.body);
     return customResources.toggleSkill({
       filePath: input.path,
@@ -1403,11 +1401,7 @@ export async function createServer(options: ServerOptions) {
   });
 
   app.post('/custom/skills/remove', async (request) => {
-    const input = z.object({
-      path: z.string().min(1).max(32_768),
-      cwd: workspaceCwdSchema.optional(),
-      deviceId: deviceIdSchema.optional(),
-    }).strict().parse(request.body);
+    const input = customPathQuery.parse(request.body);
     return customResources.removeSkill({
       filePath: input.path,
       cwd: input.cwd,
@@ -1515,11 +1509,7 @@ export async function createServer(options: ServerOptions) {
   });
 
   app.get('/custom/templates/content', async (request) => {
-    const query = z.object({
-      path: z.string().min(1).max(32_768),
-      cwd: workspaceCwdSchema.optional(),
-      deviceId: deviceIdSchema.optional(),
-    }).strict().parse(request.query);
+    const query = customPathQuery.parse(request.query);
     return customResources.readPromptTemplateContent({
       filePath: query.path,
       cwd: query.cwd,
@@ -1528,12 +1518,7 @@ export async function createServer(options: ServerOptions) {
   });
 
   app.patch('/custom/templates/content', async (request) => {
-    const input = z.object({
-      path: z.string().min(1).max(32_768),
-      content: z.string().max(2 * 1024 * 1024),
-      cwd: workspaceCwdSchema.optional(),
-      deviceId: deviceIdSchema.optional(),
-    }).strict().parse(request.body);
+    const input = customPathSaveBody.parse(request.body);
     return customResources.savePromptTemplateContent({
       filePath: input.path,
       content: input.content,
@@ -1555,11 +1540,7 @@ export async function createServer(options: ServerOptions) {
   });
 
   app.post('/custom/templates/remove', async (request) => {
-    const input = z.object({
-      path: z.string().min(1).max(32_768),
-      cwd: workspaceCwdSchema.optional(),
-      deviceId: deviceIdSchema.optional(),
-    }).strict().parse(request.body);
+    const input = customPathQuery.parse(request.body);
     return customResources.removePromptTemplate({
       filePath: input.path,
       cwd: input.cwd,
@@ -1572,7 +1553,7 @@ export async function createServer(options: ServerOptions) {
     const query = z.object({
       projectId: z.string().max(1000).optional(),
       deviceId: deviceIdSchema.optional(),
-      includeArchived: z.enum(['0', '1', 'true', 'false']).optional(),
+      includeArchived: booleanQueryFlag.optional(),
       repoPaths: z.string().max(32_768).optional(),
     }).strict().parse(request.query);
     const repoPaths = query.repoPaths
@@ -1581,40 +1562,66 @@ export async function createServer(options: ServerOptions) {
     return board.getSnapshot({
       projectId: query.projectId,
       deviceId: query.deviceId,
-      includeArchived: query.includeArchived === '1' || query.includeArchived === 'true',
+      includeArchived: parseBooleanFlag(query.includeArchived),
       repoPaths,
     });
   });
 
   app.get('/board/stream', async (_request, reply) => {
-    reply.hijack();
-    const output = reply.raw;
-    output.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache',
-      Connection: 'keep-alive',
-      'X-Accel-Buffering': 'no',
+    attachEventStream(reply, board.streamEvents);
+  });
+
+  app.post('/board/sync-github', async (request) => {
+    const input = z.object({
+      repos: z.array(z.object({
+        cwd: z.string().min(1).max(32_768),
+        projectId: z.string().max(1000).nullable().optional(),
+      }).strict()).max(50),
+    }).strict().parse(request.body);
+    const validRepos: Array<{ cwd: string; projectId: string | null }> = [];
+    const preErrors: Array<{
+      cwd: string;
+      projectId: string | null;
+      status: 'error';
+      error: string;
+      openIssues: 0;
+      openPullRequests: 0;
+    }> = [];
+    for (const entry of input.repos) {
+      try {
+        const resolved = await parseWorkspaceDirectory(entry.cwd);
+        validRepos.push({ cwd: resolved, projectId: entry.projectId ?? null });
+      } catch (error) {
+        if (error instanceof HttpError && error.statusCode === 403) throw error;
+        preErrors.push({
+          cwd: entry.cwd,
+          projectId: entry.projectId ?? null,
+          status: 'error',
+          error: errorMessage(error),
+          openIssues: 0,
+          openPullRequests: 0,
+        });
+      }
+    }
+    const synced = await board.syncGitHub(validRepos);
+    return {
+      ...synced,
+      results: [...preErrors, ...synced.results],
+    };
+  });
+
+  app.post('/board/queue/run-next', async (request, reply) => {
+    const input = z.object({
+      projectId: z.string().max(1000).nullable().optional(),
+      clientId: z.string().max(200).nullable().optional(),
+      cwd: workspaceCwdSchema.optional(),
+    }).strict().parse(request.body ?? {});
+    const result = await board.runNextQueued({
+      projectId: input.projectId,
+      clientId: input.clientId,
+      cwd: input.cwd ? await parseWorkspaceDirectory(input.cwd) : undefined,
     });
-    output.write(': connected\n\n');
-    let closed = false;
-    const onEvent = (event: BoardStreamEvent) => {
-      if (closed) return;
-      output.write(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
-    };
-    const heartbeat = setInterval(() => {
-      if (!closed && !output.writableNeedDrain) output.write(': heartbeat\n\n');
-    }, 15_000);
-    const close = () => {
-      if (closed) return;
-      closed = true;
-      clearInterval(heartbeat);
-      board.streamEvents.off('event', onEvent);
-      streams.delete(close);
-      output.end();
-    };
-    output.on('close', close);
-    streams.add(close);
-    board.streamEvents.on('event', onEvent);
+    return reply.code(202).send(result);
   });
 
   app.post('/board/items', async (request, reply) => {
@@ -1632,6 +1639,7 @@ export async function createServer(options: ServerOptions) {
       sessionId: z.uuid().nullable().optional(),
       worktreeId: z.string().max(200).nullable().optional(),
       githubLinkId: z.string().max(200).nullable().optional(),
+      githubSource: boardGitHubSourceSchema.nullable().optional(),
       scheduleId: z.string().max(200).nullable().optional(),
       draftConfig: draftTaskConfigSchema.nullable().optional(),
       githubImport: z.object({
@@ -1690,17 +1698,12 @@ export async function createServer(options: ServerOptions) {
       branchName: z.string().max(500).optional(),
       worktreePath: workspaceCwdSchema.optional(),
       reusePath: workspaceCwdSchema.optional(),
-      model: z.object({ provider: identifier, modelId: identifier }).nullable().optional(),
+      model: modelSelectionSchema.nullable().optional(),
       thinkingLevel: thinkingLevelSchema.nullable().optional(),
       mode: z.enum(['default', 'plan', 'debug']).optional(),
       permission: z.enum(['full', 'workspace', 'read-only']).optional(),
       sendAsGoal: z.boolean().optional(),
-      images: z.array(z.object({
-        type: z.literal('image'),
-        data: z.string().min(1),
-        mimeType: z.string().regex(/^image\/(?:png|jpeg|webp|gif)$/),
-        assetId: assetIdSchema.optional(),
-      }).strict()).max(8).optional(),
+      images: z.array(promptImageSchema).max(8).optional(),
     }).strict().parse(request.body);
     const result = await board.dispatchItem(request.params.id, input);
     return reply.code(202).send(result);
@@ -1709,9 +1712,9 @@ export async function createServer(options: ServerOptions) {
   app.delete<{ Params: { id: string } }>('/board/items/:id', async (request) => {
     const query = z.object({
       mode: z.enum(['archive', 'delete']).optional(),
-      removeWorktree: z.enum(['0', '1', 'true', 'false']).optional(),
-      deleteBranch: z.enum(['0', '1', 'true', 'false']).optional(),
-      forceWorktree: z.enum(['0', '1', 'true', 'false']).optional(),
+      removeWorktree: booleanQueryFlag.optional(),
+      deleteBranch: booleanQueryFlag.optional(),
+      forceWorktree: booleanQueryFlag.optional(),
     }).strict().parse(request.query);
     const body = request.body && typeof request.body === 'object'
       ? z.object({
@@ -1722,7 +1725,7 @@ export async function createServer(options: ServerOptions) {
         }).strict().parse(request.body)
       : {};
     const flag = (q: string | undefined, b: boolean | undefined) =>
-      b !== undefined ? b : (q === '1' || q === 'true');
+      b ?? parseBooleanFlag(q);
     return board.deleteItem(request.params.id, {
       mode: body.mode ?? query.mode ?? 'delete',
       removeWorktree: flag(query.removeWorktree, body.removeWorktree),
@@ -1738,7 +1741,7 @@ export async function createServer(options: ServerOptions) {
   });
   app.addHook('onClose', async () => {
     try { store.close(); }
-    finally { await release(); }
+    finally { release(); }
   });
   runtime.start();
   githubSync.start();

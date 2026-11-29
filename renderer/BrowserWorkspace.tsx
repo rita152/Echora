@@ -96,6 +96,8 @@ function normalizeBrowserAddress(raw: string): string | null {
   return `https://www.google.com/search?q=${encodeURIComponent(text)}`;
 }
 
+const MULTI_PART_TLDS = new Set(['co.uk', 'com.cn', 'org.cn', 'net.cn', 'gov.cn', 'co.jp', 'com.hk', 'com.tw', 'com.au']);
+
 function rootDomainFromUrl(url: string | null | undefined): string | null {
   if (!url) return null;
   try {
@@ -103,9 +105,8 @@ function rootDomainFromUrl(url: string | null | undefined): string | null {
     if (!host || host === 'localhost' || /^\d+\.\d+\.\d+\.\d+$/.test(host)) return host || null;
     const parts = host.split('.');
     if (parts.length <= 2) return host;
-    const multiPartTlds = new Set(['co.uk', 'com.cn', 'org.cn', 'net.cn', 'gov.cn', 'co.jp', 'com.hk', 'com.tw', 'com.au']);
     const lastTwo = parts.slice(-2).join('.');
-    return multiPartTlds.has(lastTwo) && parts.length >= 3 ? parts.slice(-3).join('.') : lastTwo;
+    return MULTI_PART_TLDS.has(lastTwo) && parts.length >= 3 ? parts.slice(-3).join('.') : lastTwo;
   } catch {
     return null;
   }
@@ -1018,7 +1019,7 @@ export function BrowserView({
             }}
           />
           <span>{findResult.activeMatch}/{findResult.matches}</span>
-          <button type="button" aria-label="上一个结果" onClick={() => void findText(find ?? '', false, false)}>
+          <button type="button" aria-label="上一个结果" onClick={() => void findText(find, false, false)}>
             <Icon name="find-previous" />
           </button>
           <button type="submit" aria-label="下一个匹配">

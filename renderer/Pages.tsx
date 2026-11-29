@@ -194,10 +194,7 @@ export function SettingsPage({
   function updateFont(kind: 'ui' | 'code', value: number) {
     setFontSizes((current) => ({ ...current, [kind]: value }));
     setFontDrafts((current) => ({ ...current, [kind]: String(value) }));
-    document.documentElement.style.setProperty(
-      kind === 'ui' ? '--ui-font-size' : '--code-font-size',
-      `${value}px`,
-    );
+    document.documentElement.style.setProperty(`--${kind}-font-size`, `${value}px`);
     localStorage.setItem(`echora.${kind}FontSize`, String(value));
   }
   function commitFont(kind: 'ui' | 'code', min: number, max: number) {

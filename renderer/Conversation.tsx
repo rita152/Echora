@@ -397,9 +397,8 @@ export const Conversation = memo(function Conversation({
                             readOnly,
                           },
                         );
-                        if (cached?.compositeDataUrl || assetSummary?.compositeDataUrl) {
-                          resource.src = cached?.compositeDataUrl ?? assetSummary!.compositeDataUrl!;
-                        }
+                        const composite = cached?.compositeDataUrl ?? assetSummary?.compositeDataUrl;
+                        if (composite) resource.src = composite;
                         return (
                           <ImagePreviewButton
                             key={`${entry.id}:img:${index}`}

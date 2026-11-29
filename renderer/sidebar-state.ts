@@ -36,7 +36,7 @@ const sectionSchema = z.object({
   items: z.array(sectionItemSchema),
 }).strict();
 
-export const sidebarPreferencesSchema = z.object({
+const sidebarPreferencesSchema = z.object({
   version: z.literal(1),
   projects: z.array(projectSchema),
   removedProjectIds: identifiers,
@@ -97,7 +97,7 @@ export const sidebarPreferencesSchema = z.object({
 export type SidebarProjectMarker = z.infer<typeof projectMarkerSchema>;
 export type SidebarProject = z.infer<typeof projectSchema>;
 export type SidebarPreferences = z.infer<typeof sidebarPreferencesSchema>;
-export type SidebarProjectGroup = SidebarProject & { sessions: SessionRecord[] };
+type SidebarProjectGroup = SidebarProject & { sessions: SessionRecord[] };
 export type SidebarSection = z.infer<typeof sectionSchema>;
 export type SidebarSectionItem = z.infer<typeof sectionItemSchema>;
 
@@ -112,7 +112,7 @@ export interface SidebarProjection {
   sections: Array<SidebarSection & { projects: SidebarProjectGroup[]; sessions: SessionRecord[] }>;
 }
 
-export interface SidebarPreferenceStorage {
+interface SidebarPreferenceStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
 }

@@ -273,7 +273,7 @@ function FloatingMenuPortal({
   );
 }
 
-export interface EnvironmentPanelProps {
+interface EnvironmentPanelProps {
   open: boolean;
   session: SessionRecord | null;
   cwd: string;
@@ -477,10 +477,10 @@ export function EnvironmentPanel({
           : action === 'pull'
             ? '拉取完成'
             : '推送完成';
-      setFeedback({ tone: 'info', text: actionLabel });
-      if (result.output && result.output.length < 140) {
-        setFeedback({ tone: 'info', text: `${actionLabel}：${result.output}` });
-      }
+      setFeedback({
+        tone: 'info',
+        text: result.output && result.output.length < 140 ? `${actionLabel}：${result.output}` : actionLabel,
+      });
     } catch (cause) {
       setFeedback({ tone: 'error', text: String(cause) });
     } finally {

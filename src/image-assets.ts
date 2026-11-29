@@ -192,12 +192,7 @@ export class ImageAssetService {
 
     let compositeMimeType = originalMimeType!;
     let compositeFile = originalFile!;
-    if (input.compositeDataUrl && input.compositeDataUrl !== input.originalDataUrl) {
-      const composite = decodeImageDataUrl(input.compositeDataUrl, 'compositeDataUrl');
-      compositeMimeType = composite.mimeType;
-      compositeFile = `composite.${composite.extension}`;
-      await writeAtomicBinaryFile(join(assetDir, compositeFile), composite.bytes);
-    } else if (existing && input.annotations.length > 0 && input.compositeDataUrl) {
+    if (input.compositeDataUrl && (input.compositeDataUrl !== input.originalDataUrl || (existing && input.annotations.length > 0))) {
       const composite = decodeImageDataUrl(input.compositeDataUrl, 'compositeDataUrl');
       compositeMimeType = composite.mimeType;
       compositeFile = `composite.${composite.extension}`;
@@ -258,7 +253,6 @@ export class ImageAssetService {
   }
 
   private async verifyRowAccess(row: StoredImageAssetRow, requestedDeviceId?: string): Promise<void> {
-    this.assertDeviceAllowed(requestedDeviceId);
     if (
       row.metadata.device.id === this.device.id
       && row.metadata.cwd

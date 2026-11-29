@@ -1,6 +1,7 @@
 import type {
   BoardAttentionReason,
   BoardColumn,
+  BoardGitHubSource,
   BoardWorkerCounts,
   GitHubLifecycleItem,
   TaskSummary,
@@ -20,6 +21,7 @@ export interface BoardLifecycleInput {
     GitHubLifecycleItem,
     'prNumber' | 'prState' | 'prMergeable' | 'prReviewDecision' | 'checksSummary'
   > | null;
+  githubSource?: Pick<BoardGitHubSource, 'kind' | 'state'> | null;
   latestSync: Pick<WorktreeSyncRecord, 'verifyStatus'> | null;
   reviewSeenAt: string | null;
 }
@@ -39,6 +41,7 @@ export function deriveBoardLifecycle(input: BoardLifecycleInput): BoardLifecycle
     worktree,
     worktreeStatus,
     githubLink,
+    githubSource,
     latestSync,
     reviewSeenAt,
   } = input;
@@ -52,6 +55,8 @@ export function deriveBoardLifecycle(input: BoardLifecycleInput): BoardLifecycle
   if (latestSync?.verifyStatus === 'failed' || latestSync?.verifyStatus === 'timed_out') {
     attentionReasons.push('verify_failed');
   }
+
+  const hasBlockingAttention = attentionReasons.length > 0;
 
   const isRunning =
     latestTask?.status === 'queued'
@@ -76,25 +81,18 @@ export function deriveBoardLifecycle(input: BoardLifecycleInput): BoardLifecycle
   let derivedColumn: BoardColumn;
   if (isRunning) {
     derivedColumn = 'in_progress';
-  } else if (
-    attentionReasons.some(
-      reason =>
-        reason === 'task_failed'
-        || reason === 'task_interrupted'
-        || reason === 'pr_conflict'
-        || reason === 'ci_failed'
-        || reason === 'changes_requested'
-        || reason === 'verify_failed',
-    )
-  ) {
+  } else if (hasBlockingAttention) {
     derivedColumn = 'needs_attention';
   } else if (
     !sessionId
     && !hasDirtyIsolatedWorktree
     && !hasAheadIsolatedWorktree
-    && (githubLink?.prNumber ?? null) === null
+    && githubLink?.prNumber == null
   ) {
-    derivedColumn = 'draft';
+    derivedColumn =
+      githubSource?.state === 'closed' || githubSource?.state === 'merged'
+        ? 'done'
+        : 'draft';
   } else if (
     ((githubLink?.prState === 'MERGED' || githubLink?.prState === 'CLOSED') && !hasDirtyIsolatedWorktree)
     || (worktreeStatus === 'merged' && !hasDirtyIsolatedWorktree && githubLink?.prState !== 'OPEN')

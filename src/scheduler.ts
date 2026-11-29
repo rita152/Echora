@@ -164,7 +164,7 @@ export class SchedulerService {
     this.streamEvents.removeAllListeners();
   }
 
-  private emitStream(type: ScheduleStreamEvent['type'], data: unknown): ScheduleStreamEvent {
+  private emitStream(type: ScheduleStreamEvent['type'], data: unknown): void {
     const event: ScheduleStreamEvent = {
       id: ++this.streamSeq,
       type,
@@ -172,26 +172,22 @@ export class SchedulerService {
       createdAt: new Date().toISOString(),
     };
     this.streamEvents.emit('event', event);
-    return event;
+  }
+
+  private assertOrchestratorTriggerAccess(caller: SchedulerCallerContext | undefined, message: string): void {
+    if (caller?.callerSessionKind && caller.callerSessionKind !== 'orchestrator') {
+      throw new HttpError(403, message);
+    }
   }
 
   parseSchedule(input: { naturalLanguage?: string; rule?: ScheduleRule; timezone?: string }): ParsedSchedulePreview {
     const now = this.nowFn();
-    let tz: string;
     try {
-      tz = normalizeTimeZone(input.timezone);
-    } catch (error) {
-      throw new HttpError(400, errorMessage(error));
-    }
-    if (input.naturalLanguage?.trim()) {
-      try {
+      const tz = normalizeTimeZone(input.timezone);
+      if (input.naturalLanguage?.trim()) {
         return parseNaturalSchedule(input.naturalLanguage, tz, now);
-      } catch (error) {
-        throw new HttpError(400, errorMessage(error));
       }
-    }
-    if (input.rule) {
-      try {
+      if (input.rule) {
         const normalized = normalizeScheduleRule(input.rule, now);
         const upcomingRuns = previewUpcomingRuns(normalized, tz, 3, now);
         return {
@@ -201,9 +197,9 @@ export class SchedulerService {
           nextRunAt: upcomingRuns[0] ?? null,
           upcomingRuns,
         };
-      } catch (error) {
-        throw new HttpError(400, errorMessage(error));
       }
+    } catch (error) {
+      throw new HttpError(400, errorMessage(error));
     }
     throw new HttpError(400, 'Either rule or naturalLanguage must be provided');
   }
@@ -214,38 +210,29 @@ export class SchedulerService {
     timezone: string | undefined,
   ): { rule: ScheduleRule; naturalLanguage: string | null; timezone: string } {
     const now = this.nowFn();
-    let tz: string;
     try {
-      tz = normalizeTimeZone(timezone);
-    } catch (error) {
-      throw new HttpError(400, errorMessage(error));
-    }
-    if (rule) {
-      const parsed = scheduleRuleSchema.safeParse(rule);
-      if (!parsed.success) {
-        throw new HttpError(400, `Invalid schedule rule: ${parsed.error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`).join('; ')}`);
-      }
-      try {
+      const tz = normalizeTimeZone(timezone);
+      if (rule) {
+        const parsed = scheduleRuleSchema.safeParse(rule);
+        if (!parsed.success) {
+          throw new HttpError(400, `Invalid schedule rule: ${parsed.error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`).join('; ')}`);
+        }
         return {
           rule: normalizeScheduleRule(parsed.data, now),
           naturalLanguage: naturalLanguage?.trim() || null,
           timezone: tz,
         };
-      } catch (error) {
-        throw new HttpError(400, errorMessage(error));
       }
-    }
-    if (naturalLanguage?.trim()) {
-      try {
+      if (naturalLanguage?.trim()) {
         const parsed = parseNaturalSchedule(naturalLanguage, tz, now);
         return {
           rule: parsed.rule,
           naturalLanguage: naturalLanguage.trim(),
           timezone: parsed.timezone,
         };
-      } catch (error) {
-        throw new HttpError(400, errorMessage(error));
       }
+    } catch (error) {
+      throw error instanceof HttpError ? error : new HttpError(400, errorMessage(error));
     }
     throw new HttpError(400, 'Schedule requires either a structured rule or a naturalLanguage expression');
   }
@@ -255,9 +242,7 @@ export class SchedulerService {
     caller?: SchedulerCallerContext,
   ): SessionRecord {
     // Role restriction: trigger is ONLY available to orchestrator sessions.
-    if (caller?.callerSessionKind && caller.callerSessionKind !== 'orchestrator') {
-      throw new HttpError(403, 'Scheduled trigger mode is only available to orchestrator sessions');
-    }
+    this.assertOrchestratorTriggerAccess(caller, 'Scheduled trigger mode is only available to orchestrator sessions');
     let resolvedSessionId = sessionId ?? null;
     if (caller?.source === 'agent' && caller.callerSessionId) {
       if (resolvedSessionId && resolvedSessionId !== caller.callerSessionId) {
@@ -414,11 +399,11 @@ export class SchedulerService {
     const nextMode = patch.mode ?? existing.mode;
     const now = this.nowFn();
 
-    if (nextMode === 'trigger' && caller?.callerSessionKind && caller.callerSessionKind !== 'orchestrator') {
-      throw new HttpError(403, 'Scheduled trigger mode is only available to orchestrator sessions');
+    if (nextMode === 'trigger') {
+      this.assertOrchestratorTriggerAccess(caller, 'Scheduled trigger mode is only available to orchestrator sessions');
     }
-    if (existing.mode === 'trigger' && caller?.callerSessionKind && caller.callerSessionKind !== 'orchestrator') {
-      throw new HttpError(403, 'Only orchestrator sessions can modify trigger schedules');
+    if (existing.mode === 'trigger') {
+      this.assertOrchestratorTriggerAccess(caller, 'Only orchestrator sessions can modify trigger schedules');
     }
 
     const scheduleChanged = patch.rule !== undefined
@@ -514,8 +499,8 @@ export class SchedulerService {
 
   pause(id: string, caller?: SchedulerCallerContext): ScheduledTaskRecord {
     const existing = this.get(id);
-    if (existing.mode === 'trigger' && caller?.callerSessionKind && caller.callerSessionKind !== 'orchestrator') {
-      throw new HttpError(403, 'Only orchestrator sessions can pause trigger schedules');
+    if (existing.mode === 'trigger') {
+      this.assertOrchestratorTriggerAccess(caller, 'Only orchestrator sessions can pause trigger schedules');
     }
     const updated: ScheduledTaskRecord = {
       ...existing,
@@ -558,8 +543,8 @@ export class SchedulerService {
 
   delete(id: string, caller?: SchedulerCallerContext): { id: string; deleted: true } {
     const existing = this.get(id);
-    if (existing.mode === 'trigger' && caller?.callerSessionKind && caller.callerSessionKind !== 'orchestrator') {
-      throw new HttpError(403, 'Only orchestrator sessions can delete trigger schedules');
+    if (existing.mode === 'trigger') {
+      this.assertOrchestratorTriggerAccess(caller, 'Only orchestrator sessions can delete trigger schedules');
     }
     this.store.deleteScheduledTask(id);
     this.emitStream('schedule.deleted', { id });
@@ -569,8 +554,8 @@ export class SchedulerService {
 
   async runNow(id: string, caller?: SchedulerCallerContext): Promise<ScheduledTaskRunRecord> {
     const existing = this.get(id);
-    if (existing.mode === 'trigger' && caller?.callerSessionKind && caller.callerSessionKind !== 'orchestrator') {
-      throw new HttpError(403, 'Only orchestrator sessions can trigger this schedule');
+    if (existing.mode === 'trigger') {
+      this.assertOrchestratorTriggerAccess(caller, 'Only orchestrator sessions can trigger this schedule');
     }
     return this.executeSchedule(existing.id, 'manual');
   }
@@ -658,16 +643,7 @@ export class SchedulerService {
     const nowMs = now.getTime();
     const activeSchedules = this.store.listScheduledTasks({ status: 'active' });
     for (const schedule of activeSchedules) {
-      if (!schedule.nextRunAt) {
-        const computed = computeNextRunAt(schedule.rule, schedule.timezone, now);
-        if (computed) {
-          this.store.updateScheduledTask({ ...schedule, nextRunAt: computed, updatedAt: now.toISOString() });
-        } else {
-          this.store.updateScheduledTask({ ...schedule, status: 'completed', nextRunAt: null, updatedAt: now.toISOString() });
-        }
-        continue;
-      }
-      const nextMs = Date.parse(schedule.nextRunAt);
+      const nextMs = schedule.nextRunAt ? Date.parse(schedule.nextRunAt) : Number.NaN;
       if (Number.isNaN(nextMs)) {
         const computed = computeNextRunAt(schedule.rule, schedule.timezone, now);
         this.store.updateScheduledTask({
@@ -870,18 +846,6 @@ export class SchedulerService {
           cwd: targetSession.cwd,
           logs: [...logs],
         };
-        this.store.updateScheduledTaskRun(run);
-        const latestSchedule = this.store.getScheduledTask(schedule.id);
-        if (latestSchedule) {
-          const synced: ScheduledTaskRecord = {
-            ...latestSchedule,
-            lastSessionId: targetSession.id,
-            updatedAt: new Date().toISOString(),
-          };
-          this.store.updateScheduledTask(synced);
-          this.emitStream('schedule.updated', synced);
-        }
-        this.emitStream('schedule.run_updated', run);
       } else {
         // new_session mode
         if (!schedule.cwd) {
@@ -966,19 +930,20 @@ export class SchedulerService {
           branch,
           logs: [...logs],
         };
-        this.store.updateScheduledTaskRun(run);
-        const latestSchedule = this.store.getScheduledTask(schedule.id);
-        if (latestSchedule) {
-          const synced: ScheduledTaskRecord = {
-            ...latestSchedule,
-            lastSessionId: createdSession.id,
-            updatedAt: new Date().toISOString(),
-          };
-          this.store.updateScheduledTask(synced);
-          this.emitStream('schedule.updated', synced);
-        }
-        this.emitStream('schedule.run_updated', run);
       }
+
+      this.store.updateScheduledTaskRun(run);
+      const latestSchedule = this.store.getScheduledTask(schedule.id);
+      if (latestSchedule && run.sessionId) {
+        const synced: ScheduledTaskRecord = {
+          ...latestSchedule,
+          lastSessionId: run.sessionId,
+          updatedAt: new Date().toISOString(),
+        };
+        this.store.updateScheduledTask(synced);
+        this.emitStream('schedule.updated', synced);
+      }
+      this.emitStream('schedule.run_updated', run);
 
       // If the runtime task already finished synchronously/fast before we stored taskId, reconcile now.
       if (run.taskId) {
@@ -1081,7 +1046,7 @@ export class SchedulerService {
   private publishNotification(
     schedule: ScheduledTaskRecord,
     run: ScheduledTaskRunRecord,
-  ): ScheduledNotificationRecord {
+  ): void {
     const status = run.status === 'running' ? 'failed' : run.status;
     const notification: ScheduledNotificationRecord = {
       id: randomUUID(),
@@ -1101,7 +1066,6 @@ export class SchedulerService {
     };
     this.store.createScheduledNotification(notification);
     this.emitStream('schedule.notification', notification);
-    return notification;
   }
 
   async handleToolCall(

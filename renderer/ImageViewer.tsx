@@ -73,9 +73,10 @@ interface DraftStroke {
 
 const zoomOptions = [0.25, 0.5, 1, 1.5, 2] as const;
 
-const colorRow1 = ['#ffffff', '#6b7280', '#92400d', '#dc2626', '#f97316', '#f59e0b'] as const;
-const colorRow2 = ['#16a34a', '#0d9488', '#06b6d4', '#2563eb', '#4f46e5', '#9333ea', '#db2777'] as const;
-const presetColors: readonly string[] = [...colorRow1, ...colorRow2];
+const presetColors: readonly string[] = [
+  '#ffffff', '#6b7280', '#92400d', '#dc2626', '#f97316', '#f59e0b',
+  '#16a34a', '#0d9488', '#06b6d4', '#2563eb', '#4f46e5', '#9333ea', '#db2777',
+];
 
 const shapeOptions: ReadonlyArray<{ value: ShapeValue; label: string }> = [
   { value: 'line', label: '直线' },
@@ -1070,6 +1071,21 @@ export function ImageViewer({
     setCommentText('');
   }
 
+  function commitComments(update: (comments: ImageComment[]) => ImageComment[]) {
+    const current = latestEditorRef.current;
+    const nextSnapshot: Snapshot = {
+      ...snapshot(current),
+      comments: update(current.comments),
+    };
+    dirtyRef.current = true;
+    setEditor({
+      ...nextSnapshot,
+      undo: [...current.undo, snapshot(current)].slice(-80),
+      redo: [],
+    });
+    void persistEditorSnapshot(nextSnapshot).catch(cause => setError(String(cause)));
+  }
+
   function submitComment() {
     if (!pendingComment || !commentText.trim() || activeResource.readOnly) return;
     const comment: ImageComment = {
@@ -1078,62 +1094,30 @@ export function ImageViewer({
       y: pendingComment.y,
       text: commentText.trim(),
     };
-    const current = latestEditorRef.current;
-    const nextSnapshot: Snapshot = {
-      ...snapshot(current),
-      comments: [...current.comments, comment],
-    };
-    dirtyRef.current = true;
-    setEditor({
-      ...nextSnapshot,
-      undo: [...current.undo, snapshot(current)].slice(-80),
-      redo: [],
-    });
     setPendingComment(null);
     setCommentText('');
-    void persistEditorSnapshot(nextSnapshot).catch(cause => setError(String(cause)));
+    commitComments(comments => [...comments, comment]);
   }
 
   function saveEditedComment() {
     if (!editingCommentId || !editingCommentText.trim() || activeResource.readOnly) return;
     const nextText = editingCommentText.trim();
     const targetId = editingCommentId;
-    const current = latestEditorRef.current;
-    const nextSnapshot: Snapshot = {
-      ...snapshot(current),
-      comments: current.comments.map(comment =>
-        comment.id === targetId ? { ...comment, text: nextText } : comment),
-    };
-    dirtyRef.current = true;
-    setEditor({
-      ...nextSnapshot,
-      undo: [...current.undo, snapshot(current)].slice(-80),
-      redo: [],
-    });
     setEditingCommentId(null);
     setEditingCommentText('');
-    void persistEditorSnapshot(nextSnapshot).catch(cause => setError(String(cause)));
+    commitComments(comments => comments.map(comment => (
+      comment.id === targetId ? { ...comment, text: nextText } : comment
+    )));
   }
 
   function deleteComment(id: string) {
     if (activeResource.readOnly) return;
-    const current = latestEditorRef.current;
-    const nextSnapshot: Snapshot = {
-      ...snapshot(current),
-      comments: current.comments.filter(comment => comment.id !== id),
-    };
-    dirtyRef.current = true;
-    setEditor({
-      ...nextSnapshot,
-      undo: [...current.undo, snapshot(current)].slice(-80),
-      redo: [],
-    });
     if (activeCommentId === id) setActiveCommentId(null);
     if (editingCommentId === id) {
       setEditingCommentId(null);
       setEditingCommentText('');
     }
-    void persistEditorSnapshot(nextSnapshot).catch(cause => setError(String(cause)));
+    commitComments(comments => comments.filter(comment => comment.id !== id));
   }
 
   async function saveAnnotations() {
@@ -1361,10 +1345,11 @@ export function ImageViewer({
         comments: editor.comments,
       };
       const assetId = await persistEditorSnapshot(currentSnapshot, { allowCreateEmpty: true }).catch(() => null);
+      const resolvedAssetId = assetId ?? persistedAssetIdRef.current;
       onOpenSidePanel({
         ...resource,
-        id: assetId ?? persistedAssetIdRef.current ?? activeResource.assetId ?? activeResource.id,
-        ...(assetId ? { assetId } : persistedAssetIdRef.current ? { assetId: persistedAssetIdRef.current } : {}),
+        id: resolvedAssetId ?? activeResource.assetId ?? activeResource.id,
+        ...(resolvedAssetId ? { assetId: resolvedAssetId } : {}),
         lookupKey: activeResource.lookupKey,
         sessionId: activeResource.sessionId,
         readOnly: activeResource.readOnly,
@@ -1591,16 +1576,16 @@ export function ImageViewer({
           className="image-viewer-stage"
           onWheel={onWheel}
           onPointerDown={(event) => {
-            if (mode === 'idle') startPan(event as unknown as ReactPointerEvent<HTMLDivElement>);
+            if (mode === 'idle') startPan(event);
           }}
           onPointerMove={(event) => {
-            if (mode === 'idle') movePan(event as unknown as ReactPointerEvent<HTMLDivElement>);
+            if (mode === 'idle') movePan(event);
           }}
           onPointerUp={(event) => {
-            if (mode === 'idle') endPan(event as unknown as ReactPointerEvent<HTMLDivElement>);
+            if (mode === 'idle') endPan(event);
           }}
           onPointerCancel={(event) => {
-            if (mode === 'idle') endPan(event as unknown as ReactPointerEvent<HTMLDivElement>);
+            if (mode === 'idle') endPan(event);
           }}
           onDoubleClick={(event) => {
             if (mode !== 'idle' || (event.target as Element).closest('button')) return;
@@ -1790,7 +1775,7 @@ export function ImageViewer({
                   className="image-viewer-pill image-viewer-round image-viewer-action"
                   aria-label="关闭查看器"
                   title="关闭查看器"
-                  onClick={() => onClose?.()}
+                  onClick={onClose}
                 >
                   <Icon name="image-viewer-close" size={16} />
                 </button>

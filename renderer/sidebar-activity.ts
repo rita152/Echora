@@ -13,7 +13,7 @@ export interface SidebarActivitySession {
   fresh: string[];
   visible: number;
 }
-export interface SidebarActivityGroup { id: string; label: string; sessions: string[]; wrapped: boolean }
+interface SidebarActivityGroup { id: string; label: string; sessions: string[]; wrapped: boolean }
 
 const rank: Record<Attention, number> = { unread: 0, active: 1, idle: 2 };
 const unique = (ids: string[]) => [...new Set(ids)];

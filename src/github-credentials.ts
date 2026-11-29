@@ -65,7 +65,7 @@ function envTokenForHost(host: string): string | null {
   return process.env.GH_ENTERPRISE_TOKEN?.trim() || null;
 }
 
-async function readGhCliHostStatus(host: string): Promise<{ login: string | null; error: string | null } | null> {
+async function readGhCliHostStatus(host: string): Promise<{ login: string | null } | null> {
   try {
     const result = await run('gh', ['auth', 'status', '--hostname', host], {
       timeout: 3_000,
@@ -74,14 +74,13 @@ async function readGhCliHostStatus(host: string): Promise<{ login: string | null
     });
     const combined = `${result.stdout}\n${result.stderr}`;
     const match = /Logged in to [^\s]+ account ([^\s(]+)/i.exec(combined);
-    return { login: match?.[1] ?? null, error: null };
+    return { login: match?.[1] ?? null };
   } catch (error) {
     const failure = error as NodeJS.ErrnoException & { stdout?: string; stderr?: string };
     if (failure.code === 'ENOENT') return null;
     const combined = `${failure.stdout ?? ''}\n${failure.stderr ?? ''}`;
     const match = /Logged in to [^\s]+ account ([^\s(]+)/i.exec(combined);
-    if (match?.[1]) return { login: match[1], error: null };
-    return null;
+    return match?.[1] ? { login: match[1] } : null;
   }
 }
 
@@ -95,7 +94,7 @@ export class GitHubCredentials {
   private cached: CredentialsFile | null = null;
   private loading: Promise<CredentialsFile> | null = null;
   private writeQueue: Promise<void> = Promise.resolve();
-  private ghStatusCache = new Map<string, { checkedAt: number; status: { login: string | null; error: string | null } | null }>();
+  private ghStatusCache = new Map<string, { checkedAt: number; status: { login: string | null } | null }>();
 
   constructor(private readonly dataDir: string) {
     this.filePath = join(dataDir, 'github-credentials.json');
@@ -212,7 +211,7 @@ export class GitHubCredentials {
       if (includeGhCliCheck) {
         const now = Date.now();
         const cachedGh = this.ghStatusCache.get(host);
-        let ghStatus: { login: string | null; error: string | null } | null;
+        let ghStatus: { login: string | null } | null;
         if (cachedGh && now - cachedGh.checkedAt < 15_000) {
           ghStatus = cachedGh.status;
         } else {
@@ -230,7 +229,7 @@ export class GitHubCredentials {
             label: 'gh CLI session',
             scopes: [],
             updatedAt: null,
-            error: ghStatus.error,
+            error: null,
           };
         }
       }

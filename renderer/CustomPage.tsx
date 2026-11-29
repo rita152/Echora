@@ -137,6 +137,25 @@ function defaultMcpForm(scope: CustomResourceScope): McpFormState {
   };
 }
 
+function toKvDrafts(items: ReadonlyArray<{ key: string; value: string; secret: boolean; hasValue: boolean }>): KeyValueDraft[] {
+  return items.map((item) => ({
+    id: nextKvId(),
+    key: item.key,
+    value: item.value,
+    secret: item.secret,
+    keepExisting: item.secret && item.hasValue,
+  }));
+}
+
+function serializeKvDrafts(items: readonly KeyValueDraft[]) {
+  return items
+    .filter((item) => item.key.trim().length > 0)
+    .map((item) => ({
+      key: item.key.trim(),
+      ...(item.keepExisting ? { keepExisting: true } : { value: item.value }),
+    }));
+}
+
 function mcpFormFromServer(server: CustomMcpServerItem): McpFormState {
   return {
     mode: 'edit',
@@ -150,21 +169,9 @@ function mcpFormFromServer(server: CustomMcpServerItem): McpFormState {
     command: server.command ?? '',
     argsText: formatArgsInput(server.args),
     cwd: server.cwd ?? '',
-    env: server.env.map((item) => ({
-      id: nextKvId(),
-      key: item.key,
-      value: item.value,
-      secret: item.secret,
-      keepExisting: item.secret && item.hasValue,
-    })),
+    env: toKvDrafts(server.env),
     url: server.url ?? '',
-    headers: server.headers.map((item) => ({
-      id: nextKvId(),
-      key: item.key,
-      value: item.value,
-      secret: item.secret,
-      keepExisting: item.secret && item.hasValue,
-    })),
+    headers: toKvDrafts(server.headers),
   };
 }
 
@@ -411,6 +418,19 @@ export function CustomPage({
     });
   }, [snapshot, scopeFilter, normalizedQuery]);
 
+  async function runResourceAction(key: string, action: () => Promise<void>, clearNotice = true) {
+    setBusyKey(key);
+    setError(null);
+    if (clearNotice) setNotice(null);
+    try {
+      await action();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
   // ---- Skill handlers ----
 
   async function handleImportSkill() {
@@ -422,10 +442,7 @@ export function CustomPage({
       setError('项目作用域需要先选择当前项目目录。');
       return;
     }
-    setBusyKey('skill:import');
-    setError(null);
-    setNotice(null);
-    try {
+    await runResourceAction('skill:import', async () => {
       const result = await window.echora.request<{ imported: string[]; snapshot: CustomResourcesSnapshot }>(
         'POST',
         '/custom/skills/import',
@@ -444,11 +461,7 @@ export function CustomPage({
       setSkillImportName('');
       setSkillImportSubpath('');
       applyUpdatedSnapshot(result.snapshot, `已导入 ${result.imported.length} 个技能。`);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusyKey(null);
-    }
+    });
   }
 
   async function handleCreateSkill() {
@@ -460,16 +473,14 @@ export function CustomPage({
       setError('项目作用域需要先选择当前项目目录。');
       return;
     }
-    setBusyKey('skill:create');
-    setError(null);
-    setNotice(null);
-    try {
+    await runResourceAction('skill:create', async () => {
+      const createdName = skillCreateName.trim();
       const next = await window.echora.request<CustomResourcesSnapshot>(
         'POST',
         '/custom/skills/create',
         {
           scope: skillScope,
-          name: skillCreateName.trim(),
+          name: createdName,
           description: skillCreateDesc.trim(),
           content: skillCreateBody,
           disableModelInvocation: skillDisableModel,
@@ -482,18 +493,12 @@ export function CustomPage({
       setSkillCreateDesc('');
       setSkillCreateBody('');
       setSkillDisableModel(false);
-      applyUpdatedSnapshot(next, `已创建技能「${skillCreateName.trim()}」。`);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusyKey(null);
-    }
+      applyUpdatedSnapshot(next, `已创建技能「${createdName}」。`);
+    });
   }
 
   async function handleOpenSkillEditor(skill: CustomSkillItem) {
-    setBusyKey(`skill:read:${skill.id}`);
-    setError(null);
-    try {
+    await runResourceAction(`skill:read:${skill.id}`, async () => {
       const params = new URLSearchParams({ path: skill.filePath });
       if (effectiveCwd) params.set('cwd', effectiveCwd);
       const data = await window.echora.request<CustomSkillContent>(
@@ -512,18 +517,11 @@ export function CustomPage({
         editable: data.editable,
         saving: false,
       });
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusyKey(null);
-    }
+    }, false);
   }
 
   async function handleToggleSkill(skill: CustomSkillItem) {
-    setBusyKey(`skill:toggle:${skill.id}`);
-    setError(null);
-    setNotice(null);
-    try {
+    await runResourceAction(`skill:toggle:${skill.id}`, async () => {
       const next = await window.echora.request<CustomResourcesSnapshot>(
         'POST',
         '/custom/skills/toggle',
@@ -536,18 +534,11 @@ export function CustomPage({
         requestDeviceId,
       );
       applyUpdatedSnapshot(next, `${!skill.enabled ? '已启用' : '已停用'}技能「${skill.name}」。`);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusyKey(null);
-    }
+    });
   }
 
   async function handleUpdateSkill(skill: CustomSkillItem) {
-    setBusyKey(`skill:update:${skill.id}`);
-    setError(null);
-    setNotice(null);
-    try {
+    await runResourceAction(`skill:update:${skill.id}`, async () => {
       const result = await window.echora.request<{ updated: boolean; message: string; snapshot: CustomResourcesSnapshot }>(
         'POST',
         '/custom/skills/update',
@@ -558,18 +549,11 @@ export function CustomPage({
         requestDeviceId,
       );
       applyUpdatedSnapshot(result.snapshot, `${skill.name}：${result.message}`);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusyKey(null);
-    }
+    });
   }
 
   async function handleRemoveSkill(skill: CustomSkillItem) {
-    setBusyKey(`skill:remove:${skill.id}`);
-    setError(null);
-    setNotice(null);
-    try {
+    await runResourceAction(`skill:remove:${skill.id}`, async () => {
       const next = await window.echora.request<CustomResourcesSnapshot>(
         'POST',
         '/custom/skills/remove',
@@ -581,11 +565,7 @@ export function CustomPage({
       );
       setConfirmDeleteKey(null);
       applyUpdatedSnapshot(next, `已移除技能「${skill.name}」。`);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusyKey(null);
-    }
+    });
   }
 
   // ---- MCP handlers ----
@@ -609,10 +589,7 @@ export function CustomPage({
       return;
     }
 
-    setBusyKey('mcp:save');
-    setError(null);
-    setNotice(null);
-    try {
+    await runResourceAction('mcp:save', async () => {
       const timeoutNum = mcpForm.timeout.trim() ? Number(mcpForm.timeout.trim()) : null;
       const body = {
         scope: mcpForm.scope,
@@ -626,53 +603,36 @@ export function CustomPage({
               command: mcpForm.command.trim(),
               args: parseArgsInput(mcpForm.argsText),
               cwd: mcpForm.cwd.trim() || null,
-              env: mcpForm.env
-                .filter((item) => item.key.trim().length > 0)
-                .map((item) => ({
-                  key: item.key.trim(),
-                  ...(item.keepExisting ? { keepExisting: true } : { value: item.value }),
-                })),
+              env: serializeKvDrafts(mcpForm.env),
             }
           : {
               url: mcpForm.url.trim(),
-              headers: mcpForm.headers
-                .filter((item) => item.key.trim().length > 0)
-                .map((item) => ({
-                  key: item.key.trim(),
-                  ...(item.keepExisting ? { keepExisting: true } : { value: item.value }),
-                })),
+              headers: serializeKvDrafts(mcpForm.headers),
             }),
         ...(effectiveCwd ? { projectCwd: effectiveCwd } : {}),
       };
 
+      const savedName = mcpForm.name.trim();
       const next = mcpForm.mode === 'create'
         ? await window.echora.request<CustomResourcesSnapshot>(
             'POST',
             '/custom/mcp/servers',
-            { name: mcpForm.name.trim(), ...body },
+            { name: savedName, ...body },
             requestDeviceId,
           )
         : await window.echora.request<CustomResourcesSnapshot>(
             'PATCH',
-            `/custom/mcp/servers/${encodeURIComponent(mcpForm.name.trim())}`,
+            `/custom/mcp/servers/${encodeURIComponent(savedName)}`,
             body,
             requestDeviceId,
           );
-      const savedName = mcpForm.name.trim();
       setMcpForm(null);
       applyUpdatedSnapshot(next, `已保存 MCP 服务器「${savedName}」。`);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusyKey(null);
-    }
+    });
   }
 
   async function handleToggleMcp(server: CustomMcpServerItem) {
-    setBusyKey(`mcp:toggle:${server.scope}:${server.name}`);
-    setError(null);
-    setNotice(null);
-    try {
+    await runResourceAction(`mcp:toggle:${server.scope}:${server.name}`, async () => {
       const next = await window.echora.request<CustomResourcesSnapshot>(
         'POST',
         `/custom/mcp/servers/${encodeURIComponent(server.name)}/toggle`,
@@ -684,19 +644,12 @@ export function CustomPage({
         requestDeviceId,
       );
       applyUpdatedSnapshot(next, `${!server.enabled ? '已启用' : '已停用'} MCP 服务器「${server.name}」。`);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusyKey(null);
-    }
+    });
   }
 
   async function handleTestMcp(server: CustomMcpServerItem) {
     const key = `mcp:${server.scope}:${server.name}`;
-    setBusyKey(`mcp:test:${server.scope}:${server.name}`);
-    setError(null);
-    setNotice(null);
-    try {
+    await runResourceAction(`mcp:test:${server.scope}:${server.name}`, async () => {
       const response = await window.echora.request<{ result: CustomMcpTestResult; snapshot: CustomResourcesSnapshot }>(
         'POST',
         `/custom/mcp/servers/${encodeURIComponent(server.name)}/test`,
@@ -711,18 +664,11 @@ export function CustomPage({
         ? `MCP「${server.name}」连接成功（${response.result.latencyMs}ms，发现 ${response.result.tools.length} 个工具）。`
         : `MCP「${server.name}」测试未通过：${response.result.error ?? response.result.status}`;
       applyUpdatedSnapshot(response.snapshot, message);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusyKey(null);
-    }
+    });
   }
 
   async function handleRemoveMcp(server: CustomMcpServerItem) {
-    setBusyKey(`mcp:remove:${server.scope}:${server.name}`);
-    setError(null);
-    setNotice(null);
-    try {
+    await runResourceAction(`mcp:remove:${server.scope}:${server.name}`, async () => {
       const next = await window.echora.request<CustomResourcesSnapshot>(
         'POST',
         `/custom/mcp/servers/${encodeURIComponent(server.name)}/remove`,
@@ -734,11 +680,7 @@ export function CustomPage({
       );
       setConfirmDeleteKey(null);
       applyUpdatedSnapshot(next, `已移除 MCP 服务器「${server.name}」。`);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusyKey(null);
-    }
+    });
   }
 
   // ---- Extension handlers ----
@@ -752,36 +694,26 @@ export function CustomPage({
       setError('项目作用域需要先选择当前项目目录。');
       return;
     }
-    setBusyKey('ext:install');
-    setError(null);
-    setNotice(null);
-    try {
+    await runResourceAction('ext:install', async () => {
+      const installedSource = extSourceInput.trim();
       const next = await window.echora.request<CustomResourcesSnapshot>(
         'POST',
         '/custom/extensions/install',
         {
           scope: extScope,
-          source: extSourceInput.trim(),
+          source: installedSource,
           ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
         },
         requestDeviceId,
       );
-      const installedSource = extSourceInput.trim();
       setExtInstallOpen(false);
       setExtSourceInput('');
       applyUpdatedSnapshot(next, `已安装扩展「${installedSource}」。`);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusyKey(null);
-    }
+    });
   }
 
   async function handleToggleExtension(ext: CustomExtensionItem) {
-    setBusyKey(`ext:toggle:${ext.id}`);
-    setError(null);
-    setNotice(null);
-    try {
+    await runResourceAction(`ext:toggle:${ext.id}`, async () => {
       const next = await window.echora.request<CustomResourcesSnapshot>(
         'POST',
         '/custom/extensions/toggle',
@@ -794,18 +726,11 @@ export function CustomPage({
         requestDeviceId,
       );
       applyUpdatedSnapshot(next, `${!ext.enabled ? '已启用' : '已停用'}扩展「${ext.name}」。`);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusyKey(null);
-    }
+    });
   }
 
   async function handleUpdateExtension(ext: CustomExtensionItem) {
-    setBusyKey(`ext:update:${ext.id}`);
-    setError(null);
-    setNotice(null);
-    try {
+    await runResourceAction(`ext:update:${ext.id}`, async () => {
       const result = await window.echora.request<{ updated: boolean; message: string; snapshot: CustomResourcesSnapshot }>(
         'POST',
         '/custom/extensions/update',
@@ -817,18 +742,11 @@ export function CustomPage({
         requestDeviceId,
       );
       applyUpdatedSnapshot(result.snapshot, `${ext.name}：${result.message}`);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusyKey(null);
-    }
+    });
   }
 
   async function handleRemoveExtension(ext: CustomExtensionItem) {
-    setBusyKey(`ext:remove:${ext.id}`);
-    setError(null);
-    setNotice(null);
-    try {
+    await runResourceAction(`ext:remove:${ext.id}`, async () => {
       const next = await window.echora.request<CustomResourcesSnapshot>(
         'POST',
         '/custom/extensions/remove',
@@ -841,19 +759,13 @@ export function CustomPage({
       );
       setConfirmDeleteKey(null);
       applyUpdatedSnapshot(next, `已卸载扩展「${ext.name}」。`);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusyKey(null);
-    }
+    });
   }
 
   // ---- Prompt Template handlers ----
 
   async function handleOpenTemplateEditor(filePath: string) {
-    setBusyKey(`tpl:read:${filePath}`);
-    setError(null);
-    try {
+    await runResourceAction(`tpl:read:${filePath}`, async () => {
       const params = new URLSearchParams({ path: filePath });
       if (effectiveCwd) params.set('cwd', effectiveCwd);
       const data = await window.echora.request<{
@@ -873,11 +785,7 @@ export function CustomPage({
         editable: data.editable,
         saving: false,
       });
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusyKey(null);
-    }
+    }, false);
   }
 
   async function handleCreateTemplate() {
@@ -889,16 +797,14 @@ export function CustomPage({
       setError('项目作用域需要先选择当前项目目录。');
       return;
     }
-    setBusyKey('tpl:create');
-    setError(null);
-    setNotice(null);
-    try {
+    await runResourceAction('tpl:create', async () => {
+      const createdName = tplName.trim();
       const next = await window.echora.request<CustomResourcesSnapshot>(
         'POST',
         '/custom/templates/create',
         {
           scope: tplScope,
-          name: tplName.trim(),
+          name: createdName,
           ...(tplDesc.trim() ? { description: tplDesc.trim() } : {}),
           content: tplBody,
           ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
@@ -909,19 +815,12 @@ export function CustomPage({
       setTplName('');
       setTplDesc('');
       setTplBody('');
-      applyUpdatedSnapshot(next, `已创建提示词模板「${tplName.trim()}」。`);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusyKey(null);
-    }
+      applyUpdatedSnapshot(next, `已创建提示词模板「${createdName}」。`);
+    });
   }
 
   async function handleRemoveTemplate(filePath: string, name: string) {
-    setBusyKey(`tpl:remove:${filePath}`);
-    setError(null);
-    setNotice(null);
-    try {
+    await runResourceAction(`tpl:remove:${filePath}`, async () => {
       const next = await window.echora.request<CustomResourcesSnapshot>(
         'POST',
         '/custom/templates/remove',
@@ -933,11 +832,7 @@ export function CustomPage({
       );
       setConfirmDeleteKey(null);
       applyUpdatedSnapshot(next, `已移除提示词模板「${name}」。`);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusyKey(null);
-    }
+    });
   }
 
   async function handleSaveEditor() {

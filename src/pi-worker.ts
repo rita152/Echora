@@ -153,19 +153,20 @@ async function initialize(config: WorkerConfig): Promise<void> {
   if (initialModel && !model) {
     throw new Error(`Unknown Pi model: ${initialModel.provider}/${initialModel.modelId}`);
   }
+  const sessionKind = config.sessionKind ?? 'orchestrator';
   const customTools: ToolDefinition[] = [];
   if (config.browserBridgePath) {
     customTools.push(createBrowserToolDefinition(config.sessionId, config.browserBridgePath));
   }
   if (config.enableScheduleTool) {
     customTools.push(createScheduleToolDefinition({
-      sessionKind: config.sessionKind ?? 'orchestrator',
+      sessionKind,
       invoke: (args, signal) => invokeParentTool('schedule', args, signal),
     }));
   }
-  if (config.enableWorktreeWorkerTool && (config.sessionKind ?? 'orchestrator') === 'orchestrator') {
+  if (config.enableWorktreeWorkerTool && sessionKind === 'orchestrator') {
     customTools.push(createWorktreeWorkerToolDefinition({
-      sessionKind: config.sessionKind ?? 'orchestrator',
+      sessionKind,
       invoke: (args, signal) => invokeParentTool('worktree_worker', args, signal),
     }));
   }

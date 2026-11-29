@@ -61,7 +61,7 @@ const languageByFilename: Record<string, string> = {
 
 export function fileLanguage(path: string | null | undefined): string | undefined {
   if (!path) return undefined;
-  const filename = path.split('/').at(-1)?.toLocaleLowerCase() ?? '';
+  const filename = path.split('/').at(-1)!.toLocaleLowerCase();
   const special = languageByFilename[filename];
   if (special) return special;
   const extension = filename.includes('.') ? filename.split('.').at(-1) : undefined;

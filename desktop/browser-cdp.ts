@@ -15,7 +15,7 @@ export interface ManagedBrowserEntry {
   agentControlled?: boolean;
 }
 
-export interface BrowserCdpHost {
+interface BrowserCdpHost {
   browsers: Map<string, ManagedBrowserEntry>;
   ensureBrowser(tabId: string, sessionId?: string | null): WebContentsView;
   closeBrowser(tabId: string): void;
@@ -68,9 +68,9 @@ const browserCommandSchema = z.object({
   depth: z.number().int().min(1).max(32).optional(),
 }).strict();
 
-export type BrowserCommandInput = z.infer<typeof browserCommandSchema>;
+type BrowserCommandInput = z.infer<typeof browserCommandSchema>;
 
-export interface BrowserCommandResponse {
+interface BrowserCommandResponse {
   ok: true;
   action: BrowserCommandInput['action'];
   tabId?: string;
@@ -279,6 +279,24 @@ async function dispatchKey(contents: WebContents, keyName: string): Promise<void
   });
 }
 
+async function loadPageUrl(contents: WebContents, url: string): Promise<void> {
+  try {
+    await contents.loadURL(url);
+  } catch (cause) {
+    if ((cause as { code?: string }).code !== 'ERR_ABORTED') throw cause;
+  }
+  await waitForPageReady(contents);
+}
+
+function quadCenter(box: { model?: { content?: number[]; border?: number[] } } | null): { x: number; y: number } | null {
+  const quad = box?.model?.content ?? box?.model?.border;
+  if (!quad || quad.length < 8) return null;
+  return {
+    x: (quad[0]! + quad[2]! + quad[4]! + quad[6]!) / 4,
+    y: (quad[1]! + quad[3]! + quad[5]! + quad[7]!) / 4,
+  };
+}
+
 async function resolveTargetPoint(
   contents: WebContents,
   target: { selector?: string; backendNodeId?: number; x?: number; y?: number },
@@ -288,7 +306,7 @@ async function resolveTargetPoint(
   }
   await cdpSend(contents, 'DOM.enable');
   let nodeId: number | undefined;
-  let backendNodeId = target.backendNodeId;
+  const backendNodeId = target.backendNodeId;
 
   if (backendNodeId !== undefined) {
     await cdpSend(contents, 'DOM.scrollIntoViewIfNeeded', { backendNodeId }).catch(() => undefined);
@@ -297,12 +315,8 @@ async function resolveTargetPoint(
       'DOM.getBoxModel',
       { backendNodeId },
     ).catch(() => null);
-    const quad = box?.model?.content ?? box?.model?.border;
-    if (quad && quad.length >= 8) {
-      const x = (quad[0]! + quad[2]! + quad[4]! + quad[6]!) / 4;
-      const y = (quad[1]! + quad[3]! + quad[5]! + quad[7]!) / 4;
-      return { x, y, backendNodeId };
-    }
+    const center = quadCenter(box);
+    if (center) return { ...center, backendNodeId };
     const resolved = await cdpSend<{ object?: { objectId?: string } }>(
       contents,
       'DOM.resolveNode',
@@ -343,12 +357,8 @@ async function resolveTargetPoint(
         'DOM.getBoxModel',
         { nodeId },
       ).catch(() => null);
-      const quad = box?.model?.content ?? box?.model?.border;
-      if (quad && quad.length >= 8) {
-        const x = (quad[0]! + quad[2]! + quad[4]! + quad[6]!) / 4;
-        const y = (quad[1]! + quad[3]! + quad[5]! + quad[7]!) / 4;
-        return { x, y, nodeId };
-      }
+      const center = quadCenter(box);
+      if (center) return { ...center, nodeId };
     }
     const fallback = await cdpSend<{ result?: { value?: { x: number; y: number } | null } }>(
       contents,
@@ -479,12 +489,7 @@ export class BrowserCdpController {
       let normalizedUrl: string | undefined;
       if (input.url) {
         normalizedUrl = normalizeWebUrl(input.url);
-        try {
-          await view.webContents.loadURL(normalizedUrl);
-        } catch (cause) {
-          if ((cause as { code?: string }).code !== 'ERR_ABORTED') throw cause;
-        }
-        await waitForPageReady(view.webContents);
+        await loadPageUrl(view.webContents, normalizedUrl);
       }
       const url = view.webContents.getURL() || normalizedUrl || '';
       const title = view.webContents.getTitle() || url || '新标签页';
@@ -554,12 +559,7 @@ export class BrowserCdpController {
       entry.agentControlled = true;
       ensureMinimumLayoutBounds(entry);
       this.host.setActiveTabId(tabId, input.sessionId);
-      try {
-        await entry.view.webContents.loadURL(normalizedUrl);
-      } catch (cause) {
-        if ((cause as { code?: string }).code !== 'ERR_ABORTED') throw cause;
-      }
-      await waitForPageReady(entry.view.webContents);
+      await loadPageUrl(entry.view.webContents, normalizedUrl);
       const url = entry.view.webContents.getURL() || normalizedUrl;
       const title = entry.view.webContents.getTitle() || url;
       this.host.publishBrowserState(tabId);
@@ -805,52 +805,49 @@ export class BrowserCdpController {
       };
     }
 
-    if (input.action === 'scroll') {
-      if (input.selector || input.backendNodeId !== undefined) {
-        await resolveTargetPoint(contents, {
-          selector: input.selector,
-          backendNodeId: input.backendNodeId,
-        });
-      } else if (input.direction === 'top' || input.direction === 'bottom') {
-        await cdpSend(contents, 'Runtime.evaluate', {
-          expression: input.direction === 'top'
-            ? 'window.scrollTo({ top: 0, behavior: "instant" })'
-            : 'window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" })',
-        });
-      } else {
-        const step = input.amount ?? 500;
-        let deltaX = input.deltaX ?? 0;
-        let deltaY = input.deltaY ?? 0;
-        if (input.direction === 'down') deltaY = step;
-        else if (input.direction === 'up') deltaY = -step;
-        else if (input.direction === 'right') deltaX = step;
-        else if (input.direction === 'left') deltaX = -step;
-        else if (deltaX === 0 && deltaY === 0) deltaY = step;
+    // scroll (exhaustively narrowed by browserCommandSchema)
+    if (input.selector || input.backendNodeId !== undefined) {
+      await resolveTargetPoint(contents, {
+        selector: input.selector,
+        backendNodeId: input.backendNodeId,
+      });
+    } else if (input.direction === 'top' || input.direction === 'bottom') {
+      await cdpSend(contents, 'Runtime.evaluate', {
+        expression: input.direction === 'top'
+          ? 'window.scrollTo({ top: 0, behavior: "instant" })'
+          : 'window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" })',
+      });
+    } else {
+      const step = input.amount ?? 500;
+      let deltaX = input.deltaX ?? 0;
+      let deltaY = input.deltaY ?? 0;
+      if (input.direction === 'down') deltaY = step;
+      else if (input.direction === 'up') deltaY = -step;
+      else if (input.direction === 'right') deltaX = step;
+      else if (input.direction === 'left') deltaX = -step;
+      else if (deltaX === 0 && deltaY === 0) deltaY = step;
 
-        const metrics = await readScrollMetrics(contents);
-        const targetX = input.x ?? Math.max(10, Math.round((metrics.clientWidth || 800) / 2));
-        const targetY = input.y ?? Math.max(10, Math.round((metrics.clientHeight || 600) / 2));
-        await cdpSend(contents, 'Input.dispatchMouseEvent', {
-          type: 'mouseWheel',
-          x: targetX,
-          y: targetY,
-          deltaX,
-          deltaY,
-        });
-        await new Promise(resolve => setTimeout(resolve, 60));
-      }
-      const scroll = await readScrollMetrics(contents);
-      return {
-        ok: true,
-        action: 'scroll',
-        tabId,
-        url: contents.getURL(),
-        title: contents.getTitle(),
-        scroll,
-      };
+      const metrics = await readScrollMetrics(contents);
+      const targetX = input.x ?? Math.max(10, Math.round((metrics.clientWidth || 800) / 2));
+      const targetY = input.y ?? Math.max(10, Math.round((metrics.clientHeight || 600) / 2));
+      await cdpSend(contents, 'Input.dispatchMouseEvent', {
+        type: 'mouseWheel',
+        x: targetX,
+        y: targetY,
+        deltaX,
+        deltaY,
+      });
+      await new Promise(resolve => setTimeout(resolve, 60));
     }
-
-    throw new Error(`Unsupported browser action: ${String(input.action)}`);
+    const scroll = await readScrollMetrics(contents);
+    return {
+      ok: true,
+      action: input.action,
+      tabId,
+      url: contents.getURL(),
+      title: contents.getTitle(),
+      scroll,
+    };
   }
 }
 

@@ -3,51 +3,53 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { readStoredPrompt, type ConversationHistory } from './conversation.js';
-import type {
-  BoardColumn,
-  BoardItemRecord,
-  BoardPriority,
-  DraftTaskConfig,
-  EventRecord,
-  GitHubChecksSummary,
-  GitHubLinkSource,
-  GitHubSessionLinkRecord,
-  ImageAnnotation,
-  ImageAssetSummary,
-  ImageComment,
-  ImageSourceMetadata,
-  ModelSelection,
-  PiThinkingLevel,
-  ScheduleRule,
-  ScheduledNotificationRecord,
-  ScheduledRunStatus,
-  ScheduledRunTriggerKind,
-  ScheduledTaskMode,
-  ScheduledTaskRecord,
-  ScheduledTaskRunLogEntry,
-  ScheduledTaskRunRecord,
-  ScheduledTaskSource,
-  ScheduledTaskStatus,
-  SessionRecord,
-  TaskRecord,
-  TaskStatus,
-  TaskSummary,
-  TerminalRecord,
-  UsageAgentRole,
-  UsageClientBreakdown,
-  UsageDeviceBreakdown,
-  UsageQuery,
-  UsageRecord,
-  UsageReport,
-  UsageReportQuery,
-  UsageRoleBreakdown,
-  UsageSessionBreakdown,
-  UsageSummary,
-  UsageTotalsWithRequests,
-  WorktreeRecord,
-  WorktreeRecordStatus,
-  WorktreeSyncRecord,
-  WorktreeSyncStrategy,
+import {
+  formatBoardGitHubSourceKey,
+  type BoardColumn,
+  type BoardGitHubSource,
+  type BoardItemRecord,
+  type BoardPriority,
+  type DraftTaskConfig,
+  type EventRecord,
+  type GitHubChecksSummary,
+  type GitHubLinkSource,
+  type GitHubSessionLinkRecord,
+  type ImageAnnotation,
+  type ImageAssetSummary,
+  type ImageComment,
+  type ImageSourceMetadata,
+  type ModelSelection,
+  type PiThinkingLevel,
+  type ScheduleRule,
+  type ScheduledNotificationRecord,
+  type ScheduledRunStatus,
+  type ScheduledRunTriggerKind,
+  type ScheduledTaskMode,
+  type ScheduledTaskRecord,
+  type ScheduledTaskRunLogEntry,
+  type ScheduledTaskRunRecord,
+  type ScheduledTaskSource,
+  type ScheduledTaskStatus,
+  type SessionRecord,
+  type TaskRecord,
+  type TaskStatus,
+  type TaskSummary,
+  type TerminalRecord,
+  type UsageAgentRole,
+  type UsageClientBreakdown,
+  type UsageDeviceBreakdown,
+  type UsageQuery,
+  type UsageRecord,
+  type UsageReport,
+  type UsageReportQuery,
+  type UsageRoleBreakdown,
+  type UsageSessionBreakdown,
+  type UsageSummary,
+  type UsageTotalsWithRequests,
+  type WorktreeRecord,
+  type WorktreeRecordStatus,
+  type WorktreeSyncRecord,
+  type WorktreeSyncStrategy,
 } from './domain.js';
 
 type Row = Record<string, unknown>;
@@ -64,8 +66,8 @@ function sessionFromRow(row: Row): SessionRecord {
     model: row.model === null ? null : JSON.parse(row.model as string) as ModelSelection,
     modelOverride: row.model_override === null ? null : JSON.parse(row.model_override as string) as ModelSelection,
     thinkingLevel: row.thinking_level as SessionRecord['thinkingLevel'],
-    projectId: (row.project_id as string | null | undefined) ?? null,
-    worktreeId: (row.worktree_id as string | null | undefined) ?? null,
+    projectId: row.project_id as string | null,
+    worktreeId: row.worktree_id as string | null,
     createdAt: row.created_at as string,
     updatedAt: row.updated_at as string,
   };
@@ -129,12 +131,7 @@ function normalizeSearchText(text: string): string {
   return text.toLocaleLowerCase();
 }
 
-function searchableMessageText(data: unknown): string | null {
-  if (typeof data !== 'object' || data === null) return null;
-  const message = (data as { message?: unknown }).message;
-  if (typeof message !== 'object' || message === null) return null;
-  const { role, content } = message as { role?: unknown; content?: unknown };
-  if (role !== 'user' && role !== 'assistant') return null;
+function extractMessageText(content: unknown): string | null {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return null;
   return content
@@ -144,6 +141,31 @@ function searchableMessageText(data: unknown): string | null {
       return candidate.type === 'text' && typeof candidate.text === 'string' ? [candidate.text] : [];
     })
     .join('');
+}
+
+function searchableMessageText(data: unknown): string | null {
+  if (typeof data !== 'object' || data === null) return null;
+  const message = (data as { message?: unknown }).message;
+  if (typeof message !== 'object' || message === null) return null;
+  const { role, content } = message as { role?: unknown; content?: unknown };
+  if (role !== 'user' && role !== 'assistant') return null;
+  return extractMessageText(content);
+}
+
+function usageTotalsFromRow(row: Row): UsageTotalsWithRequests {
+  return {
+    requests: Number(row.requests ?? 0),
+    input: Number(row.input ?? 0),
+    output: Number(row.output ?? 0),
+    cacheRead: Number(row.cacheRead ?? 0),
+    cacheWrite: Number(row.cacheWrite ?? 0),
+    totalTokens: Number(row.totalTokens ?? 0),
+    cost: Number(row.cost ?? 0),
+  };
+}
+
+function parseCsvColumn(value: unknown): string[] {
+  return typeof value === 'string' && value ? value.split(',').filter(Boolean).sort() : [];
 }
 
 function searchSnippet(text: string, needle: string): string {
@@ -184,8 +206,8 @@ function gitHubLinkFromRow(row: Row): GitHubSessionLinkRecord {
   const checksRaw = row.checks_json as string | null;
   return {
     id: row.id as string,
-    sessionId: (row.session_id as string | null | undefined) ?? null,
-    worktreeId: (row.worktree_id as string | null | undefined) ?? null,
+    sessionId: row.session_id as string | null,
+    worktreeId: row.worktree_id as string | null,
     repository: row.repository as string,
     host: row.host as string,
     issueNumber: row.issue_number as number | null,
@@ -214,27 +236,29 @@ function gitHubLinkFromRow(row: Row): GitHubSessionLinkRecord {
 
 function boardItemFromRow(row: Row): BoardItemRecord {
   const draftRaw = row.draft_config_json as string | null;
+  const githubSourceRaw = row.github_source_json as string | null;
   return {
     id: row.id as string,
-    projectId: (row.project_id as string | null | undefined) ?? null,
+    projectId: row.project_id as string | null,
     title: row.title as string,
-    notes: (row.notes as string | undefined) ?? '',
-    columnOverride: (row.column_override as BoardColumn | null | undefined) ?? null,
-    sortOrder: Number(row.sort_order ?? 0),
-    priority: (row.priority as BoardPriority | undefined) ?? 'none',
-    dueDate: (row.due_date as string | null | undefined) ?? null,
-    goal: (row.goal as string | null | undefined) ?? null,
+    notes: row.notes as string,
+    columnOverride: row.column_override as BoardColumn | null,
+    sortOrder: row.sort_order as number,
+    priority: row.priority as BoardPriority,
+    dueDate: row.due_date as string | null,
+    goal: row.goal as string | null,
     pinned: Boolean(row.pinned),
     archived: Boolean(row.archived),
-    sessionId: (row.session_id as string | null | undefined) ?? null,
-    worktreeId: (row.worktree_id as string | null | undefined) ?? null,
-    githubLinkId: (row.github_link_id as string | null | undefined) ?? null,
-    scheduleId: (row.schedule_id as string | null | undefined) ?? null,
+    sessionId: row.session_id as string | null,
+    worktreeId: row.worktree_id as string | null,
+    githubLinkId: row.github_link_id as string | null,
+    githubSource: githubSourceRaw === null ? null : JSON.parse(githubSourceRaw) as BoardGitHubSource,
+    scheduleId: row.schedule_id as string | null,
     draftConfig: draftRaw === null ? null : JSON.parse(draftRaw) as DraftTaskConfig,
-    reviewSeenAt: (row.review_seen_at as string | null | undefined) ?? null,
+    reviewSeenAt: row.review_seen_at as string | null,
     createdAt: row.created_at as string,
     updatedAt: row.updated_at as string,
-    completedAt: (row.completed_at as string | null | undefined) ?? null,
+    completedAt: row.completed_at as string | null,
   };
 }
 
@@ -456,7 +480,7 @@ export class Store {
       this.db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()!.user_version);
       if (version === 0) this.createSchema();
-      else if (version < 1 || version > 13) {
+      else if (version < 1 || version > 14) {
         throw new Error(`Unsupported database schema version: ${version}`);
       }
       if (version < 2) this.migrateDesktopSchema();
@@ -471,6 +495,7 @@ export class Store {
       if (version < 11) this.migrateWorktrees();
       if (version < 12) this.migrateUsageAttribution();
       if (version < 13) this.migrateBoardSchema();
+      if (version < 14) this.migrateBoardGitHubSource();
       this.db.function('has_visible_text', { deterministic: true },
         value => typeof value === 'string' && /\S/.test(value) ? 1 : 0);
     } catch (error) {
@@ -479,10 +504,20 @@ export class Store {
     }
   }
 
+  private hasTable(name: string): boolean {
+    return this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
+  }
+
+  private tableColumns(table: string): Set<string> {
+    return new Set(
+      (this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map(col => col.name),
+    );
+  }
+
   private migrateBoardSchema(): void {
-    const hasSessions = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sessions'").get() !== undefined;
-    const hasWorktrees = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'worktrees'").get() !== undefined;
-    const hasGitHubLinks = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'github_links'").get() !== undefined;
+    const hasSessions = this.hasTable('sessions');
+    const hasWorktrees = this.hasTable('worktrees');
+    const hasGitHubLinks = this.hasTable('github_links');
 
     let rebuildGitHubLinks = false;
     if (hasGitHubLinks) {
@@ -500,9 +535,7 @@ export class Store {
     try {
       this.transaction(() => {
         if (hasSessions) {
-          const sessionCols = new Set(
-            (this.db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).map(col => col.name),
-          );
+          const sessionCols = this.tableColumns('sessions');
           if (!sessionCols.has('project_id')) {
             this.db.exec('ALTER TABLE sessions ADD COLUMN project_id TEXT');
           }
@@ -635,22 +668,29 @@ export class Store {
     }
   }
 
+  private migrateBoardGitHubSource(): void {
+    this.transaction(() => {
+      if (this.hasTable('board_items')) {
+        const cols = this.tableColumns('board_items');
+        if (!cols.has('github_source_key')) {
+          this.db.exec('ALTER TABLE board_items ADD COLUMN github_source_key TEXT');
+        }
+        if (!cols.has('github_source_json')) {
+          this.db.exec('ALTER TABLE board_items ADD COLUMN github_source_json TEXT');
+        }
+        this.db.exec('CREATE INDEX IF NOT EXISTS board_items_github_source ON board_items(github_source_key)');
+      }
+      this.db.exec('PRAGMA user_version = 14;');
+    });
+  }
+
   private migrateUsageAttribution(): void {
     this.transaction(() => {
-      const hasTasks = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tasks'").get() !== undefined;
-      if (hasTasks) {
-        const taskCols = new Set(
-          (this.db.prepare('PRAGMA table_info(tasks)').all() as Array<{ name: string }>).map(col => col.name),
-        );
-        if (!taskCols.has('schedule_id')) {
-          this.db.exec('ALTER TABLE tasks ADD COLUMN schedule_id TEXT');
-        }
+      if (this.hasTable('tasks') && !this.tableColumns('tasks').has('schedule_id')) {
+        this.db.exec('ALTER TABLE tasks ADD COLUMN schedule_id TEXT');
       }
-      const hasUsage = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'usage'").get() !== undefined;
-      if (hasUsage) {
-        const usageCols = new Set(
-          (this.db.prepare('PRAGMA table_info(usage)').all() as Array<{ name: string }>).map(col => col.name),
-        );
+      if (this.hasTable('usage')) {
+        const usageCols = this.tableColumns('usage');
         if (!usageCols.has('device_id')) {
           this.db.exec("ALTER TABLE usage ADD COLUMN device_id TEXT NOT NULL DEFAULT 'local'");
         }
@@ -918,7 +958,7 @@ export class Store {
 
   private migrateTaskTitles(): void {
     this.transaction(() => {
-      if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tasks'").get()) {
+      if (this.hasTable('tasks')) {
         this.db.exec("ALTER TABLE tasks ADD COLUMN title TEXT NOT NULL DEFAULT ''");
         const update = this.db.prepare('UPDATE tasks SET title = ? WHERE id = ?');
         for (const row of this.db.prepare('SELECT id, text FROM tasks').iterate()) {
@@ -945,14 +985,12 @@ export class Store {
       `);
       const insert = this.db.prepare(`INSERT INTO search_documents
         (session_id, source_kind, source_id, text, normalized_text) VALUES (?, ?, ?, ?, ?)`);
-      const hasTasks = this.db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tasks'`).get() !== undefined;
-      const tasks = hasTasks ? this.db.prepare('SELECT id, session_id, text FROM tasks').all() : [];
+      const tasks = this.hasTable('tasks') ? this.db.prepare('SELECT id, session_id, text FROM tasks').all() : [];
       for (const row of tasks) {
         insert.run(row.session_id as string, 'task', row.id as string, row.text as string,
           normalizeSearchText(row.text as string));
       }
-      const hasEvents = this.db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'events'`).get() !== undefined;
-      const events = hasEvents
+      const events = this.hasTable('events')
         ? this.db.prepare('SELECT id, session_id, data FROM events WHERE type = ?').all('pi.message_end')
         : [];
       for (const row of events) {
@@ -1550,15 +1588,7 @@ export class Store {
       COALESCE(SUM(u.cost), 0) AS cost
       FROM usage u ${whereClause}`).get(...params)!;
 
-    const totals: UsageTotalsWithRequests = {
-      requests: Number(totalsRow.requests ?? 0),
-      input: Number(totalsRow.input ?? 0),
-      output: Number(totalsRow.output ?? 0),
-      cacheRead: Number(totalsRow.cacheRead ?? 0),
-      cacheWrite: Number(totalsRow.cacheWrite ?? 0),
-      totalTokens: Number(totalsRow.totalTokens ?? 0),
-      cost: Number(totalsRow.cost ?? 0),
-    };
+    const totals: UsageTotalsWithRequests = usageTotalsFromRow(totalsRow);
 
     const byModel: UsageSummary[] = this.db.prepare(`SELECT u.provider, u.model, COUNT(*) AS requests,
       SUM(u.input) AS input, SUM(u.output) AS output, SUM(u.cache_read) AS cacheRead,
@@ -1568,13 +1598,7 @@ export class Store {
       ORDER BY totalTokens DESC, u.provider, u.model`).all(...params).map((row) => ({
       provider: row.provider as string,
       model: row.model as string,
-      requests: Number(row.requests),
-      input: Number(row.input),
-      output: Number(row.output),
-      cacheRead: Number(row.cacheRead),
-      cacheWrite: Number(row.cacheWrite),
-      totalTokens: Number(row.totalTokens),
-      cost: Number(row.cost),
+      ...usageTotalsFromRow(row),
     }));
 
     const byRole: UsageRoleBreakdown[] = this.db.prepare(`SELECT u.agent_role AS agentRole, COUNT(*) AS requests,
@@ -1584,13 +1608,7 @@ export class Store {
       GROUP BY u.agent_role
       ORDER BY totalTokens DESC, u.agent_role`).all(...params).map((row) => ({
       agentRole: row.agentRole as UsageAgentRole,
-      requests: Number(row.requests),
-      input: Number(row.input),
-      output: Number(row.output),
-      cacheRead: Number(row.cacheRead),
-      cacheWrite: Number(row.cacheWrite),
-      totalTokens: Number(row.totalTokens),
-      cost: Number(row.cost),
+      ...usageTotalsFromRow(row),
     }));
 
     const byDevice: UsageDeviceBreakdown[] = this.db.prepare(`SELECT u.device_id AS deviceId,
@@ -1602,13 +1620,7 @@ export class Store {
       ORDER BY totalTokens DESC, u.device_id`).all(...params).map((row) => ({
       deviceId: row.deviceId as string,
       deviceName: (row.deviceName as string | null) ?? (row.deviceId as string),
-      requests: Number(row.requests),
-      input: Number(row.input),
-      output: Number(row.output),
-      cacheRead: Number(row.cacheRead),
-      cacheWrite: Number(row.cacheWrite),
-      totalTokens: Number(row.totalTokens),
-      cost: Number(row.cost),
+      ...usageTotalsFromRow(row),
     }));
 
     const clientRows = this.db.prepare(`SELECT u.client_id AS clientId,
@@ -1626,16 +1638,10 @@ export class Store {
     const byClient: UsageClientBreakdown[] = clientRows.map((row) => ({
       clientId: row.clientId as string,
       sessions: Number(row.sessions ?? 0),
-      requests: Number(row.requests),
-      input: Number(row.input),
-      output: Number(row.output),
-      cacheRead: Number(row.cacheRead),
-      cacheWrite: Number(row.cacheWrite),
-      totalTokens: Number(row.totalTokens),
-      cost: Number(row.cost),
+      ...usageTotalsFromRow(row),
       lastUsedAt: (row.lastUsedAt as string | null) ?? null,
-      devices: typeof row.deviceNames === 'string' && row.deviceNames ? row.deviceNames.split(',').filter(Boolean).sort() : [],
-      roles: typeof row.roles === 'string' && row.roles ? (row.roles.split(',').filter(Boolean).sort() as UsageAgentRole[]) : [],
+      devices: parseCsvColumn(row.deviceNames),
+      roles: parseCsvColumn(row.roles) as UsageAgentRole[],
     }));
 
     const sessionRows = this.db.prepare(`SELECT COALESCE(u.root_session_id, u.session_id) AS rootSessionId,
@@ -1656,19 +1662,13 @@ export class Store {
       LIMIT 30`).all(...params);
 
     const bySession: UsageSessionBreakdown[] = sessionRows.map((row) => {
-      const clientIds = typeof row.clientIds === 'string' && row.clientIds ? row.clientIds.split(',').filter(Boolean).sort() : [];
-      const devices = typeof row.deviceNames === 'string' && row.deviceNames ? row.deviceNames.split(',').filter(Boolean).sort() : [];
-      const roles = typeof row.roles === 'string' && row.roles ? (row.roles.split(',').filter(Boolean).sort() as UsageAgentRole[]) : [];
+      const clientIds = parseCsvColumn(row.clientIds);
+      const devices = parseCsvColumn(row.deviceNames);
+      const roles = parseCsvColumn(row.roles) as UsageAgentRole[];
       return {
         rootSessionId: row.rootSessionId as string,
         title: (row.title as string | null) ?? '未命名会话',
-        requests: Number(row.requests),
-        input: Number(row.input),
-        output: Number(row.output),
-        cacheRead: Number(row.cacheRead),
-        cacheWrite: Number(row.cacheWrite),
-        totalTokens: Number(row.totalTokens),
-        cost: Number(row.cost),
+        ...usageTotalsFromRow(row),
         lastUsedAt: (row.lastUsedAt as string | null) ?? null,
         clientIds,
         devices,
@@ -2313,17 +2313,7 @@ export class Store {
     if (!row) return null;
     const parsed = JSON.parse(row.data as string) as { message?: { role?: string; content?: unknown } };
     if (parsed.message?.role !== 'assistant') return null;
-    const content = parsed.message.content;
-    const text = typeof content === 'string'
-      ? content
-      : Array.isArray(content)
-        ? content
-          .flatMap(block => (block && typeof block === 'object' && (block as { type?: unknown }).type === 'text'
-            && typeof (block as { text?: unknown }).text === 'string'
-            ? [(block as { text: string }).text]
-            : []))
-          .join('')
-        : '';
+    const text = extractMessageText(parsed.message.content) ?? '';
     const trimmed = text.trim().replace(/\s+/g, ' ');
     if (!trimmed) return null;
     return trimmed.length <= 240 ? trimmed : `${trimmed.slice(0, 239)}…`;
@@ -2532,6 +2522,7 @@ export class Store {
     sessionId?: string | null;
     worktreeId?: string | null;
     githubLinkId?: string | null;
+    githubSource?: BoardGitHubSource | null;
     scheduleId?: string | null;
     draftConfig?: DraftTaskConfig | null;
     reviewSeenAt?: string | null;
@@ -2540,6 +2531,8 @@ export class Store {
     completedAt?: string | null;
   }): BoardItemRecord {
     const now = new Date().toISOString();
+    const githubSource = input.githubSource ?? null;
+    const githubSourceKey = githubSource ? formatBoardGitHubSourceKey(githubSource) : null;
     const record: BoardItemRecord = {
       id: input.id ?? randomUUID(),
       projectId: input.projectId ?? null,
@@ -2555,6 +2548,7 @@ export class Store {
       sessionId: input.sessionId ?? null,
       worktreeId: input.worktreeId ?? null,
       githubLinkId: input.githubLinkId ?? null,
+      githubSource,
       scheduleId: input.scheduleId ?? null,
       draftConfig: input.draftConfig ?? null,
       reviewSeenAt: input.reviewSeenAt ?? null,
@@ -2564,9 +2558,9 @@ export class Store {
     };
     this.db.prepare(`INSERT INTO board_items (
       id, project_id, title, notes, column_override, sort_order, priority, due_date, goal,
-      pinned, archived, session_id, worktree_id, github_link_id, schedule_id,
-      draft_config_json, review_seen_at, created_at, updated_at, completed_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      pinned, archived, session_id, worktree_id, github_link_id, github_source_key, github_source_json,
+      schedule_id, draft_config_json, review_seen_at, created_at, updated_at, completed_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       record.id,
       record.projectId,
       record.title,
@@ -2581,6 +2575,8 @@ export class Store {
       record.sessionId,
       record.worktreeId,
       record.githubLinkId,
+      githubSourceKey,
+      githubSource === null ? null : JSON.stringify(githubSource),
       record.scheduleId,
       record.draftConfig === null ? null : JSON.stringify(record.draftConfig),
       record.reviewSeenAt,
@@ -2609,6 +2605,21 @@ export class Store {
   getBoardItemByGitHubLinkId(githubLinkId: string): BoardItemRecord | undefined {
     const row = this.db.prepare('SELECT * FROM board_items WHERE github_link_id = ? ORDER BY updated_at DESC LIMIT 1').get(githubLinkId);
     return row ? boardItemFromRow(row) : undefined;
+  }
+
+  getBoardItemByGitHubSourceKey(sourceKey: string): BoardItemRecord | undefined {
+    const row = this.db.prepare(
+      'SELECT * FROM board_items WHERE github_source_key = ? ORDER BY archived ASC, updated_at DESC, rowid DESC LIMIT 1',
+    ).get(sourceKey);
+    return row ? boardItemFromRow(row) : undefined;
+  }
+
+  getMaxBoardItemSortOrder(projectId?: string | null): number {
+    const row = projectId
+      ? this.db.prepare('SELECT MAX(sort_order) AS max_sort FROM board_items WHERE archived = 0 AND project_id = ?').get(projectId)
+      : this.db.prepare('SELECT MAX(sort_order) AS max_sort FROM board_items WHERE archived = 0').get();
+    const value = row?.max_sort;
+    return typeof value === 'number' && Number.isFinite(value) ? value : 0;
   }
 
   listBoardItems(options?: { projectId?: string | null; includeArchived?: boolean }): BoardItemRecord[] {
@@ -2644,6 +2655,7 @@ export class Store {
     sessionId?: string | null;
     worktreeId?: string | null;
     githubLinkId?: string | null;
+    githubSource?: BoardGitHubSource | null;
     scheduleId?: string | null;
     draftConfig?: DraftTaskConfig | null;
     reviewSeenAt?: string | null;
@@ -2652,6 +2664,8 @@ export class Store {
   }): BoardItemRecord | undefined {
     const existing = this.getBoardItem(id);
     if (!existing) return undefined;
+    const nextGitHubSource = patch.githubSource !== undefined ? patch.githubSource : (existing.githubSource ?? null);
+    const nextGitHubSourceKey = nextGitHubSource ? formatBoardGitHubSourceKey(nextGitHubSource) : null;
     const next: BoardItemRecord = {
       ...existing,
       projectId: patch.projectId !== undefined ? patch.projectId : existing.projectId,
@@ -2667,6 +2681,7 @@ export class Store {
       sessionId: patch.sessionId !== undefined ? patch.sessionId : existing.sessionId,
       worktreeId: patch.worktreeId !== undefined ? patch.worktreeId : existing.worktreeId,
       githubLinkId: patch.githubLinkId !== undefined ? patch.githubLinkId : existing.githubLinkId,
+      githubSource: nextGitHubSource,
       scheduleId: patch.scheduleId !== undefined ? patch.scheduleId : existing.scheduleId,
       draftConfig: patch.draftConfig !== undefined ? patch.draftConfig : existing.draftConfig,
       reviewSeenAt: patch.reviewSeenAt !== undefined ? patch.reviewSeenAt : existing.reviewSeenAt,
@@ -2676,8 +2691,8 @@ export class Store {
     this.db.prepare(`UPDATE board_items SET
       project_id = ?, title = ?, notes = ?, column_override = ?, sort_order = ?,
       priority = ?, due_date = ?, goal = ?, pinned = ?, archived = ?,
-      session_id = ?, worktree_id = ?, github_link_id = ?, schedule_id = ?,
-      draft_config_json = ?, review_seen_at = ?, updated_at = ?, completed_at = ?
+      session_id = ?, worktree_id = ?, github_link_id = ?, github_source_key = ?, github_source_json = ?,
+      schedule_id = ?, draft_config_json = ?, review_seen_at = ?, updated_at = ?, completed_at = ?
       WHERE id = ?`).run(
       next.projectId,
       next.title,
@@ -2692,6 +2707,8 @@ export class Store {
       next.sessionId,
       next.worktreeId,
       next.githubLinkId,
+      nextGitHubSourceKey,
+      nextGitHubSource === null ? null : JSON.stringify(nextGitHubSource),
       next.scheduleId,
       next.draftConfig === null ? null : JSON.stringify(next.draftConfig),
       next.reviewSeenAt,

@@ -263,7 +263,19 @@ async function runGit(args: string[], cwd?: string): Promise<{ stdout: string; s
   }
 }
 
-async function findGitRootUpward(startDir: string, boundaryDir: string): Promise<string | null> {
+function copySkillDir(srcDir: string, destDir: string): Promise<void> {
+  return cp(srcDir, destDir, {
+    recursive: true,
+    force: true,
+    filter: (src) => basename(src) !== '.git' && basename(src) !== 'node_modules',
+  });
+}
+
+function writeSkillMeta(dir: string, meta: SkillSourceMeta): Promise<void> {
+  return atomicWriteFile(join(dir, SKILL_SOURCE_META_FILE), `${JSON.stringify(meta, null, 2)}\n`);
+}
+
+function findGitRootUpward(startDir: string, boundaryDir: string): string | null {
   let current = resolve(startDir);
   const boundary = resolve(boundaryDir);
   while (isUnderDir(current, boundary)) {
@@ -466,6 +478,66 @@ export class CustomResourceService {
     await atomicWriteFile(filePath, serialized, scope === 'global' ? 0o600 : undefined);
   }
 
+  private notifyAndRefresh(
+    scope: CustomResourceScope,
+    cwd: string | null,
+    deviceId?: string,
+  ): Promise<CustomResourcesSnapshot> {
+    this.onConfigChanged?.(scope === 'project' ? (cwd ?? undefined) : undefined);
+    return this.getSnapshot({ cwd: cwd ?? undefined, deviceId });
+  }
+
+  private async findSkillInSnapshot(options: {
+    filePath: string;
+    cwd?: string;
+    deviceId?: string;
+  }): Promise<{ snapshot: CustomResourcesSnapshot; skill: CustomSkillItem }> {
+    const snapshot = await this.getSnapshot({ cwd: options.cwd, deviceId: options.deviceId });
+    const target = resolve(options.filePath);
+    const skill = snapshot.skills.find((item) => resolve(item.filePath) === target);
+    if (!skill) throw new HttpError(404, `Skill not found: ${options.filePath}`);
+    return { snapshot, skill };
+  }
+
+  private async findExtensionInSnapshot(options: {
+    id: string;
+    cwd?: string;
+    deviceId?: string;
+  }): Promise<{ snapshot: CustomResourcesSnapshot; ext: CustomExtensionItem }> {
+    const snapshot = await this.getSnapshot({ cwd: options.cwd, deviceId: options.deviceId });
+    const ext = snapshot.extensions.find((item) => item.id === options.id || item.path === options.id || item.source === options.id);
+    if (!ext) throw new HttpError(404, `Extension not found: ${options.id}`);
+    return { snapshot, ext };
+  }
+
+  private async findPromptTemplateInSnapshot(options: {
+    filePath: string;
+    cwd?: string;
+    deviceId?: string;
+  }): Promise<{ snapshot: CustomResourcesSnapshot; template: CustomPromptTemplateItem }> {
+    const snapshot = await this.getSnapshot({ cwd: options.cwd, deviceId: options.deviceId });
+    const target = resolve(options.filePath);
+    const template = snapshot.promptTemplates.find((item) => resolve(item.filePath) === target);
+    if (!template) throw new HttpError(404, `Prompt template not found: ${options.filePath}`);
+    return { snapshot, template };
+  }
+
+  private async registerExtensionPath(
+    settingsManager: SettingsManager,
+    local: boolean,
+    resolvedPath: string,
+  ): Promise<void> {
+    const current = local
+      ? [...(settingsManager.getProjectSettings().extensions ?? [])]
+      : [...(settingsManager.getGlobalSettings().extensions ?? [])];
+    const posixPath = toPosixPath(resolvedPath);
+    const cleaned = current.filter((entry) => normalizeOverrideEntry(entry) !== posixPath);
+    cleaned.push(resolvedPath);
+    if (local) settingsManager.setProjectExtensionPaths(cleaned);
+    else settingsManager.setExtensionPaths(cleaned);
+    await settingsManager.flush();
+  }
+
   async getSnapshot(options: { cwd?: string; deviceId?: string } = {}): Promise<CustomResourcesSnapshot> {
     const effectiveCwd = await this.resolveProjectCwd(options.cwd, options.deviceId, false);
     const { settingsManager, packageManager, loaderCwd } = this.createManagers(effectiveCwd);
@@ -508,7 +580,7 @@ export class CustomResourceService {
       loadedExtensions,
       effectiveCwd,
     );
-    const promptTemplates = await this.collectPromptTemplates(
+    const promptTemplates = this.collectPromptTemplates(
       resolved.prompts,
       loadedPrompts.prompts,
       effectiveCwd,
@@ -589,7 +661,7 @@ export class CustomResourceService {
       const inManagedSkillsDir = isUnderDir(filePath, globalSkillsDir)
         || (projectSkillsDir !== null && isUnderDir(filePath, projectSkillsDir));
       const sourceMeta = inManagedSkillsDir ? await findSkillSourceMeta(baseDir, boundary) : null;
-      const gitRoot = inManagedSkillsDir ? await findGitRootUpward(baseDir, boundary) : null;
+      const gitRoot = inManagedSkillsDir ? findGitRootUpward(baseDir, boundary) : null;
 
       let origin: CustomSkillItem['origin'] = 'auto';
       let source = res.metadata.source;
@@ -738,7 +810,7 @@ export class CustomResourceService {
       const inManagedDir = isUnderDir(filePath, globalExtensionsDir)
         || (projectExtensionsDir !== null && isUnderDir(filePath, projectExtensionsDir));
       const gitRoot = inManagedDir
-        ? await findGitRootUpward(dirname(filePath), scope === 'project' && projectExtensionsDir ? projectExtensionsDir : globalExtensionsDir)
+        ? findGitRootUpward(dirname(filePath), scope === 'project' && projectExtensionsDir ? projectExtensionsDir : globalExtensionsDir)
         : null;
 
       items.push({
@@ -827,11 +899,11 @@ export class CustomResourceService {
     return items.sort((a, b) => a.name.localeCompare(b.name) || a.scope.localeCompare(b.scope));
   }
 
-  private async collectPromptTemplates(
+  private collectPromptTemplates(
     resolvedPrompts: ResolvedResource[],
     activePrompts: ReturnType<DefaultResourceLoader['getPrompts']>['prompts'],
     effectiveCwd: string | null,
-  ): Promise<CustomPromptTemplateItem[]> {
+  ): CustomPromptTemplateItem[] {
     const activeByPath = new Map(
       activePrompts
         .filter((item) => item.filePath.length > 0)
@@ -1008,12 +1080,7 @@ export class CustomResourceService {
   // ---- Skills Operations ----
 
   async readSkillContent(options: { filePath: string; cwd?: string; deviceId?: string }): Promise<CustomSkillContent> {
-    const snapshot = await this.getSnapshot({ cwd: options.cwd, deviceId: options.deviceId });
-    const target = resolve(options.filePath);
-    const skill = snapshot.skills.find((item) => resolve(item.filePath) === target);
-    if (!skill) {
-      throw new HttpError(404, `Skill not found: ${options.filePath}`);
-    }
+    const { skill } = await this.findSkillInSnapshot(options);
     const content = await readFile(skill.filePath, 'utf8');
     return {
       filePath: skill.filePath,
@@ -1030,12 +1097,7 @@ export class CustomResourceService {
     cwd?: string;
     deviceId?: string;
   }): Promise<CustomSkillContent> {
-    const snapshot = await this.getSnapshot({ cwd: options.cwd, deviceId: options.deviceId });
-    const target = resolve(options.filePath);
-    const skill = snapshot.skills.find((item) => resolve(item.filePath) === target);
-    if (!skill) {
-      throw new HttpError(404, `Skill not found: ${options.filePath}`);
-    }
+    const { snapshot, skill } = await this.findSkillInSnapshot(options);
     if (!skill.editable) {
       throw new HttpError(403, 'This skill is read-only and cannot be edited directly');
     }
@@ -1087,8 +1149,7 @@ export class CustomResourceService {
         ].join('\n');
 
     await atomicWriteFile(skillFile, finalContent);
-    this.onConfigChanged?.(options.scope === 'project' ? (effectiveCwd ?? undefined) : undefined);
-    return this.getSnapshot({ cwd: effectiveCwd ?? undefined, deviceId: options.deviceId });
+    return this.notifyAndRefresh(options.scope, effectiveCwd, options.deviceId);
   }
 
   async importSkill(options: {
@@ -1136,10 +1197,7 @@ export class CustomResourceService {
         const destDir = join(targetRoot, folderName);
         await mkdir(destDir, { recursive: true });
         await cp(sourceReal, join(destDir, 'SKILL.md'), { force: true });
-        await atomicWriteFile(
-          join(destDir, SKILL_SOURCE_META_FILE),
-          `${JSON.stringify({ sourceType: 'local', source: sourceReal, importedAt: now, updatedAt: now } satisfies SkillSourceMeta, null, 2)}\n`,
-        );
+        await writeSkillMeta(destDir, { sourceType: 'local', source: sourceReal, importedAt: now, updatedAt: now });
         imported.push(join(destDir, 'SKILL.md'));
       } else if (sourceStat.isDirectory()) {
         const subDir = options.subpath?.trim() ? resolve(sourceReal, options.subpath.trim()) : sourceReal;
@@ -1156,21 +1214,14 @@ export class CustomResourceService {
           throw new HttpError(400, 'Source directory is already the target skill directory');
         }
         await rm(destDir, { recursive: true, force: true });
-        await cp(subDir, destDir, {
-          recursive: true,
-          force: true,
-          filter: (src) => basename(src) !== '.git' && basename(src) !== 'node_modules',
+        await copySkillDir(subDir, destDir);
+        await writeSkillMeta(destDir, {
+          sourceType: 'local',
+          source: sourceReal,
+          ...(options.subpath?.trim() ? { subpath: options.subpath.trim() } : {}),
+          importedAt: now,
+          updatedAt: now,
         });
-        await atomicWriteFile(
-          join(destDir, SKILL_SOURCE_META_FILE),
-          `${JSON.stringify({
-            sourceType: 'local',
-            source: sourceReal,
-            ...(options.subpath?.trim() ? { subpath: options.subpath.trim() } : {}),
-            importedAt: now,
-            updatedAt: now,
-          } satisfies SkillSourceMeta, null, 2)}\n`,
-        );
         const reloaded = loadSkillsFromDir({ dir: destDir, source: 'import' });
         imported.push(...reloaded.skills.map((s) => s.filePath));
       } else {
@@ -1200,21 +1251,14 @@ export class CustomResourceService {
             : 'Repository does not contain any valid skills (SKILL.md or .md)');
         }
         await rm(destDir, { recursive: true, force: true });
-        await cp(subDir, destDir, {
-          recursive: true,
-          force: true,
-          filter: (src) => basename(src) !== '.git' && basename(src) !== 'node_modules',
+        await copySkillDir(subDir, destDir);
+        await writeSkillMeta(destDir, {
+          sourceType: 'git',
+          source: cloneUrl,
+          ...(subpath ? { subpath } : {}),
+          importedAt: now,
+          updatedAt: now,
         });
-        await atomicWriteFile(
-          join(destDir, SKILL_SOURCE_META_FILE),
-          `${JSON.stringify({
-            sourceType: 'git',
-            source: cloneUrl,
-            ...(subpath ? { subpath } : {}),
-            importedAt: now,
-            updatedAt: now,
-          } satisfies SkillSourceMeta, null, 2)}\n`,
-        );
         const reloaded = loadSkillsFromDir({ dir: destDir, source: 'import' });
         imported.push(...reloaded.skills.map((s) => s.filePath));
       } finally {
@@ -1222,8 +1266,7 @@ export class CustomResourceService {
       }
     }
 
-    this.onConfigChanged?.(options.scope === 'project' ? (effectiveCwd ?? undefined) : undefined);
-    const snapshot = await this.getSnapshot({ cwd: effectiveCwd ?? undefined, deviceId: options.deviceId });
+    const snapshot = await this.notifyAndRefresh(options.scope, effectiveCwd, options.deviceId);
     return { imported, snapshot };
   }
 
@@ -1232,12 +1275,7 @@ export class CustomResourceService {
     cwd?: string;
     deviceId?: string;
   }): Promise<{ updated: boolean; message: string; snapshot: CustomResourcesSnapshot }> {
-    const snapshot = await this.getSnapshot({ cwd: options.cwd, deviceId: options.deviceId });
-    const target = resolve(options.filePath);
-    const skill = snapshot.skills.find((item) => resolve(item.filePath) === target);
-    if (!skill) {
-      throw new HttpError(404, `Skill not found: ${options.filePath}`);
-    }
+    const { snapshot, skill } = await this.findSkillInSnapshot(options);
 
     const boundary = skill.scope === 'project' && snapshot.cwd
       ? join(snapshot.cwd, '.pi', 'skills')
@@ -1246,12 +1284,11 @@ export class CustomResourceService {
     if (skill.origin === 'package') {
       const { packageManager } = this.createManagers(snapshot.cwd);
       await packageManager.update(skill.source);
-      this.onConfigChanged?.(skill.scope === 'project' ? (snapshot.cwd ?? undefined) : undefined);
-      const refreshed = await this.getSnapshot({ cwd: snapshot.cwd ?? undefined, deviceId: options.deviceId });
+      const refreshed = await this.notifyAndRefresh(skill.scope, snapshot.cwd, options.deviceId);
       return { updated: true, message: `已更新技能包 ${skill.source}`, snapshot: refreshed };
     }
 
-    const gitRoot = await findGitRootUpward(skill.baseDir, boundary);
+    const gitRoot = findGitRootUpward(skill.baseDir, boundary);
     if (gitRoot) {
       const before = (await runGit(['rev-parse', 'HEAD'], gitRoot)).stdout;
       await runGit(['pull', '--ff-only'], gitRoot);
@@ -1260,10 +1297,9 @@ export class CustomResourceService {
       const existingMeta = await readJsonFileIfExists<SkillSourceMeta>(metaPath).catch(() => null);
       if (existingMeta) {
         existingMeta.updatedAt = new Date().toISOString();
-        await atomicWriteFile(metaPath, `${JSON.stringify(existingMeta, null, 2)}\n`);
+        await writeSkillMeta(gitRoot, existingMeta);
       }
-      this.onConfigChanged?.(skill.scope === 'project' ? (snapshot.cwd ?? undefined) : undefined);
-      const refreshed = await this.getSnapshot({ cwd: snapshot.cwd ?? undefined, deviceId: options.deviceId });
+      const refreshed = await this.notifyAndRefresh(skill.scope, snapshot.cwd, options.deviceId);
       return {
         updated: before !== after,
         message: before !== after ? `已更新至 ${after.slice(0, 7)}` : '已是最新版本',
@@ -1284,18 +1320,10 @@ export class CustomResourceService {
         if (srcStat.isFile()) {
           await cp(srcPath, join(dir, 'SKILL.md'), { force: true });
         } else {
-          await cp(srcPath, dir, {
-            recursive: true,
-            force: true,
-            filter: (src) => basename(src) !== '.git' && basename(src) !== 'node_modules',
-          });
+          await copySkillDir(srcPath, dir);
         }
-        await atomicWriteFile(
-          join(dir, SKILL_SOURCE_META_FILE),
-          `${JSON.stringify({ ...meta, updatedAt: now } satisfies SkillSourceMeta, null, 2)}\n`,
-        );
-        this.onConfigChanged?.(skill.scope === 'project' ? (snapshot.cwd ?? undefined) : undefined);
-        const refreshed = await this.getSnapshot({ cwd: snapshot.cwd ?? undefined, deviceId: options.deviceId });
+        await writeSkillMeta(dir, { ...meta, updatedAt: now });
+        const refreshed = await this.notifyAndRefresh(skill.scope, snapshot.cwd, options.deviceId);
         return { updated: true, message: '已从本地源目录重新同步技能内容', snapshot: refreshed };
       }
 
@@ -1307,20 +1335,12 @@ export class CustomResourceService {
           if (!isUnderDir(srcPath, tempDir) || !existsSync(srcPath)) {
             throw new HttpError(404, `Subpath "${meta.subpath ?? ''}" no longer exists in repository`);
           }
-          await cp(srcPath, dir, {
-            recursive: true,
-            force: true,
-            filter: (src) => basename(src) !== '.git' && basename(src) !== 'node_modules',
-          });
-          await atomicWriteFile(
-            join(dir, SKILL_SOURCE_META_FILE),
-            `${JSON.stringify({ ...meta, updatedAt: now } satisfies SkillSourceMeta, null, 2)}\n`,
-          );
+          await copySkillDir(srcPath, dir);
+          await writeSkillMeta(dir, { ...meta, updatedAt: now });
         } finally {
           await rm(tempDir, { recursive: true, force: true });
         }
-        this.onConfigChanged?.(skill.scope === 'project' ? (snapshot.cwd ?? undefined) : undefined);
-        const refreshed = await this.getSnapshot({ cwd: snapshot.cwd ?? undefined, deviceId: options.deviceId });
+        const refreshed = await this.notifyAndRefresh(skill.scope, snapshot.cwd, options.deviceId);
         return { updated: true, message: '已从 Git 仓库拉取最新技能内容', snapshot: refreshed };
       }
     }
@@ -1335,12 +1355,7 @@ export class CustomResourceService {
     cwd?: string;
     deviceId?: string;
   }): Promise<CustomResourcesSnapshot> {
-    const snapshot = await this.getSnapshot({ cwd: options.cwd, deviceId: options.deviceId });
-    const target = resolve(options.filePath);
-    const skill = snapshot.skills.find((item) => resolve(item.filePath) === target);
-    if (!skill) {
-      throw new HttpError(404, `Skill not found: ${options.filePath}`);
-    }
+    const { snapshot, skill } = await this.findSkillInSnapshot(options);
 
     const targetScope = options.scope ?? skill.scope;
     const effectiveCwd = snapshot.cwd;
@@ -1362,8 +1377,7 @@ export class CustomResourceService {
     }
     await settingsManager.flush();
 
-    this.onConfigChanged?.(targetScope === 'project' ? (effectiveCwd ?? undefined) : undefined);
-    return this.getSnapshot({ cwd: effectiveCwd ?? undefined, deviceId: options.deviceId });
+    return this.notifyAndRefresh(targetScope, effectiveCwd, options.deviceId);
   }
 
   async removeSkill(options: {
@@ -1371,12 +1385,7 @@ export class CustomResourceService {
     cwd?: string;
     deviceId?: string;
   }): Promise<CustomResourcesSnapshot> {
-    const snapshot = await this.getSnapshot({ cwd: options.cwd, deviceId: options.deviceId });
-    const target = resolve(options.filePath);
-    const skill = snapshot.skills.find((item) => resolve(item.filePath) === target);
-    if (!skill) {
-      throw new HttpError(404, `Skill not found: ${options.filePath}`);
-    }
+    const { snapshot, skill } = await this.findSkillInSnapshot(options);
     if (!skill.removable) {
       throw new HttpError(403, 'Skills provided by an extension package must be removed via Extensions');
     }
@@ -1416,8 +1425,7 @@ export class CustomResourceService {
       await settingsManager.flush();
     }
 
-    this.onConfigChanged?.(skill.scope === 'project' ? (snapshot.cwd ?? undefined) : undefined);
-    return this.getSnapshot({ cwd: snapshot.cwd ?? undefined, deviceId: options.deviceId });
+    return this.notifyAndRefresh(skill.scope, snapshot.cwd, options.deviceId);
   }
 
   // ---- MCP Server Operations ----
@@ -1513,8 +1521,7 @@ export class CustomResourceService {
     await this.writeRawMcpFile(configPath, data, options.scope);
     this.mcpTestCache.delete(this.mcpCacheKey(configPath, name));
 
-    this.onConfigChanged?.(options.scope === 'project' ? (effectiveCwd ?? undefined) : undefined);
-    return this.getSnapshot({ cwd: effectiveCwd ?? undefined, deviceId: options.deviceId });
+    return this.notifyAndRefresh(options.scope, effectiveCwd, options.deviceId);
   }
 
   async toggleMcpServer(options: {
@@ -1539,8 +1546,7 @@ export class CustomResourceService {
           servers[options.name] = { enabled: options.enabled };
           data.mcpServers = servers;
           await this.writeRawMcpFile(configPath, data, 'project');
-          this.onConfigChanged?.(effectiveCwd ?? undefined);
-          return this.getSnapshot({ cwd: effectiveCwd ?? undefined, deviceId: options.deviceId });
+          return this.notifyAndRefresh('project', effectiveCwd, options.deviceId);
         }
       }
       throw new HttpError(404, `MCP server "${options.name}" not found in ${options.scope} scope`);
@@ -1549,8 +1555,7 @@ export class CustomResourceService {
     servers[options.name] = { ...existing, enabled: options.enabled };
     data.mcpServers = servers;
     await this.writeRawMcpFile(configPath, data, options.scope);
-    this.onConfigChanged?.(options.scope === 'project' ? (effectiveCwd ?? undefined) : undefined);
-    return this.getSnapshot({ cwd: effectiveCwd ?? undefined, deviceId: options.deviceId });
+    return this.notifyAndRefresh(options.scope, effectiveCwd, options.deviceId);
   }
 
   async removeMcpServer(options: {
@@ -1573,8 +1578,7 @@ export class CustomResourceService {
     await this.writeRawMcpFile(configPath, data, options.scope);
     this.mcpTestCache.delete(this.mcpCacheKey(configPath, options.name));
 
-    this.onConfigChanged?.(options.scope === 'project' ? (effectiveCwd ?? undefined) : undefined);
-    return this.getSnapshot({ cwd: effectiveCwd ?? undefined, deviceId: options.deviceId });
+    return this.notifyAndRefresh(options.scope, effectiveCwd, options.deviceId);
   }
 
   async testMcpServer(options: {
@@ -1749,15 +1753,7 @@ export class CustomResourceService {
         if (!/\.[cm]?[jt]sx?$/i.test(resolvedPath)) {
           throw new HttpError(400, 'Extension file must be a TypeScript or JavaScript module (.ts/.js)');
         }
-        const current = local
-          ? [...(settingsManager.getProjectSettings().extensions ?? [])]
-          : [...(settingsManager.getGlobalSettings().extensions ?? [])];
-        const posixPath = toPosixPath(resolvedPath);
-        const cleaned = current.filter((entry) => normalizeOverrideEntry(entry) !== posixPath);
-        cleaned.push(resolvedPath);
-        if (local) settingsManager.setProjectExtensionPaths(cleaned);
-        else settingsManager.setExtensionPaths(cleaned);
-        await settingsManager.flush();
+        await this.registerExtensionPath(settingsManager, local, resolvedPath);
       } else if (info.isDirectory()) {
         // Directory with package.json or pi convention subdirectories -> install as local package;
         // otherwise if it has index.ts/index.js or .ts/.js extension files -> register as extension path.
@@ -1774,23 +1770,14 @@ export class CustomResourceService {
           if (!hasExtFiles) {
             throw new HttpError(400, `Directory does not contain a Pi package or extension files: ${resolvedPath}`);
           }
-          const current = local
-            ? [...(settingsManager.getProjectSettings().extensions ?? [])]
-            : [...(settingsManager.getGlobalSettings().extensions ?? [])];
-          const posixPath = toPosixPath(resolvedPath);
-          const cleaned = current.filter((entry) => normalizeOverrideEntry(entry) !== posixPath);
-          cleaned.push(resolvedPath);
-          if (local) settingsManager.setProjectExtensionPaths(cleaned);
-          else settingsManager.setExtensionPaths(cleaned);
-          await settingsManager.flush();
+          await this.registerExtensionPath(settingsManager, local, resolvedPath);
         }
       } else {
         throw new HttpError(400, 'Extension source must be a package specifier, file, or directory');
       }
     }
 
-    this.onConfigChanged?.(local ? (effectiveCwd ?? undefined) : undefined);
-    return this.getSnapshot({ cwd: effectiveCwd ?? undefined, deviceId: options.deviceId });
+    return this.notifyAndRefresh(options.scope, effectiveCwd, options.deviceId);
   }
 
   async updateExtension(options: {
@@ -1799,30 +1786,24 @@ export class CustomResourceService {
     cwd?: string;
     deviceId?: string;
   }): Promise<{ updated: boolean; message: string; snapshot: CustomResourcesSnapshot }> {
-    const snapshot = await this.getSnapshot({ cwd: options.cwd, deviceId: options.deviceId });
-    const ext = snapshot.extensions.find((item) => item.id === options.id || item.path === options.id || item.source === options.id);
-    if (!ext) {
-      throw new HttpError(404, `Extension not found: ${options.id}`);
-    }
+    const { snapshot, ext } = await this.findExtensionInSnapshot(options);
 
     const { packageManager } = this.createManagers(snapshot.cwd);
     if (ext.packageSource) {
       await packageManager.update(ext.packageSource);
-      this.onConfigChanged?.(ext.scope === 'project' ? (snapshot.cwd ?? undefined) : undefined);
-      const refreshed = await this.getSnapshot({ cwd: snapshot.cwd ?? undefined, deviceId: options.deviceId });
+      const refreshed = await this.notifyAndRefresh(ext.scope, snapshot.cwd, options.deviceId);
       return { updated: true, message: `已更新扩展包 ${ext.name}`, snapshot: refreshed };
     }
 
     const boundary = ext.scope === 'project' && snapshot.cwd
       ? join(snapshot.cwd, '.pi', 'extensions')
       : join(this.agentDir, 'extensions');
-    const gitRoot = await findGitRootUpward(dirname(ext.path), boundary);
+    const gitRoot = findGitRootUpward(dirname(ext.path), boundary);
     if (gitRoot) {
       const before = (await runGit(['rev-parse', 'HEAD'], gitRoot)).stdout;
       await runGit(['pull', '--ff-only'], gitRoot);
       const after = (await runGit(['rev-parse', 'HEAD'], gitRoot)).stdout;
-      this.onConfigChanged?.(ext.scope === 'project' ? (snapshot.cwd ?? undefined) : undefined);
-      const refreshed = await this.getSnapshot({ cwd: snapshot.cwd ?? undefined, deviceId: options.deviceId });
+      const refreshed = await this.notifyAndRefresh(ext.scope, snapshot.cwd, options.deviceId);
       return {
         updated: before !== after,
         message: before !== after ? `已更新至 ${after.slice(0, 7)}` : '已是最新版本',
@@ -1840,11 +1821,7 @@ export class CustomResourceService {
     cwd?: string;
     deviceId?: string;
   }): Promise<CustomResourcesSnapshot> {
-    const snapshot = await this.getSnapshot({ cwd: options.cwd, deviceId: options.deviceId });
-    const ext = snapshot.extensions.find((item) => item.id === options.id || item.path === options.id || item.source === options.id);
-    if (!ext) {
-      throw new HttpError(404, `Extension not found: ${options.id}`);
-    }
+    const { snapshot, ext } = await this.findExtensionInSnapshot(options);
 
     const targetScope = options.scope ?? ext.scope;
     if (targetScope === 'project' && !snapshot.cwd) {
@@ -1885,8 +1862,7 @@ export class CustomResourceService {
       await settingsManager.flush();
     }
 
-    this.onConfigChanged?.(local ? (snapshot.cwd ?? undefined) : undefined);
-    return this.getSnapshot({ cwd: snapshot.cwd ?? undefined, deviceId: options.deviceId });
+    return this.notifyAndRefresh(targetScope, snapshot.cwd, options.deviceId);
   }
 
   async removeExtension(options: {
@@ -1895,11 +1871,7 @@ export class CustomResourceService {
     cwd?: string;
     deviceId?: string;
   }): Promise<CustomResourcesSnapshot> {
-    const snapshot = await this.getSnapshot({ cwd: options.cwd, deviceId: options.deviceId });
-    const ext = snapshot.extensions.find((item) => item.id === options.id || item.path === options.id || item.source === options.id);
-    if (!ext) {
-      throw new HttpError(404, `Extension not found: ${options.id}`);
-    }
+    const { snapshot, ext } = await this.findExtensionInSnapshot(options);
 
     const { settingsManager, packageManager } = this.createManagers(snapshot.cwd);
     const local = ext.scope === 'project';
@@ -1950,8 +1922,7 @@ export class CustomResourceService {
       }
     }
 
-    this.onConfigChanged?.(local ? (snapshot.cwd ?? undefined) : undefined);
-    return this.getSnapshot({ cwd: snapshot.cwd ?? undefined, deviceId: options.deviceId });
+    return this.notifyAndRefresh(ext.scope, snapshot.cwd, options.deviceId);
   }
 
   // ---- Prompt Templates Operations ----
@@ -1961,12 +1932,7 @@ export class CustomResourceService {
     cwd?: string;
     deviceId?: string;
   }): Promise<{ filePath: string; name: string; scope: CustomResourceScope; content: string; editable: boolean }> {
-    const snapshot = await this.getSnapshot({ cwd: options.cwd, deviceId: options.deviceId });
-    const target = resolve(options.filePath);
-    const template = snapshot.promptTemplates.find((item) => resolve(item.filePath) === target);
-    if (!template) {
-      throw new HttpError(404, `Prompt template not found: ${options.filePath}`);
-    }
+    const { template } = await this.findPromptTemplateInSnapshot(options);
     const content = await readFile(template.filePath, 'utf8');
     return {
       filePath: template.filePath,
@@ -1983,12 +1949,7 @@ export class CustomResourceService {
     cwd?: string;
     deviceId?: string;
   }): Promise<{ filePath: string; name: string; scope: CustomResourceScope; content: string; editable: boolean }> {
-    const snapshot = await this.getSnapshot({ cwd: options.cwd, deviceId: options.deviceId });
-    const target = resolve(options.filePath);
-    const template = snapshot.promptTemplates.find((item) => resolve(item.filePath) === target);
-    if (!template) {
-      throw new HttpError(404, `Prompt template not found: ${options.filePath}`);
-    }
+    const { snapshot, template } = await this.findPromptTemplateInSnapshot(options);
     if (!template.editable) {
       throw new HttpError(403, 'This prompt template is read-only');
     }
@@ -2025,8 +1986,7 @@ export class CustomResourceService {
       ? options.content
       : `---\ndescription: ${JSON.stringify(options.description.trim())}\n---\n\n${options.content.trim()}\n`;
     await atomicWriteFile(filePath, finalContent);
-    this.onConfigChanged?.(options.scope === 'project' ? (effectiveCwd ?? undefined) : undefined);
-    return this.getSnapshot({ cwd: effectiveCwd ?? undefined, deviceId: options.deviceId });
+    return this.notifyAndRefresh(options.scope, effectiveCwd, options.deviceId);
   }
 
   async removePromptTemplate(options: {
@@ -2034,17 +1994,11 @@ export class CustomResourceService {
     cwd?: string;
     deviceId?: string;
   }): Promise<CustomResourcesSnapshot> {
-    const snapshot = await this.getSnapshot({ cwd: options.cwd, deviceId: options.deviceId });
-    const target = resolve(options.filePath);
-    const template = snapshot.promptTemplates.find((item) => resolve(item.filePath) === target);
-    if (!template) {
-      throw new HttpError(404, `Prompt template not found: ${options.filePath}`);
-    }
+    const { snapshot, template } = await this.findPromptTemplateInSnapshot(options);
     if (!template.removable) {
       throw new HttpError(403, 'This prompt template cannot be removed directly');
     }
     await rm(template.filePath, { force: true });
-    this.onConfigChanged?.(template.scope === 'project' ? (snapshot.cwd ?? undefined) : undefined);
-    return this.getSnapshot({ cwd: snapshot.cwd ?? undefined, deviceId: options.deviceId });
+    return this.notifyAndRefresh(template.scope, snapshot.cwd, options.deviceId);
   }
 }

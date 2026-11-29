@@ -37,7 +37,7 @@ export interface ComposerImage {
 
 export type DraftFileReference = FileReference & { image?: ComposerImage };
 
-export interface PromptImagePayload {
+interface PromptImagePayload {
   type: 'image';
   data: string;
   mimeType: SupportedImageMimeType;

@@ -141,6 +141,8 @@ export function WorktreeSettingsPanel() {
     }
   }
 
+  const remoteDevices = devices.filter(d => d.mode === 'device');
+
   return (
     <section className="reference-settings-section" aria-label="Worktree 与多设备配置">
       <h2>Worktree 默认目录与多设备</h2>
@@ -306,9 +308,9 @@ export function WorktreeSettingsPanel() {
           </div>
         )}
 
-        {devices.filter(d => d.mode === 'device').length > 0 && (
+        {remoteDevices.length > 0 && (
           <div className="worktree-remote-list">
-            {devices.filter(d => d.mode === 'device').map(device => (
+            {remoteDevices.map(device => (
               <div className="worktree-remote-item" key={device.id}>
                 <div>
                   <strong>{device.name}</strong>

@@ -226,7 +226,9 @@ export function SidePanel({
       ?? (activeTab?.kind === 'browser' ? activeTab : null)
       ?? currentState.tabs.find(entry => entry.kind === 'browser' && entry.url === null)
       ?? currentState.tabs.find(entry => entry.kind === 'browser');
+    let targetTabId: string;
     if (reusableTab) {
+      targetTabId = reusableTab.id;
       update({
         tabs: currentState.tabs.map(entry =>
           entry.id === reusableTab.id && entry.kind === 'browser'
@@ -235,18 +237,15 @@ export function SidePanel({
         ),
         activeId: reusableTab.id,
       });
-      setTabUrlRequests(prev => ({
-        ...prev,
-        [reusableTab.id]: { url: browserUrlRequest.url, requestId: browserUrlRequest.requestId },
-      }));
     } else {
       const created = { ...newPanelTab('browser'), url: browserUrlRequest.url };
+      targetTabId = created.id;
       update({ tabs: [...currentState.tabs, created], activeId: created.id });
-      setTabUrlRequests(prev => ({
-        ...prev,
-        [created.id]: { url: browserUrlRequest.url, requestId: browserUrlRequest.requestId },
-      }));
     }
+    setTabUrlRequests(prev => ({
+      ...prev,
+      [targetTabId]: { url: browserUrlRequest.url, requestId: browserUrlRequest.requestId },
+    }));
     setTab('browser');
     setFrozenTabWidth(null);
     onBrowserUrlRequestHandled?.(browserUrlRequest.requestId);

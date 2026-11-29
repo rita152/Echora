@@ -177,6 +177,20 @@ export class Runtime {
     return this.enqueueTask(sessionId, clientId, kind, text, images, meta);
   }
 
+  private requireOwnedWorker(
+    orchestratorSessionId: string,
+    workerSessionId: string,
+    nonOrchestratorMessage: string,
+  ): { parent: SessionRecord; worker: SessionRecord } {
+    const parent = this.getSession(orchestratorSessionId);
+    if (parent.kind !== 'orchestrator') throw new HttpError(403, nonOrchestratorMessage);
+    const worker = this.getSession(workerSessionId);
+    if (worker.kind !== 'worker' || worker.parentSessionId !== parent.id) {
+      throw new HttpError(404, 'Target worker session does not belong to this orchestrator');
+    }
+    return { parent, worker };
+  }
+
   /** Orchestrator-authorized dispatch into a parallel worker bound to an isolated worktree. */
   dispatchToWorker(
     orchestratorSessionId: string,
@@ -185,14 +199,11 @@ export class Runtime {
     text: string,
     images: TaskImage[] = [],
   ): TaskRecord {
-    const parent = this.getSession(orchestratorSessionId);
-    if (parent.kind !== 'orchestrator') {
-      throw new HttpError(403, 'Only orchestrator sessions can dispatch work to workers');
-    }
-    const worker = this.getSession(workerSessionId);
-    if (worker.kind !== 'worker' || worker.parentSessionId !== parent.id) {
-      throw new HttpError(404, 'Target worker session does not belong to this orchestrator');
-    }
+    const { parent, worker } = this.requireOwnedWorker(
+      orchestratorSessionId,
+      workerSessionId,
+      'Only orchestrator sessions can dispatch work to workers',
+    );
     const task = this.enqueueTask(worker.id, clientId, 'prompt', text, images);
     this.publish(parent.id, null, 'worker.dispatched', {
       workerSessionId: worker.id,
@@ -205,14 +216,11 @@ export class Runtime {
   }
 
   async abortWorkerTasks(orchestratorSessionId: string, workerSessionId: string): Promise<TaskRecord[]> {
-    const parent = this.getSession(orchestratorSessionId);
-    if (parent.kind !== 'orchestrator') {
-      throw new HttpError(403, 'Only orchestrator sessions can stop workers');
-    }
-    const worker = this.getSession(workerSessionId);
-    if (worker.kind !== 'worker' || worker.parentSessionId !== parent.id) {
-      throw new HttpError(404, 'Target worker session does not belong to this orchestrator');
-    }
+    const { worker } = this.requireOwnedWorker(
+      orchestratorSessionId,
+      workerSessionId,
+      'Only orchestrator sessions can stop workers',
+    );
     const pending = this.store.listTasks(worker.id).filter(t => t.status === 'queued' || t.status === 'running');
     const results: TaskRecord[] = [];
     for (const task of pending) {

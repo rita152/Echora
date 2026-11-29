@@ -373,18 +373,40 @@ const reviewThreadsGraphqlSchema = z.object({
 
 function restActor(user: z.infer<typeof restUserSchema> | null | undefined, host: string): GitHubActor | null {
   if (!user) return null;
-  const fallbackAvatar = host === 'github.com'
-    ? `https://github.com/${encodeURIComponent(user.login)}.png?size=32`
-    : `https://${host}/${encodeURIComponent(user.login)}.png?size=32`;
   return {
     login: user.login,
     name: user.name?.trim() || null,
-    avatarUrl: user.avatar_url ?? fallbackAvatar,
+    avatarUrl: user.avatar_url ?? `https://${host}/${encodeURIComponent(user.login)}.png?size=32`,
   };
 }
 
-function mapLabels(values: z.infer<typeof restLabelSchema>[]): GitHubLabel[] {
+function mapLabels(values: ReadonlyArray<{ name: string; color?: string | null }>): GitHubLabel[] {
   return values.map(label => ({ name: label.name, color: label.color ?? null }));
+}
+
+function repoPrefix(repo: ResolvedGitHubRepository): string {
+  return `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
+}
+
+function mapRestComment(comment: z.infer<typeof restCommentSchema>, host: string): GitHubComment {
+  return {
+    id: String(comment.id),
+    author: restActor(comment.user, host),
+    body: comment.body ?? '',
+    createdAt: comment.created_at,
+    updatedAt: comment.updated_at ?? null,
+    url: comment.html_url ?? null,
+    kind: 'comment',
+    path: null,
+    line: null,
+    reviewState: null,
+    threadId: null,
+    isResolved: null,
+  };
+}
+
+function toReviewState(state: string): GitHubComment['reviewState'] {
+  return state === 'APPROVED' || state === 'CHANGES_REQUESTED' || state === 'COMMENTED' ? state : null;
 }
 
 function normalizeCheckStatus(raw: string): GitHubCheck['status'] {
@@ -516,7 +538,7 @@ export class DirectGitHubApi {
     return host === 'github.com' ? 'https://api.github.com/graphql' : `https://${host}/api/graphql`;
   }
 
-  invalidateRepository(host: string, label: string): void {
+  private invalidateRepository(host: string, label: string): void {
     const needle = `/repos/${label.toLowerCase()}/`;
     const hostBase = this.restUrl(host, '').toLowerCase();
     for (const key of this.etagCache.keys()) {
@@ -665,7 +687,7 @@ export class DirectGitHubApi {
   }
 
   async listInbox(repo: ResolvedGitHubRepository, token: string | null): Promise<GitHubInboxList> {
-    const prefix = `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
+    const prefix = repoPrefix(repo);
     const [pullsResult, issuesResult, viewerResult] = await Promise.allSettled([
       this.requestJson<unknown>(repo.host, `${prefix}/pulls?state=all&sort=updated&direction=desc&per_page=100`, token),
       this.requestJson<unknown>(repo.host, `${prefix}/issues?state=all&sort=updated&direction=desc&per_page=100`, token),
@@ -711,7 +733,7 @@ export class DirectGitHubApi {
   }
 
   async getPullRequest(repo: ResolvedGitHubRepository, number: number, token: string | null): Promise<PullRequestDetail> {
-    const prefix = `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
+    const prefix = repoPrefix(repo);
 
     const [
       prRes,
@@ -825,20 +847,7 @@ export class DirectGitHubApi {
       }
     }
 
-    const issueComments: GitHubComment[] = rawIssueComments.map(comment => ({
-      id: String(comment.id),
-      author: restActor(comment.user, repo.host),
-      body: comment.body ?? '',
-      createdAt: comment.created_at,
-      updatedAt: comment.updated_at ?? null,
-      url: comment.html_url ?? null,
-      kind: 'comment',
-      path: null,
-      line: null,
-      reviewState: null,
-      threadId: null,
-      isResolved: null,
-    }));
+    const issueComments: GitHubComment[] = rawIssueComments.map(comment => mapRestComment(comment, repo.host));
 
     const reviewBodies: GitHubComment[] = rawReviews
       .filter(review => (review.body ?? '').trim().length > 0 && review.submitted_at)
@@ -852,10 +861,7 @@ export class DirectGitHubApi {
         kind: 'review',
         path: null,
         line: null,
-        reviewState:
-          review.state === 'APPROVED' || review.state === 'CHANGES_REQUESTED' || review.state === 'COMMENTED'
-            ? review.state
-            : null,
+        reviewState: toReviewState(review.state),
         threadId: null,
         isResolved: null,
       }));
@@ -935,7 +941,7 @@ export class DirectGitHubApi {
   }
 
   async getPullRequestDiff(repo: ResolvedGitHubRepository, number: number, token: string | null): Promise<PullRequestDiff> {
-    const prefix = `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
+    const prefix = repoPrefix(repo);
     const patch = await this.requestText(repo.host, `${prefix}/pulls/${number}`, token, 'application/vnd.github.v3.diff');
     const { text, truncated } = truncateUtf8(patch, MAX_PULL_REQUEST_DIFF_BYTES);
     return {
@@ -946,7 +952,7 @@ export class DirectGitHubApi {
   }
 
   async getIssue(repo: ResolvedGitHubRepository, number: number, token: string | null): Promise<GitHubIssueDetail> {
-    const prefix = `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
+    const prefix = repoPrefix(repo);
     const [issueRes, commentsRes] = await Promise.all([
       this.requestJson<unknown>(repo.host, `${prefix}/issues/${number}`, token),
       this.requestJson<unknown>(repo.host, `${prefix}/issues/${number}/comments?per_page=100`, token),
@@ -956,20 +962,7 @@ export class DirectGitHubApi {
     return {
       ...mapIssueSummary(issue, repo.label, repo.host, null),
       body: issue.body ?? '',
-      comments: rawComments.map(comment => ({
-        id: String(comment.id),
-        author: restActor(comment.user, repo.host),
-        body: comment.body ?? '',
-        createdAt: comment.created_at,
-        updatedAt: comment.updated_at ?? null,
-        url: comment.html_url ?? null,
-        kind: 'comment',
-        path: null,
-        line: null,
-        reviewState: null,
-        threadId: null,
-        isResolved: null,
-      })),
+      comments: rawComments.map(comment => mapRestComment(comment, repo.host)),
       source: 'api',
       syncedAt: new Date().toISOString(),
     };
@@ -982,7 +975,7 @@ export class DirectGitHubApi {
     method: PullRequestMergeMethod | undefined,
     token: string,
   ): Promise<void> {
-    const prefix = `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
+    const prefix = repoPrefix(repo);
     if (action === 'merge') {
       await this.requestJson(repo.host, `${prefix}/pulls/${number}/merge`, token, {
         method: 'PUT',
@@ -1006,7 +999,7 @@ export class DirectGitHubApi {
   }
 
   async addComment(repo: ResolvedGitHubRepository, number: number, body: string, token: string): Promise<void> {
-    const prefix = `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
+    const prefix = repoPrefix(repo);
     await this.requestJson(repo.host, `${prefix}/issues/${number}/comments`, token, {
       method: 'POST',
       body: { body },
@@ -1025,7 +1018,7 @@ export class DirectGitHubApi {
     if (event !== 'APPROVE' && !text) {
       throw new HttpError(400, 'A review body is required when requesting changes or leaving a comment');
     }
-    const prefix = `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
+    const prefix = repoPrefix(repo);
     await this.requestJson(repo.host, `${prefix}/pulls/${number}/reviews`, token, {
       method: 'POST',
       body: { event, ...(text ? { body: text } : {}) },
@@ -1040,7 +1033,7 @@ export class DirectGitHubApi {
     body: string,
     token: string,
   ): Promise<void> {
-    const prefix = `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
+    const prefix = repoPrefix(repo);
     await this.requestJson(
       repo.host,
       `${prefix}/pulls/${number}/comments/${encodeURIComponent(commentId)}/replies`,
@@ -1074,7 +1067,7 @@ export class DirectGitHubApi {
   ): Promise<void> {
     const unique = [...new Set(reviewers.map(login => login.trim()).filter(Boolean))];
     if (!unique.length) throw new HttpError(400, 'Choose at least one reviewer');
-    const prefix = `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
+    const prefix = repoPrefix(repo);
     await this.requestJson(repo.host, `${prefix}/pulls/${number}/requested_reviewers`, token, {
       method: 'POST',
       body: { reviewers: unique },
@@ -1087,7 +1080,7 @@ export class DirectGitHubApi {
     input: { title: string; body?: string; head: string; base: string; draft?: boolean },
     token: string,
   ): Promise<PullRequestDetail> {
-    const prefix = `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
+    const prefix = repoPrefix(repo);
     const res = await this.requestJson<unknown>(repo.host, `${prefix}/pulls`, token, {
       method: 'POST',
       body: {
@@ -1248,10 +1241,6 @@ function ghActor(value: z.infer<typeof ghActorSchema>): GitHubActor | null {
   };
 }
 
-function ghLabels(values: z.infer<typeof ghLabelSchema>[]): GitHubLabel[] {
-  return values.map(label => ({ name: label.name, color: label.color ?? null }));
-}
-
 function ghComments(values: z.infer<typeof ghCommentsSchema>): GitHubComment[] {
   return values.map(comment => ({
     id: String(comment.id),
@@ -1294,7 +1283,7 @@ function ghPrSummary(
     updatedAt: item.updatedAt,
     headRefName: item.headRefName,
     baseRefName: item.baseRefName,
-    labels: ghLabels(item.labels),
+    labels: mapLabels(item.labels),
     commentCount: item.comments.length,
     viewerInvolved,
     viewerReviewRequested,
@@ -1317,7 +1306,7 @@ function ghIssueSummary(item: z.infer<typeof ghIssueSummarySchema>, repository: 
     createdAt: item.createdAt,
     updatedAt: item.updatedAt,
     closedAt: item.closedAt ?? null,
-    labels: ghLabels(item.labels),
+    labels: mapLabels(item.labels),
     assignees: item.assignees.map(ghActor).filter((value): value is GitHubActor => value !== null),
     commentCount: item.comments.length,
   };
@@ -1353,6 +1342,30 @@ export class GitHubClient {
     return { mode: 'gh', token: null, allowApiFallback: true };
   }
 
+  private async withReadTransport<T>(
+    host: string,
+    viaApi: (token: string | null) => Promise<T>,
+    viaGh: () => Promise<T>,
+  ): Promise<T> {
+    const { mode, token, allowApiFallback } = await this.resolveMode(host);
+    if (mode === 'api') return viaApi(token);
+    try {
+      return await viaGh();
+    } catch (error) {
+      if (allowApiFallback && isGhMissingError(error)) return viaApi(null);
+      throw error;
+    }
+  }
+
+  private async resolveWriteToken(host: string, actionPrompt: string): Promise<string | null> {
+    const { mode, token } = await this.resolveMode(host);
+    if (mode !== 'api') return null;
+    if (!token && !this.api.hasBaseUrlOverride) {
+      throw new HttpError(401, `Configure a GitHub token for ${host} before ${actionPrompt}`);
+    }
+    return token ?? '';
+  }
+
   async requireRepository(cwd: string): Promise<ResolvedGitHubRepository> {
     const resolution = await resolveGitRepository(cwd);
     if (resolution.status !== 'ready') {
@@ -1364,64 +1377,54 @@ export class GitHubClient {
   async listInbox(cwd: string): Promise<GitHubInboxList> {
     const repo = await resolveGitRepository(cwd);
     if (repo.status !== 'ready') return { status: 'unavailable', reason: repo.status };
-    const { mode, token, allowApiFallback } = await this.resolveMode(repo.host);
-    if (mode === 'api') return this.api.listInbox(repo, token);
-    try {
-      return await this.listInboxViaGh(repo);
-    } catch (error) {
-      if (allowApiFallback && isGhMissingError(error)) {
-        return this.api.listInbox(repo, null);
-      }
-      throw error;
-    }
+    return this.withReadTransport(
+      repo.host,
+      token => this.api.listInbox(repo, token),
+      () => this.listInboxViaGh(repo),
+    );
   }
 
   async getPullRequest(cwd: string, number: number): Promise<PullRequestDetail> {
     const repo = await this.requireRepository(cwd);
-    const { mode, token, allowApiFallback } = await this.resolveMode(repo.host);
-    if (mode === 'api') return this.api.getPullRequest(repo, number, token);
-    try {
-      return await this.getPullRequestViaGh(repo, number);
-    } catch (error) {
-      if (allowApiFallback && isGhMissingError(error)) return this.api.getPullRequest(repo, number, null);
-      throw error;
-    }
+    return this.withReadTransport(
+      repo.host,
+      token => this.api.getPullRequest(repo, number, token),
+      () => this.getPullRequestViaGh(repo, number),
+    );
   }
 
   async getPullRequestDiff(cwd: string, number: number): Promise<PullRequestDiff> {
     const repo = await this.requireRepository(cwd);
-    const { mode, token, allowApiFallback } = await this.resolveMode(repo.host);
-    if (mode === 'api') return this.api.getPullRequestDiff(repo, number, token);
-    try {
-      const patch = await ghExec(['pr', 'diff', String(number), '--repo', repo.argument], repo.rootPath);
-      const { text, truncated } = truncateUtf8(patch, MAX_PULL_REQUEST_DIFF_BYTES);
-      return { repository: repo.label, patch: text, truncated };
-    } catch (error) {
-      if (allowApiFallback && isGhMissingError(error)) return this.api.getPullRequestDiff(repo, number, null);
-      throw error;
-    }
+    return this.withReadTransport(
+      repo.host,
+      token => this.api.getPullRequestDiff(repo, number, token),
+      async () => {
+        const patch = await ghExec(['pr', 'diff', String(number), '--repo', repo.argument], repo.rootPath);
+        const { text, truncated } = truncateUtf8(patch, MAX_PULL_REQUEST_DIFF_BYTES);
+        return { repository: repo.label, patch: text, truncated };
+      },
+    );
   }
 
   async getIssue(cwd: string, number: number): Promise<GitHubIssueDetail> {
     const repo = await this.requireRepository(cwd);
-    const { mode, token, allowApiFallback } = await this.resolveMode(repo.host);
-    if (mode === 'api') return this.api.getIssue(repo, number, token);
-    try {
-      const raw = await ghExec(['issue', 'view', String(number), '--repo', repo.argument, '--json',
-        'number,title,url,state,stateReason,author,createdAt,updatedAt,closedAt,labels,assignees,comments,body',
-      ], repo.rootPath);
-      const item = ghIssueDetailSchema.parse(JSON.parse(raw));
-      return {
-        ...ghIssueSummary(item, repo.label),
-        body: item.body,
-        comments: ghComments(item.comments),
-        source: 'gh',
-        syncedAt: new Date().toISOString(),
-      };
-    } catch (error) {
-      if (allowApiFallback && isGhMissingError(error)) return this.api.getIssue(repo, number, null);
-      throw error;
-    }
+    return this.withReadTransport(
+      repo.host,
+      token => this.api.getIssue(repo, number, token),
+      async () => {
+        const raw = await ghExec(['issue', 'view', String(number), '--repo', repo.argument, '--json',
+          'number,title,url,state,stateReason,author,createdAt,updatedAt,closedAt,labels,assignees,comments,body',
+        ], repo.rootPath);
+        const item = ghIssueDetailSchema.parse(JSON.parse(raw));
+        return {
+          ...ghIssueSummary(item, repo.label),
+          body: item.body,
+          comments: ghComments(item.comments),
+          source: 'gh',
+          syncedAt: new Date().toISOString(),
+        };
+      },
+    );
   }
 
   async applyPullRequestAction(
@@ -1431,12 +1434,9 @@ export class GitHubClient {
     method?: PullRequestMergeMethod,
   ): Promise<void> {
     const repo = await this.requireRepository(cwd);
-    const { mode, token } = await this.resolveMode(repo.host);
-    if (mode === 'api') {
-      if (!token && !this.api.hasBaseUrlOverride) {
-        throw new HttpError(401, `Configure a GitHub token for ${repo.host} before performing write actions`);
-      }
-      await this.api.applyPullRequestAction(repo, number, action, method, token ?? '');
+    const apiToken = await this.resolveWriteToken(repo.host, 'performing write actions');
+    if (apiToken !== null) {
+      await this.api.applyPullRequestAction(repo, number, action, method, apiToken);
       return;
     }
     const args = action === 'merge'
@@ -1453,12 +1453,9 @@ export class GitHubClient {
 
   async addComment(cwd: string, kind: 'pullRequest' | 'issue', number: number, body: string): Promise<void> {
     const repo = await this.requireRepository(cwd);
-    const { mode, token } = await this.resolveMode(repo.host);
-    if (mode === 'api') {
-      if (!token && !this.api.hasBaseUrlOverride) {
-        throw new HttpError(401, `Configure a GitHub token for ${repo.host} before commenting`);
-      }
-      await this.api.addComment(repo, number, body, token ?? '');
+    const apiToken = await this.resolveWriteToken(repo.host, 'commenting');
+    if (apiToken !== null) {
+      await this.api.addComment(repo, number, body, apiToken);
       return;
     }
     const subject = kind === 'pullRequest' ? 'pr' : 'issue';
@@ -1467,12 +1464,9 @@ export class GitHubClient {
 
   async submitReview(cwd: string, number: number, event: PullRequestReviewEvent, body?: string): Promise<void> {
     const repo = await this.requireRepository(cwd);
-    const { mode, token } = await this.resolveMode(repo.host);
-    if (mode === 'api') {
-      if (!token && !this.api.hasBaseUrlOverride) {
-        throw new HttpError(401, `Configure a GitHub token for ${repo.host} before submitting a review`);
-      }
-      await this.api.submitReview(repo, number, event, body, token ?? '');
+    const apiToken = await this.resolveWriteToken(repo.host, 'submitting a review');
+    if (apiToken !== null) {
+      await this.api.submitReview(repo, number, event, body, apiToken);
       return;
     }
     const text = body?.trim();
@@ -1486,12 +1480,9 @@ export class GitHubClient {
 
   async replyToReviewComment(cwd: string, number: number, commentId: string, body: string): Promise<void> {
     const repo = await this.requireRepository(cwd);
-    const { mode, token } = await this.resolveMode(repo.host);
-    if (mode === 'api') {
-      if (!token && !this.api.hasBaseUrlOverride) {
-        throw new HttpError(401, `Configure a GitHub token for ${repo.host} before replying`);
-      }
-      await this.api.replyToReviewComment(repo, number, commentId, body, token ?? '');
+    const apiToken = await this.resolveWriteToken(repo.host, 'replying');
+    if (apiToken !== null) {
+      await this.api.replyToReviewComment(repo, number, commentId, body, apiToken);
       return;
     }
     await ghExec(
@@ -1502,12 +1493,9 @@ export class GitHubClient {
 
   async setReviewThreadResolved(cwd: string, threadId: string, resolved: boolean): Promise<void> {
     const repo = await this.requireRepository(cwd);
-    const { mode, token } = await this.resolveMode(repo.host);
-    if (mode === 'api') {
-      if (!token && !this.api.hasBaseUrlOverride) {
-        throw new HttpError(401, `Configure a GitHub token for ${repo.host} before updating review threads`);
-      }
-      await this.api.setReviewThreadResolved(repo, threadId, resolved, token ?? '');
+    const apiToken = await this.resolveWriteToken(repo.host, 'updating review threads');
+    if (apiToken !== null) {
+      await this.api.setReviewThreadResolved(repo, threadId, resolved, apiToken);
       return;
     }
     const operation = resolved ? 'resolveReviewThread' : 'unresolveReviewThread';
@@ -1519,12 +1507,9 @@ export class GitHubClient {
 
   async requestReviewers(cwd: string, number: number, reviewers: readonly string[]): Promise<void> {
     const repo = await this.requireRepository(cwd);
-    const { mode, token } = await this.resolveMode(repo.host);
-    if (mode === 'api') {
-      if (!token && !this.api.hasBaseUrlOverride) {
-        throw new HttpError(401, `Configure a GitHub token for ${repo.host} before requesting reviewers`);
-      }
-      await this.api.requestReviewers(repo, number, reviewers, token ?? '');
+    const apiToken = await this.resolveWriteToken(repo.host, 'requesting reviewers');
+    if (apiToken !== null) {
+      await this.api.requestReviewers(repo, number, reviewers, apiToken);
       return;
     }
     const unique = [...new Set(reviewers.map(login => login.trim()).filter(Boolean))];
@@ -1585,12 +1570,9 @@ export class GitHubClient {
     input: { title: string; body?: string; head: string; base: string; draft?: boolean },
   ): Promise<PullRequestDetail> {
     const repo = await this.requireRepository(cwd);
-    const { mode, token } = await this.resolveMode(repo.host);
-    if (mode === 'api') {
-      if (!token && !this.api.hasBaseUrlOverride) {
-        throw new HttpError(401, `Configure a GitHub token for ${repo.host} before creating a pull request`);
-      }
-      return this.api.createPullRequest(repo, input, token ?? '');
+    const apiToken = await this.resolveWriteToken(repo.host, 'creating a pull request');
+    if (apiToken !== null) {
+      return this.api.createPullRequest(repo, input, apiToken);
     }
     const args = [
       'pr', 'create', '--repo', repo.argument,
@@ -1732,9 +1714,7 @@ export class GitHubClient {
         kind: 'review',
         path: null,
         line: null,
-        reviewState: review.state === 'APPROVED' || review.state === 'CHANGES_REQUESTED' || review.state === 'COMMENTED'
-          ? review.state
-          : null,
+        reviewState: toReviewState(review.state),
         threadId: null,
         isResolved: null,
       }));

@@ -289,10 +289,10 @@ function ensureBrowser(tabId: string, sessionId: string | null = null): WebConte
     return existing.view;
   }
   const browserSession = session.fromPartition('persist:echora-browser');
-  browserSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-  browserSession.setPermissionCheckHandler(() => false);
   if (!browserSessionInitialized) {
     browserSessionInitialized = true;
+    browserSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+    browserSession.setPermissionCheckHandler(() => false);
     browserSession.on('will-download', (_event, item) => {
       const id = randomUUID();
       const publish = (state: BrowserDownload['state']) => {
@@ -322,14 +322,13 @@ function ensureBrowser(tabId: string, sessionId: string | null = null): WebConte
       const nextTabId = randomUUID();
       const targetSessionId = currentEntry?.sessionId ?? null;
       const nextView = ensureBrowser(nextTabId, targetSessionId);
-      const nextEntry = browsers.get(nextTabId);
-      if (nextEntry) nextEntry.pendingUrl = details.url;
+      browsers.get(nextTabId)!.pendingUrl = details.url;
       const loadOptions = details.referrer.url && webUrlSchema.safeParse(details.referrer.url).success
         ? { httpReferrer: details.referrer.url }
         : undefined;
       void nextView.webContents.loadURL(details.url, loadOptions).catch((cause: unknown) => {
-        const code = (cause as { errno?: number; code?: string })?.errno;
-        if (code !== -3 && (cause as { code?: string })?.code !== 'ERR_ABORTED') {
+        const failure = cause as { errno?: number; code?: string } | null;
+        if (failure?.errno !== -3 && failure?.code !== 'ERR_ABORTED') {
           publishBrowserState(nextTabId, `Browser load failed: ${cause instanceof Error ? cause.message : String(cause)}`);
         }
       });
@@ -690,7 +689,6 @@ function registerDesktopApi(): void {
     const normalizedUrl = input.url.replace(/\/$/, '');
     const parsedEndpoint = remoteEndpointSchema.parse({ url: normalizedUrl, token: input.token, pid: 0 });
     let detectedId = input.id;
-    let detectedName = input.name;
     let detectedPlatform = input.platform ?? 'unknown';
     try {
       const health = await fetch(`${normalizedUrl}/health`, { signal: AbortSignal.timeout(5_000) });
@@ -705,7 +703,7 @@ function registerDesktopApi(): void {
     const deviceId = detectedId && detectedId !== 'local' ? detectedId : `device-${randomUUID().slice(0, 8)}`;
     const entry: RegisteredDeviceEndpoint = {
       deviceId,
-      name: detectedName,
+      name: input.name,
       platform: detectedPlatform,
       mode: 'device',
       endpoint: { ...parsedEndpoint, url: normalizedUrl },
@@ -789,11 +787,6 @@ function registerDesktopApi(): void {
     }).strict().parse(raw);
     return orchestrateCrossDeviceSync(await connectedServer(), deviceRegistry, input);
   });
-  ipcMain.handle('desktop:github-inbox', async (event, raw: unknown) => {
-    assertSender(event);
-    const path = projectRepositoryPathSchema.parse(raw);
-    return serverRequest(await connectedServer(), 'GET', `/github/inbox?${new URLSearchParams({ cwd: path })}`);
-  });
   ipcMain.handle('desktop:github-pull-request', async (event, raw: unknown) => {
     assertSender(event);
     const input = pullRequestTargetSchema.parse(raw);
@@ -820,84 +813,6 @@ function registerDesktopApi(): void {
       'GET',
       `/github/issue?${new URLSearchParams({ cwd: input.path, number: String(input.number) })}`,
     );
-  });
-  ipcMain.handle('desktop:github-pull-request-action', async (event, raw: unknown) => {
-    assertSender(event);
-    const input = pullRequestTargetSchema.extend({
-      action: z.enum(['merge', 'ready', 'draft', 'close', 'reopen']),
-      method: z.enum(['merge', 'squash', 'rebase']).optional(),
-    }).strict().parse(raw);
-    await serverRequest(await connectedServer(), 'POST', '/github/pull-request/action', {
-      cwd: input.path,
-      number: input.number,
-      action: input.action,
-      ...(input.method ? { method: input.method } : {}),
-    });
-  });
-  ipcMain.handle('desktop:github-comment', async (event, raw: unknown) => {
-    assertSender(event);
-    const input = z.object({
-      path: projectRepositoryPathSchema,
-      kind: z.enum(['pullRequest', 'issue']),
-      number: z.number().int().positive(),
-      body: z.string().trim().min(1).max(100_000),
-    }).strict().parse(raw);
-    await serverRequest(await connectedServer(), 'POST', '/github/comment', {
-      cwd: input.path,
-      kind: input.kind,
-      number: input.number,
-      body: input.body,
-    });
-  });
-  ipcMain.handle('desktop:github-review-submit', async (event, raw: unknown) => {
-    assertSender(event);
-    const input = pullRequestTargetSchema.extend({
-      event: z.enum(['APPROVE', 'REQUEST_CHANGES', 'COMMENT']),
-      body: z.string().trim().max(100_000).optional(),
-    }).strict().parse(raw);
-    await serverRequest(await connectedServer(), 'POST', '/github/review/submit', {
-      cwd: input.path,
-      number: input.number,
-      event: input.event,
-      ...(input.body !== undefined ? { body: input.body } : {}),
-    });
-  });
-  ipcMain.handle('desktop:github-review-reply', async (event, raw: unknown) => {
-    assertSender(event);
-    const input = pullRequestTargetSchema.extend({
-      commentId: z.string().trim().min(1).max(500),
-      body: z.string().trim().min(1).max(100_000),
-    }).strict().parse(raw);
-    await serverRequest(await connectedServer(), 'POST', '/github/review/reply', {
-      cwd: input.path,
-      number: input.number,
-      commentId: input.commentId,
-      body: input.body,
-    });
-  });
-  ipcMain.handle('desktop:github-review-thread', async (event, raw: unknown) => {
-    assertSender(event);
-    const input = z.object({
-      path: projectRepositoryPathSchema,
-      threadId: z.string().trim().min(1).max(500),
-      resolved: z.boolean(),
-    }).strict().parse(raw);
-    await serverRequest(await connectedServer(), 'POST', '/github/review/thread', {
-      cwd: input.path,
-      threadId: input.threadId,
-      resolved: input.resolved,
-    });
-  });
-  ipcMain.handle('desktop:github-review-request', async (event, raw: unknown) => {
-    assertSender(event);
-    const input = pullRequestTargetSchema.extend({
-      reviewers: z.array(z.string().trim().min(1).max(100)).min(1).max(100),
-    }).strict().parse(raw);
-    await serverRequest(await connectedServer(), 'POST', '/github/review/request', {
-      cwd: input.path,
-      number: input.number,
-      reviewers: input.reviewers,
-    });
   });
   ipcMain.handle('desktop:external', async (event, raw: unknown) => {
     assertSender(event);
@@ -1106,55 +1021,71 @@ function registerDesktopApi(): void {
     nativeTheme.themeSource = z.enum(['light', 'dark', 'system']).parse(raw);
     if (process.platform !== 'darwin') owner.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#181818' : '#ffffff');
   });
-  ipcMain.handle('desktop:subscribe', async (event, raw: unknown) => {
-    const owner = assertSender(event);
-    const input = z.object({
-      subscriptionId: z.uuid(), sessionId: z.uuid(), after: z.number().int().nonnegative(),
-    }).strict().parse(raw);
-    if (subscriptions.has(input.subscriptionId)) throw new Error('Subscription already exists');
+  const startSubscription = <T>(
+    owner: BrowserWindow,
+    subscriptionId: string,
+    prefix: string,
+    duplicateMessage: string,
+    run: (conn: ServerEndpoint, signal: AbortSignal, onConnected: () => void, onRecord: (record: T) => void) => Promise<void>,
+    onExtra?: (record: T) => void,
+  ) => {
+    if (subscriptions.has(subscriptionId)) throw new Error(duplicateMessage);
     const connection = connectedServer();
     const controller = new AbortController();
-    subscriptions.set(input.subscriptionId, controller);
+    subscriptions.set(subscriptionId, controller);
     const publishStatus = (status: StreamStatus) => {
-      if (!controller.signal.aborted && !owner.isDestroyed()) owner.webContents.send(`desktop:status:${input.subscriptionId}`, status);
+      if (!controller.signal.aborted && !owner.isDestroyed()) {
+        owner.webContents.send(`${prefix}status:${subscriptionId}`, status);
+      }
     };
     // Keep the subscription registered while server startup is pending so an early unsubscribe cancels it.
-    void connection.then(connection => followSession(connection, input.sessionId, input.after, controller.signal,
+    void connection.then(conn => run(
+      conn,
+      controller.signal,
       () => publishStatus({ state: 'connected' }),
-      record => { if (!controller.signal.aborted && !owner.isDestroyed()) owner.webContents.send(`desktop:event:${input.subscriptionId}`, record); },
+      record => {
+        if (!controller.signal.aborted && !owner.isDestroyed()) {
+          owner.webContents.send(`${prefix}event:${subscriptionId}`, record);
+        }
+        onExtra?.(record);
+      },
     )).catch((error: Error) => {
       if (!controller.signal.aborted) publishStatus({ state: 'disconnected', error: error.message });
     }).finally(() => {
-      if (subscriptions.get(input.subscriptionId) === controller) subscriptions.delete(input.subscriptionId);
+      if (subscriptions.get(subscriptionId) === controller) subscriptions.delete(subscriptionId);
     });
-  });
-  ipcMain.on('desktop:unsubscribe', (event, raw: unknown) => {
+  };
+  const handleUnsubscribe = (event: IpcMainEvent, raw: unknown) => {
     if (!isTrustedSender(event)) return;
     const id = z.uuid().safeParse(raw);
     if (!id.success) return;
     subscriptions.get(id.data)?.abort();
     subscriptions.delete(id.data);
+  };
+  ipcMain.handle('desktop:subscribe', async (event, raw: unknown) => {
+    const owner = assertSender(event);
+    const input = z.object({
+      subscriptionId: z.uuid(), sessionId: z.uuid(), after: z.number().int().nonnegative(),
+    }).strict().parse(raw);
+    startSubscription(
+      owner,
+      input.subscriptionId,
+      'desktop:',
+      'Subscription already exists',
+      (conn, signal, onConnected, onRecord) => followSession(conn, input.sessionId, input.after, signal, onConnected, onRecord),
+    );
   });
+  ipcMain.on('desktop:unsubscribe', handleUnsubscribe);
   ipcMain.handle('desktop:schedules:subscribe', async (event, raw: unknown) => {
     const owner = assertSender(event);
     const input = z.object({ subscriptionId: z.uuid() }).strict().parse(raw);
-    if (subscriptions.has(input.subscriptionId)) throw new Error('Schedule subscription already exists');
-    const connection = connectedServer();
-    const controller = new AbortController();
-    subscriptions.set(input.subscriptionId, controller);
-    const publishStatus = (status: StreamStatus) => {
-      if (!controller.signal.aborted && !owner.isDestroyed()) {
-        owner.webContents.send(`desktop:schedules:status:${input.subscriptionId}`, status);
-      }
-    };
-    void connection.then(connection => followSchedules(
-      connection,
-      controller.signal,
-      () => publishStatus({ state: 'connected' }),
+    startSubscription(
+      owner,
+      input.subscriptionId,
+      'desktop:schedules:',
+      'Schedule subscription already exists',
+      followSchedules,
       record => {
-        if (!controller.signal.aborted && !owner.isDestroyed()) {
-          owner.webContents.send(`desktop:schedules:event:${input.subscriptionId}`, record);
-        }
         if (
           record.type === 'schedule.notification'
           && Notification.isSupported()
@@ -1175,7 +1106,7 @@ function registerDesktopApi(): void {
               body,
             });
             osNotification.on('click', () => {
-              if (owner && !owner.isDestroyed()) {
+              if (!owner.isDestroyed()) {
                 if (owner.isMinimized()) owner.restore();
                 owner.focus();
                 owner.webContents.send('desktop:schedules:notification-click', {
@@ -1190,53 +1121,21 @@ function registerDesktopApi(): void {
           }
         }
       },
-    )).catch((error: Error) => {
-      if (!controller.signal.aborted) publishStatus({ state: 'disconnected', error: error.message });
-    }).finally(() => {
-      if (subscriptions.get(input.subscriptionId) === controller) subscriptions.delete(input.subscriptionId);
-    });
+    );
   });
-  ipcMain.on('desktop:schedules:unsubscribe', (event, raw: unknown) => {
-    if (!isTrustedSender(event)) return;
-    const id = z.uuid().safeParse(raw);
-    if (!id.success) return;
-    subscriptions.get(id.data)?.abort();
-    subscriptions.delete(id.data);
-  });
+  ipcMain.on('desktop:schedules:unsubscribe', handleUnsubscribe);
   ipcMain.handle('desktop:board:subscribe', async (event, raw: unknown) => {
     const owner = assertSender(event);
     const input = z.object({ subscriptionId: z.uuid() }).strict().parse(raw);
-    if (subscriptions.has(input.subscriptionId)) throw new Error('Board subscription already exists');
-    const connection = connectedServer();
-    const controller = new AbortController();
-    subscriptions.set(input.subscriptionId, controller);
-    const publishStatus = (status: StreamStatus) => {
-      if (!controller.signal.aborted && !owner.isDestroyed()) {
-        owner.webContents.send(`desktop:board:status:${input.subscriptionId}`, status);
-      }
-    };
-    void connection.then(conn => followBoard(
-      conn,
-      controller.signal,
-      () => publishStatus({ state: 'connected' }),
-      record => {
-        if (!controller.signal.aborted && !owner.isDestroyed()) {
-          owner.webContents.send(`desktop:board:event:${input.subscriptionId}`, record);
-        }
-      },
-    )).catch((error: Error) => {
-      if (!controller.signal.aborted) publishStatus({ state: 'disconnected', error: error.message });
-    }).finally(() => {
-      if (subscriptions.get(input.subscriptionId) === controller) subscriptions.delete(input.subscriptionId);
-    });
+    startSubscription(
+      owner,
+      input.subscriptionId,
+      'desktop:board:',
+      'Board subscription already exists',
+      followBoard,
+    );
   });
-  ipcMain.on('desktop:board:unsubscribe', (event, raw: unknown) => {
-    if (!isTrustedSender(event)) return;
-    const id = z.uuid().safeParse(raw);
-    if (!id.success) return;
-    subscriptions.get(id.data)?.abort();
-    subscriptions.delete(id.data);
-  });
+  ipcMain.on('desktop:board:unsubscribe', handleUnsubscribe);
   ipcMain.handle('desktop:board:dispatch', async (event, raw: unknown) => {
     assertSender(event);
     const input = z.object({

@@ -2,7 +2,6 @@ import { z } from 'zod';
 import {
   fileReferenceSchema,
   type EventRecord,
-  type ImageSourceMetadata,
   type TaskRecord,
   type TaskStatus,
 } from './domain.js';
@@ -315,17 +314,10 @@ export class ConversationProjector {
       ].includes(event.type)
     ) {
       const data = noticeEvent.parse(event.data);
-      const labels: Record<string, string> = {
-        'pi.compaction_start': '正在压缩上下文…',
-        'pi.auto_retry_start': '模型请求正在重试…',
-        'pi.auto_retry_end': '模型重试结束',
-        'side_chat.handoff': '讨论结果已交给主会话',
-        'scheduled_task.triggered': '定时触发器已唤醒当前会话',
-      };
       entries.push({
         kind: 'notice',
         id: `event:${event.id}`,
-        text: data.error ?? data.message ?? labels[event.type] ?? event.type,
+        text: data.error ?? data.message ?? noticeLabels[event.type] ?? event.type,
         error: !!data.error,
       });
     } else return false;
@@ -344,6 +336,14 @@ export function projectConversation(events: EventRecord[]): ConversationView {
   return projector.view();
 }
 
+const noticeLabels: Record<string, string> = {
+  'pi.compaction_start': '正在压缩上下文…',
+  'pi.auto_retry_start': '模型请求正在重试…',
+  'pi.auto_retry_end': '模型重试结束',
+  'side_chat.handoff': '讨论结果已交给主会话',
+  'scheduled_task.triggered': '定时触发器已唤醒当前会话',
+};
+
 const taskLabels: Record<TaskStatus, string> = {
   queued: '排队中',
   running: '运行中',
@@ -356,20 +356,7 @@ export function isPending(task: Pick<TaskRecord, 'status'>): boolean {
   return task.status === 'queued' || task.status === 'running';
 }
 
-export interface FileReference {
-  path: string;
-  content: string;
-  kind?: 'text' | 'image' | 'snippet';
-  lineStart?: number;
-  lineEnd?: number;
-  language?: string;
-  label?: string;
-  deviceId?: string;
-  worktree?: string;
-  mimeType?: string;
-  assetId?: string;
-  metadata?: ImageSourceMetadata;
-}
+export type FileReference = z.infer<typeof fileReferenceSchema>;
 const referencePromptStart = '<echora_prompt>\n';
 const referencePromptEnd = '\n</echora_prompt>';
 const referencePromptSchema = z

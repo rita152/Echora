@@ -29,21 +29,19 @@ function normalizeSameSite(raw: unknown): ParsedCookie['sameSite'] {
   return 'unspecified';
 }
 
+function normalizeTimestampSeconds(value: number): number | undefined {
+  if (!Number.isFinite(value) || value <= 0) return undefined;
+  // Detect millisecond timestamps (year > 2286 in seconds).
+  return value > 10_000_000_000 ? value / 1000 : value;
+}
+
 function normalizeExpiration(raw: unknown): number | undefined {
-  if (raw === undefined || raw === null || raw === '') return undefined;
-  if (typeof raw === 'number') {
-    if (!Number.isFinite(raw) || raw <= 0) return undefined;
-    // Detect millisecond timestamps (year > 2286 in seconds).
-    return raw > 10_000_000_000 ? raw / 1000 : raw;
-  }
+  if (typeof raw === 'number') return normalizeTimestampSeconds(raw);
   if (typeof raw === 'string') {
     const trimmed = raw.trim();
     if (!trimmed) return undefined;
     const numeric = Number(trimmed);
-    if (Number.isFinite(numeric)) {
-      if (numeric <= 0) return undefined;
-      return numeric > 10_000_000_000 ? numeric / 1000 : numeric;
-    }
+    if (Number.isFinite(numeric)) return normalizeTimestampSeconds(numeric);
     const parsedDate = Date.parse(trimmed);
     if (Number.isFinite(parsedDate) && parsedDate > 0) return parsedDate / 1000;
   }

@@ -76,7 +76,7 @@ const MAC_CHROMIUM_FAMILIES: readonly BrowserFamilySpec[] = [
   },
 ];
 
-export interface LocalChromeProfile {
+interface LocalChromeProfile {
   id: string;
   browser: string;
   name: string;
@@ -180,14 +180,11 @@ function decryptChromeMacCookieValue(
   const decipher = createDecipheriv('aes-128-cbc', key, CHROME_MAC_IV);
   const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
 
-  if (decrypted.length >= 32) {
-    const expectedHash = createHash('sha256').update(hostKey, 'utf8').digest();
-    if (decrypted.subarray(0, 32).equals(expectedHash)) {
-      return decrypted.subarray(32).toString('utf8');
-    }
-    if (metaVersion >= 24) {
-      return decrypted.subarray(32).toString('utf8');
-    }
+  if (
+    decrypted.length >= 32
+    && (metaVersion >= 24 || decrypted.subarray(0, 32).equals(createHash('sha256').update(hostKey, 'utf8').digest()))
+  ) {
+    return decrypted.subarray(32).toString('utf8');
   }
   return decrypted.toString('utf8');
 }

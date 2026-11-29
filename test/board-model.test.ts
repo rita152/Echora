@@ -3,11 +3,12 @@ import test from 'node:test';
 import type { BoardItemSnapshot, WorktreeSummary } from '../desktop/contracts.js';
 import type { SidebarProject } from '../renderer/sidebar-state.js';
 import {
+  buildQueueReorderEntries,
   deriveBoardLifecycle,
-  filterBoardItems,
-  projectBoardColumns,
+  getItemGitHubRef,
+  moveIdInQueue,
+  projectTaskQueueColumns,
   resolveItemProjectId,
-  sortBoardItemsForColumn,
   summarizeBoardCounts,
 } from '../renderer/board/board-model.js';
 
@@ -183,7 +184,7 @@ test('resolveItemProjectId attributes external worktree sessions to parent repo 
   assert.equal(resolveItemProjectId(item, projects), '/Users/zp/Desktop/RepoB');
 });
 
-test('filterBoardItems, projectBoardColumns, sortBoardItemsForColumn, and summarizeBoardCounts work consistently', () => {
+test('summarizeBoardCounts aggregates total, attention, and per-project open counts', () => {
   const projects = [makeProject('/repo/a', 'Alpha')];
   const items: BoardItemSnapshot[] = [
     makeSnapshot({ id: 'draft-2', projectId: '/repo/a', column: 'draft', sortOrder: 20, title: 'Second draft' }),
@@ -193,30 +194,207 @@ test('filterBoardItems, projectBoardColumns, sortBoardItemsForColumn, and summar
     makeSnapshot({ id: 'done-1', projectId: '/repo/a', column: 'done', completedAt: '2026-11-28T05:00:00.000Z', title: 'Shipped' }),
   ];
 
-  const sortedDrafts = sortBoardItemsForColumn(items.filter(i => i.column === 'draft'), 'draft');
-  assert.deepEqual(sortedDrafts.map(i => i.id), ['draft-1', 'draft-2']);
-
-  const attentionCols = projectBoardColumns(items, 'attention');
-  assert.equal(attentionCols.length, 5);
-  assert.equal(attentionCols.find(c => c.id === 'needs_attention')?.items.length, 1);
-  assert.equal(attentionCols.find(c => c.id === 'in_review')?.items.length, 1);
-
-  const classicCols = projectBoardColumns(items, 'classic');
-  assert.equal(classicCols.length, 3);
-  assert.equal(classicCols.find(c => c.id === 'in_progress')?.items.length, 2);
-
-  const filtered = filterBoardItems(items, {
-    projectId: '/repo/a',
-    deviceId: 'all',
-    quickFilter: 'needs_you',
-    needsReviewOnly: false,
-    searchQuery: 'CI',
-    projects,
-  });
-  assert.deepEqual(filtered.map(i => i.id), ['attn-1']);
-
-  const counts = summarizeBoardCounts(items, projects, [], [], []);
+  const counts = summarizeBoardCounts(items, projects);
   assert.equal(counts.total, 5);
   assert.equal(counts.needsYou, 2);
   assert.equal(counts.byProject.get('/repo/a')?.attention, 2);
+  assert.equal(counts.byProject.get('/repo/a')?.open, 3);
+});
+
+test('projectTaskQueueColumns strictly honors queue order, groups active/done, and filters by searchQuery', () => {
+  const projects = [makeProject('/repo/widgets', 'Widgets')];
+  const items: BoardItemSnapshot[] = [
+    makeSnapshot({
+      id: 'q-later',
+      projectId: '/repo/widgets',
+      column: 'draft',
+      sortOrder: 3000,
+      pinned: true,
+      title: 'Pinned but third in user queue',
+      createdAt: '2026-11-28T00:01:00.000Z',
+    }),
+    makeSnapshot({
+      id: 'q-first',
+      projectId: '/repo/widgets',
+      column: 'draft',
+      sortOrder: 1000,
+      title: 'Widget misaligns on narrow viewport',
+      createdAt: '2026-11-28T00:05:00.000Z',
+      githubSource: {
+        host: 'github.com',
+        owner: 'acme',
+        repo: 'widgets',
+        kind: 'issue',
+        number: 7,
+        url: 'https://github.com/acme/widgets/issues/7',
+        state: 'open',
+        labels: ['bug'],
+      },
+    }),
+    makeSnapshot({
+      id: 'q-second',
+      projectId: '/repo/widgets',
+      column: 'draft',
+      sortOrder: 2000,
+      title: 'Fix widget alignment',
+      createdAt: '2026-11-28T00:02:00.000Z',
+    }),
+    makeSnapshot({
+      id: 'run-1',
+      projectId: '/repo/widgets',
+      column: 'in_progress',
+      title: 'Running task',
+      updatedAt: '2026-11-28T04:00:00.000Z',
+    }),
+    makeSnapshot({
+      id: 'attn-1',
+      projectId: '/repo/widgets',
+      column: 'needs_attention',
+      title: 'Blocked task',
+      updatedAt: '2026-11-28T02:00:00.000Z',
+    }),
+    makeSnapshot({
+      id: 'done-1',
+      projectId: '/repo/widgets',
+      column: 'done',
+      title: 'Completed task',
+      updatedAt: '2026-11-28T06:00:00.000Z',
+    }),
+    makeSnapshot({
+      id: 'review-1',
+      projectId: '/repo/widgets',
+      column: 'in_review',
+      title: 'Pending review task',
+      updatedAt: '2026-11-28T03:00:00.000Z',
+    }),
+    makeSnapshot({
+      id: 'archived-1',
+      projectId: '/repo/widgets',
+      column: 'draft',
+      archived: true,
+      title: 'Archived item',
+    }),
+  ];
+
+  const projected = projectTaskQueueColumns(items, '', projects);
+  assert.deepEqual(projected.queue.map(i => i.id), ['q-first', 'q-second', 'q-later']);
+  assert.deepEqual(projected.active.map(i => i.id), ['attn-1', 'run-1']);
+  assert.deepEqual(projected.done.map(i => i.id), ['review-1', 'done-1']);
+
+  const byNumber = projectTaskQueueColumns(items, '#7', projects);
+  assert.deepEqual(byNumber.queue.map(i => i.id), ['q-first']);
+  assert.equal(byNumber.active.length, 0);
+
+  const byRepo = projectTaskQueueColumns(items, 'acme/widgets', projects);
+  assert.deepEqual(byRepo.queue.map(i => i.id), ['q-first']);
+});
+
+test('buildQueueReorderEntries and moveIdInQueue produce deterministic 1000-spaced queue positions', () => {
+  assert.deepEqual(buildQueueReorderEntries(['a', 'b', 'c']), [
+    { id: 'a', sortOrder: 1000 },
+    { id: 'b', sortOrder: 2000 },
+    { id: 'c', sortOrder: 3000 },
+  ]);
+
+  const initial = ['a', 'b', 'c', 'd'];
+  assert.deepEqual(moveIdInQueue(initial, 'c', 'top'), ['c', 'a', 'b', 'd']);
+  assert.deepEqual(moveIdInQueue(initial, 'c', 'up'), ['a', 'c', 'b', 'd']);
+  assert.deepEqual(moveIdInQueue(initial, 'b', 'down'), ['a', 'c', 'b', 'd']);
+  assert.deepEqual(moveIdInQueue(initial, 'a', 'up'), ['a', 'b', 'c', 'd']);
+  assert.deepEqual(moveIdInQueue(initial, 'd', 'down'), ['a', 'b', 'c', 'd']);
+  assert.deepEqual(moveIdInQueue(initial, 'missing', 'top'), ['a', 'b', 'c', 'd']);
+  // Original array is never mutated
+  assert.deepEqual(initial, ['a', 'b', 'c', 'd']);
+});
+
+test('getItemGitHubRef normalizes githubSource and githubLink metadata', () => {
+  const localItem = makeSnapshot({ id: 'local' });
+  assert.equal(getItemGitHubRef(localItem), null);
+
+  const issueItem = makeSnapshot({
+    id: 'gh-issue',
+    githubSource: {
+      host: 'github.com',
+      owner: 'acme',
+      repo: 'widgets',
+      kind: 'issue',
+      number: 7,
+      url: 'https://github.com/acme/widgets/issues/7',
+      state: 'open',
+      labels: ['bug', 'ui'],
+    },
+  });
+  assert.deepEqual(getItemGitHubRef(issueItem), {
+    kind: 'issue',
+    number: 7,
+    state: 'open',
+    url: 'https://github.com/acme/widgets/issues/7',
+    repoLabel: 'acme/widgets',
+    labels: ['bug', 'ui'],
+    draft: undefined,
+    mergeable: null,
+    ciState: null,
+  });
+
+  const linkedPrItem = makeSnapshot({
+    id: 'gh-pr',
+    githubSource: {
+      host: 'github.com',
+      owner: 'acme',
+      repo: 'widgets',
+      kind: 'pull_request',
+      number: 42,
+      url: 'https://github.com/acme/widgets/pull/42',
+      state: 'open',
+      draft: true,
+      labels: ['enhancement'],
+    },
+    githubLink: {
+      id: 'link-42',
+      sessionId: 's1',
+      sessionTitle: 'PR session',
+      sessionKind: 'orchestrator',
+      sessionCwd: '/repo/widgets',
+      branch: 'fix/issue-7',
+      dirtyFileCount: 0,
+      taskStatus: 'completed',
+      taskTitle: 'Fix widget alignment',
+      worktreeId: null,
+      repository: 'acme/widgets',
+      host: 'github.com',
+      issueNumber: 7,
+      issueTitle: 'Issue 7',
+      issueUrl: 'https://github.com/acme/widgets/issues/7',
+      issueState: 'OPEN',
+      prNumber: 42,
+      prTitle: 'Fix widget alignment',
+      prUrl: 'https://github.com/acme/widgets/pull/42',
+      prState: 'OPEN',
+      prIsDraft: false,
+      prHeadRef: 'fix/issue-7',
+      prBaseRef: 'main',
+      prHeadOid: 'abc1234',
+      prMergeable: 'MERGEABLE',
+      prReviewDecision: null,
+      checksSummary: { total: 2, success: 2, failure: 0, pending: 0, neutral: 0, skipped: 0, items: [] },
+      commentCount: 0,
+      commitCount: 1,
+      stage: 'ready_to_merge',
+      linkSource: 'handoff',
+      createdAt: '2026-11-28T00:00:00.000Z',
+      updatedAt: '2026-11-28T01:00:00.000Z',
+      syncedAt: '2026-11-28T01:00:00.000Z',
+    },
+  });
+  assert.deepEqual(getItemGitHubRef(linkedPrItem), {
+    kind: 'pull_request',
+    number: 42,
+    state: 'open',
+    url: 'https://github.com/acme/widgets/pull/42',
+    repoLabel: 'acme/widgets',
+    labels: ['enhancement'],
+    draft: true,
+    mergeable: 'MERGEABLE',
+    ciState: 'success',
+  });
 });

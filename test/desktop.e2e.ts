@@ -1054,6 +1054,9 @@ async function runDesktopFlow(page: Page, desktop: ElectronApplication, cwd: str
   await expect(page.locator('.navigation-rail-item')).toHaveCount(6);
   await page.getByRole('button', { name: '看板', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Desktop project', exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: '待执行队列', exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: '执行中', exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: '已完成', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: '切换侧边栏', exact: true })).toBeVisible();
   await expect(page.locator('.app')).not.toHaveClass(/sidebar-hidden/);
   expect(Math.round((await page.locator('.board-sidebar').boundingBox())?.x ?? 0)).toBe(52);
@@ -1197,21 +1200,22 @@ async function runDesktopFlow(page: Page, desktop: ElectronApplication, cwd: str
   }, worker.id)).toContain('read-only');
 
   await page.getByRole('navigation', { name: '应用导航', exact: true }).getByRole('button', { name: '看板', exact: true }).click();
-  await page.locator('.board-sidebar').getByRole('button', { name: /代码审查/ }).click();
-  await expect(page.getByRole('heading', { name: '代码审查与 PR', exact: true })).toBeVisible();
-  const reviewToggle = page.getByRole('button', { name: '切换侧边栏', exact: true });
-  const reviewSidebar = page.locator('.board-sidebar');
+  const boardToggle = page.getByRole('button', { name: '切换侧边栏', exact: true });
+  const boardSidebar = page.locator('.board-sidebar');
+  await expect(boardSidebar).toBeVisible();
+  await expect(boardSidebar.getByRole('button', { name: 'GitHub 凭据', exact: true })).toBeVisible();
+  await expect(boardSidebar.getByRole('button', { name: /代码审查/ })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: '待执行队列', exact: true })).toBeVisible();
   const mainBefore = await page.locator('.board-main').boundingBox();
-  await expect(reviewToggle).toBeVisible();
-  await expect(reviewSidebar).toBeVisible();
-  await reviewToggle.click();
+  await expect(boardToggle).toBeVisible();
+  await boardToggle.click();
   await expect(page.locator('.app')).toHaveClass(/sidebar-hidden/);
-  await expect(reviewSidebar).toBeHidden();
+  await expect(boardSidebar).toBeHidden();
   const mainAfter = await page.locator('.board-main').boundingBox();
   expect(mainAfter!.width).toBeGreaterThan(mainBefore!.width);
-  await reviewToggle.click();
+  await boardToggle.click();
   await expect(page.locator('.app')).not.toHaveClass(/sidebar-hidden/);
-  await expect(reviewSidebar).toBeVisible();
+  await expect(boardSidebar).toBeVisible();
   await page.getByRole('navigation', { name: '应用导航', exact: true }).getByRole('button', { name: '首页', exact: true }).click();
   await expect(page.locator('.recent-section')).toBeVisible();
 }
@@ -2075,9 +2079,10 @@ test('desktop syncs GitHub issues and PRs via Direct API, tracks Issue-to-PR ses
     await page.getByRole('button', { name: 'Widgets', exact: true }).waitFor();
 
     await page.getByRole('navigation', { name: '应用导航', exact: true }).getByRole('button', { name: '看板', exact: true }).click();
-    await page.locator('.board-sidebar').getByRole('button', { name: /代码审查/ }).click();
-    await expect(page.locator('.board-split-list')).toBeVisible();
-    await page.getByRole('button', { name: 'GitHub 凭据', exact: true }).click();
+    const boardSidebar = page.locator('.board-sidebar');
+    await expect(boardSidebar).toBeVisible();
+    await expect(boardSidebar.getByRole('button', { name: /代码审查/ })).toHaveCount(0);
+    await boardSidebar.getByRole('button', { name: 'GitHub 凭据', exact: true }).click();
     const authDialog = page.getByRole('dialog', { name: 'GitHub 账号与凭据配置', exact: true });
     await expect(authDialog).toBeVisible();
     await authDialog.getByLabel('GitHub Personal Access Token', { exact: true }).fill(expectedToken);
@@ -2085,15 +2090,48 @@ test('desktop syncs GitHub issues and PRs via Direct API, tracks Issue-to-PR ses
     await expect(authDialog).toContainText('已验证并保存 github.com 凭据');
     await authDialog.getByRole('button', { name: '关闭', exact: true }).click();
 
-    await expect(page.locator('.board-split-list')).toContainText('Fix widget alignment');
-    await expect(page.locator('.board-split-list')).toContainText('Widget misaligns on narrow viewport');
+    const queueCol = page.getByRole('region', { name: '待执行队列', exact: true });
+    await expect(queueCol).toBeVisible();
+    await expect(queueCol).toContainText('Fix widget alignment');
+    await expect(queueCol).toContainText('Widget misaligns on narrow viewport');
 
-    await page.locator('.board-split-list').getByText('Widget misaligns on narrow viewport', { exact: true }).click();
-    await expect(page.locator('.board-split-detail')).toContainText('Direct API');
-    await page.locator('.board-split-detail').getByRole('button', { name: '发送到 Agent', exact: true }).click();
+    const queueCards = queueCol.locator('.qb-card');
+    await expect(queueCards).toHaveCount(2);
+    await expect(queueCards.nth(0)).toContainText('#1');
+    await expect(queueCards.nth(1)).toContainText('#2');
+    const firstTitleBefore = await queueCards.nth(0).locator('.qb-card-title').innerText();
+    const secondTitleBefore = await queueCards.nth(1).locator('.qb-card-title').innerText();
+
+    // Reorder queued GitHub items and verify the chosen resolution order persists across reload.
+    await queueCards.nth(1).getByRole('button', { name: '上移顺序', exact: true }).click();
+    await expect(queueCards.nth(0).locator('.qb-card-title')).toHaveText(secondTitleBefore);
+    await expect(queueCards.nth(1).locator('.qb-card-title')).toHaveText(firstTitleBefore);
+    await expect.poll(async () => {
+      const snapshot = await page.evaluate(() =>
+        window.echora.request<Array<{ title: string; column: string; sortOrder: number }>>('GET', '/board/snapshot'),
+      );
+      return snapshot
+        .filter(entry => entry.column === 'draft')
+        .sort((left, right) => left.sortOrder - right.sortOrder)
+        .map(entry => entry.title);
+    }).toEqual([secondTitleBefore, firstTitleBefore]);
+
+    await page.reload();
+    await page.getByRole('navigation', { name: '应用导航', exact: true }).getByRole('button', { name: '看板', exact: true }).click();
+    const reloadedQueueCards = page.getByRole('region', { name: '待执行队列', exact: true }).locator('.qb-card');
+    await expect(reloadedQueueCards).toHaveCount(2);
+    await expect(reloadedQueueCards.nth(0).locator('.qb-card-title')).toHaveText(secondTitleBefore);
+    await expect(reloadedQueueCards.nth(1).locator('.qb-card-title')).toHaveText(firstTitleBefore);
+
+    await reloadedQueueCards.filter({ hasText: 'Widget misaligns on narrow viewport' }).click();
+    const detailDrawer = page.locator('.board-detail-drawer');
+    await expect(detailDrawer).toBeVisible();
+    await expect(detailDrawer).toContainText('Direct API');
+    await expect(detailDrawer).toContainText('Issue #7 · OPEN');
 
     model.enqueue({ type: 'text', text: 'Investigated Issue #7 and prepared fix on fix/issue-7.' });
-    await page.locator('.workspace').getByRole('button', { name: '发送消息', exact: true }).click();
+    await detailDrawer.getByRole('button', { name: '交给 Agent', exact: true }).click();
+    await detailDrawer.getByRole('button', { name: '打开完整对话', exact: true }).click();
     await expect(page.getByLabel('主会话消息')).toContainText('Investigated Issue #7 and prepared fix on fix/issue-7.');
 
     await page.getByRole('button', { name: '切换环境面板', exact: true }).click();
@@ -2120,10 +2158,13 @@ test('desktop syncs GitHub issues and PRs via Direct API, tracks Issue-to-PR ses
     await expect(envPanel).toContainText('1/1 通过');
     await expect(diffTab.locator('.changes-env-banner')).toContainText('可合并');
 
-    await envPanel.locator('.env-pr-item-btn').filter({ hasText: 'Issue #7' }).click();
+    await envPanel.locator('.env-pr-item-btn').filter({ hasText: 'PR #42' }).click();
 
-    await expect(page.locator('.board-split-detail')).toContainText('可合并');
-    await expect(page.locator('.board-split-detail')).toContainText('PR #42 · OPEN');
+    await expect(detailDrawer).toBeVisible();
+    await expect(detailDrawer).toContainText('Direct API');
+    await expect(detailDrawer).toContainText('可合并');
+    await expect(detailDrawer).toContainText('PR #42 · OPEN');
+    await expect(detailDrawer.getByRole('button', { name: '交给 Agent', exact: true })).toBeVisible();
     expect(pageErrors).toEqual([]);
   } finally {
     await desktop?.close().catch(() => undefined);

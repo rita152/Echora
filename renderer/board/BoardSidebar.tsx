@@ -1,88 +1,69 @@
-import { useEffect, useRef, useState } from 'react';
-import type { RemoteDeviceSummary } from '../../desktop/contracts.js';
 import type { SidebarProject } from '../sidebar-state.js';
 import { Icon } from '../Icon.js';
-import type { BoardLens, BoardPreferences, BoardQuickFilter, BoardSummaryCounts } from './board-model.js';
 
-export type BoardCreateModeChoice = 'task' | 'github' | 'worktree' | 'schedule';
+export interface BoardGitHubSyncSummary {
+  syncing: boolean;
+  authenticated: boolean;
+  unauthenticated: boolean;
+  hasGitRepos: boolean;
+  syncedCount: number;
+  lastError: string | null;
+}
+
+interface BoardSidebarProjectStat {
+  open: number;
+  active: number;
+  attention: number;
+}
 
 export function BoardSidebar({
   sidebarOpen,
   projects,
-  devices,
-  preferences,
-  counts,
+  activeProjectId,
+  allOpenCount,
+  allHasActivity,
+  projectStats,
   refreshing,
-  onRefresh,
-  onOpenCreate,
-  onUpdatePreferences,
+  githubSync,
+  onSelectProject,
+  onRefreshAndSync,
+  onOpenGitHubCredentials,
 }: {
   sidebarOpen: boolean;
   projects: readonly SidebarProject[];
-  devices: readonly RemoteDeviceSummary[];
-  preferences: BoardPreferences;
-  counts: BoardSummaryCounts;
+  activeProjectId: string | null;
+  allOpenCount: number;
+  allHasActivity: boolean;
+  projectStats: ReadonlyMap<string, BoardSidebarProjectStat>;
   refreshing: boolean;
-  onRefresh(): void;
-  onOpenCreate(mode: BoardCreateModeChoice): void;
-  onUpdatePreferences(patch: Partial<BoardPreferences>): void;
+  githubSync: BoardGitHubSyncSummary;
+  onSelectProject(projectId: string | null): void;
+  onRefreshAndSync(): void;
+  onOpenGitHubCredentials(): void;
 }) {
-  const [splitMenuOpen, setSplitMenuOpen] = useState(false);
-  const splitRef = useRef<HTMLDivElement>(null);
+  const busy = refreshing || githubSync.syncing;
 
-  useEffect(() => {
-    if (!splitMenuOpen) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (!splitRef.current?.contains(event.target as Node)) {
-        setSplitMenuOpen(false);
-      }
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    return () => document.removeEventListener('pointerdown', onPointerDown);
-  }, [splitMenuOpen]);
+  const syncLabel = githubSync.syncing
+    ? '同步中…'
+    : !githubSync.hasGitRepos
+      ? '无 Git 仓库'
+      : githubSync.unauthenticated
+        ? '未配置 GitHub'
+        : githubSync.lastError
+          ? 'GitHub 同步异常'
+          : githubSync.syncedCount > 0
+            ? `GitHub 已同步 · ${githubSync.syncedCount}`
+            : githubSync.authenticated
+              ? 'GitHub 已同步'
+              : '未配置 GitHub';
 
-  const lenses: Array<{
-    id: BoardLens;
-    label: string;
-    icon: string;
-    badge?: string | number;
-    dot?: 'attention' | 'review';
-  }> = [
-    { id: 'kanban', label: '看板', icon: 'navigation-board', badge: counts.total },
-    { id: 'list', label: '列表', icon: 'panel-files', badge: counts.total },
-    {
-      id: 'review',
-      label: '代码审查',
-      icon: 'activity',
-      badge: counts.inReview,
-      dot: counts.inReview > 0 ? 'review' : undefined,
-    },
-    {
-      id: 'worktrees',
-      label: '工作树',
-      icon: 'project-worktree',
-      badge: counts.dirtyOrRunningWorktrees || undefined,
-    },
-    {
-      id: 'scheduled',
-      label: '定时任务',
-      icon: 'goal-summary',
-      badge: counts.unreadScheduleNotifications > 0
-        ? `${counts.activeSchedules} · ${counts.unreadScheduleNotifications}`
-        : counts.activeSchedules,
-      dot: counts.unreadScheduleNotifications > 0 ? 'attention' : undefined,
-    },
-  ];
-
-  const quickFilters: Array<{
-    id: BoardQuickFilter;
-    label: string;
-    badge?: number;
-  }> = [
-    { id: 'needs_you', label: '待我处理', badge: counts.needsYou },
-    { id: 'active', label: '运行中', badge: counts.active },
-    { id: 'all', label: '全部任务', badge: counts.total },
-  ];
+  const syncDotClass = githubSync.syncing
+    ? 'is-syncing'
+    : githubSync.lastError || githubSync.unauthenticated
+      ? 'is-warn'
+      : githubSync.authenticated || githubSync.syncedCount > 0
+        ? 'is-ok'
+        : '';
 
   return (
     <aside
@@ -98,156 +79,17 @@ export function BoardSidebar({
         <div className="sidebar-brand-actions">
           <button
             type="button"
-            title="刷新看板"
-            aria-label="刷新看板"
-            disabled={refreshing}
-            onClick={onRefresh}
+            title="刷新并同步 GitHub"
+            aria-label="刷新并同步 GitHub"
+            disabled={busy}
+            onClick={onRefreshAndSync}
           >
-            <Icon name="settings-refresh" />
+            <Icon name="settings-refresh" className={busy ? 'board-spin' : ''} />
           </button>
         </div>
       </div>
 
-      <div className="board-sidebar-split-wrap" ref={splitRef}>
-        <button
-          type="button"
-          className="board-sidebar-new-primary"
-          onClick={() => onOpenCreate('task')}
-        >
-          <Icon name="sidebar-new-chat" size={15} />
-          <span>新建任务</span>
-        </button>
-        <button
-          type="button"
-          className="board-sidebar-new-caret"
-          aria-label="更多新建选项"
-          aria-expanded={splitMenuOpen}
-          onClick={() => setSplitMenuOpen(v => !v)}
-        >
-          <Icon name="chevron-down" size={12} />
-        </button>
-        {splitMenuOpen ? (
-          <div
-            className="board-popup-menu"
-            role="menu"
-            style={{ position: 'absolute', left: 0, right: 0, top: 36 }}
-          >
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setSplitMenuOpen(false);
-                onOpenCreate('task');
-              }}
-            >
-              <Icon name="sidebar-new-chat" size={14} />
-              <span>快速任务 / 草稿</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setSplitMenuOpen(false);
-                onOpenCreate('github');
-              }}
-            >
-              <Icon name="pull-request" size={14} />
-              <span>从 GitHub Issue / PR 导入</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setSplitMenuOpen(false);
-                onOpenCreate('worktree');
-              }}
-            >
-              <Icon name="project-worktree" size={14} />
-              <span>新建隔离 Worktree</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setSplitMenuOpen(false);
-                onOpenCreate('schedule');
-              }}
-            >
-              <Icon name="goal-summary" size={14} />
-              <span>新建定时任务</span>
-            </button>
-          </div>
-        ) : null}
-      </div>
-
       <div className="board-sidebar-scroll">
-        <section className="board-sidebar-section" aria-label="视图切换">
-          <div className="board-sidebar-heading">
-            <span>工作视图</span>
-          </div>
-          <div className="board-sidebar-list">
-            {lenses.map(lens => (
-              <button
-                key={lens.id}
-                type="button"
-                className={`board-sidebar-item ${preferences.lens === lens.id ? 'active' : ''}`}
-                aria-current={preferences.lens === lens.id ? 'page' : undefined}
-                onClick={() => onUpdatePreferences({ lens: lens.id })}
-              >
-                <Icon name={lens.icon} size={15} />
-                <span className="truncate">{lens.label}</span>
-                <span className="board-sidebar-badge">
-                  {lens.dot ? <span className={`board-attention-dot ${lens.dot === 'review' ? 'is-review' : ''}`} /> : null}
-                  {lens.badge !== undefined ? lens.badge : null}
-                </span>
-              </button>
-            ))}
-          </div>
-        </section>
-
-        <section className="board-sidebar-section" aria-label="快捷筛选">
-          <div className="board-sidebar-heading">
-            <span>状态聚焦</span>
-          </div>
-          <div className="board-sidebar-list">
-            {quickFilters.map(filter => (
-              <button
-                key={filter.id}
-                type="button"
-                className={`board-sidebar-item ${preferences.quickFilter === filter.id ? 'active' : ''}`}
-                onClick={() => onUpdatePreferences({
-                  quickFilter: filter.id,
-                  ...(preferences.lens !== 'kanban' && preferences.lens !== 'list' ? { lens: 'kanban' } : {}),
-                })}
-              >
-                <span className="truncate">{filter.label}</span>
-                <span className="board-sidebar-badge">{filter.badge ?? 0}</span>
-              </button>
-            ))}
-          </div>
-        </section>
-
-        {devices.length > 1 ? (
-          <section className="board-sidebar-section" aria-label="设备范围">
-            <div className="board-sidebar-heading">
-              <span>设备范围</span>
-            </div>
-            <select
-              className="board-device-select"
-              aria-label="按设备筛选"
-              value={preferences.deviceFilter}
-              onChange={event => onUpdatePreferences({ deviceFilter: event.target.value })}
-            >
-              <option value="all">全部设备 ({devices.length})</option>
-              {devices.map(dev => (
-                <option key={dev.id} value={dev.id}>
-                  {dev.mode === 'local' ? `此计算机 (${dev.name})` : `${dev.name} (${dev.platform})`}
-                </option>
-              ))}
-            </select>
-          </section>
-        ) : null}
-
         <section className="board-sidebar-section" aria-label="项目范围">
           <div className="board-sidebar-heading">
             <span>项目</span>
@@ -255,34 +97,41 @@ export function BoardSidebar({
           <div className="board-sidebar-list">
             <button
               type="button"
-              className={`board-sidebar-item ${preferences.activeProjectId === null ? 'active' : ''}`}
-              onClick={() => onUpdatePreferences({ activeProjectId: null })}
+              className={`board-sidebar-item ${activeProjectId === null ? 'active' : ''}`}
+              aria-current={activeProjectId === null ? 'page' : undefined}
+              onClick={() => onSelectProject(null)}
             >
               <Icon name="folder" size={15} />
               <span className="truncate">全部项目</span>
-              <span className="board-sidebar-badge">{counts.total}</span>
+              <span className="board-sidebar-badge">
+                {allHasActivity ? <span className="board-attention-dot" aria-hidden="true" /> : null}
+                {allOpenCount}
+              </span>
             </button>
+
             {projects.length === 0 ? (
               <div className="sidebar-placeholder">暂无项目</div>
             ) : (
               projects.map(project => {
-                const stat = counts.byProject.get(project.id) ?? { total: 0, attention: 0 };
-                const active = preferences.activeProjectId === project.id;
+                const stat = projectStats.get(project.id) ?? { open: 0, active: 0, attention: 0 };
+                const active = activeProjectId === project.id;
                 return (
                   <button
                     key={project.id}
                     type="button"
                     className={`board-sidebar-item ${active ? 'active' : ''}`}
-                    onClick={() => onUpdatePreferences({
-                      activeProjectId: project.id,
-                      ...(preferences.lens === 'kanban' ? {} : { lens: 'kanban' }),
-                    })}
+                    aria-current={active ? 'page' : undefined}
+                    onClick={() => onSelectProject(project.id)}
                   >
                     <Icon name="folder" size={15} />
                     <span className="truncate">{project.name}</span>
                     <span className="board-sidebar-badge">
-                      {stat.attention > 0 ? <span className="board-attention-dot" title={`${stat.attention} 项待处理`} /> : null}
-                      {stat.total}
+                      {stat.attention > 0 ? (
+                        <span className="board-attention-dot" title={`${stat.attention} 项需要关注`} />
+                      ) : stat.active > 0 ? (
+                        <span className="board-attention-dot is-active" title={`${stat.active} 项执行中`} />
+                      ) : null}
+                      {stat.open}
                     </span>
                   </button>
                 );
@@ -291,6 +140,24 @@ export function BoardSidebar({
           </div>
         </section>
       </div>
+
+      <footer className="board-sidebar-footer">
+        <div
+          className="board-sidebar-sync-row"
+          title={githubSync.lastError ?? syncLabel}
+        >
+          <span className={`board-sidebar-sync-dot ${syncDotClass}`} aria-hidden="true" />
+          <span className="truncate">{syncLabel}</span>
+        </div>
+        <button
+          type="button"
+          className="board-sidebar-gh-btn"
+          onClick={onOpenGitHubCredentials}
+        >
+          <Icon name="pull-request" size={14} />
+          <span>GitHub 凭据</span>
+        </button>
+      </footer>
     </aside>
   );
 }

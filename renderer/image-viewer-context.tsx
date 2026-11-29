@@ -24,7 +24,7 @@ export interface ImageViewerResource {
   load?: () => Promise<{ src: string; mimeType: string; metadata?: ImageSourceMetadata }>;
 }
 
-export interface ImageViewerContextValue {
+interface ImageViewerContextValue {
   open(resource: ImageViewerResource): void;
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Icon } from '../../Icon';
 import { FileGlyph } from '../../WorkspaceFiles';
 
@@ -7,13 +7,13 @@ export interface DiffToolbarScopeOption {
   label: string;
 }
 
-export interface DiffToolbarFileItem {
+interface DiffToolbarFileItem {
   path: string;
   additions: number;
   deletions: number;
 }
 
-export interface DiffToolbarProps {
+interface DiffToolbarProps {
   scopes?: readonly DiffToolbarScopeOption[];
   activeScope?: string;
   onSelectScope?(scope: string): void;
@@ -62,7 +62,6 @@ export function DiffToolbar({
 }: DiffToolbarProps) {
   const [menu, setMenu] = useState<'options' | 'jump' | 'scope' | null>(null);
   const [query, setQuery] = useState('');
-  const toolbarRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!menu) return;
@@ -101,7 +100,7 @@ export function DiffToolbar({
   );
 
   return (
-    <div ref={toolbarRef} className="udv-toolbar-root">
+    <div className="udv-toolbar-root">
       <div className="changes-header">
         <div className="changes-capsule changes-source">
           {scopes && scopes.length > 0 && onSelectScope ? (
@@ -119,7 +118,7 @@ export function DiffToolbar({
           ) : (
             <span className="udv-source-static">{activeScopeLabel}</span>
           )}
-          {addsOrDelsVisible(additions, deletions) && (
+          {additions + deletions > 0 && (
             <span className="changes-counts">
               <b>+{additions}</b>
               <i>-{deletions}</i>
@@ -306,8 +305,4 @@ export function DiffToolbar({
       )}
     </div>
   );
-}
-
-function addsOrDelsVisible(additions: number, deletions: number): boolean {
-  return additions + deletions > 0;
 }

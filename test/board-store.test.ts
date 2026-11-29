@@ -8,13 +8,16 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { promisify } from 'node:util';
-import type {
-  BoardItemRecord,
-  BoardItemSnapshot,
-  CheckoutPullRequestWorktreeResult,
-  CreatePullRequestResult,
-  SessionRecord,
-  WorktreeCreateResult,
+import {
+  formatBoardGitHubSourceKey,
+  type BoardGitHubSyncResponse,
+  type BoardItemRecord,
+  type BoardItemSnapshot,
+  type BoardQueueRunNextResult,
+  type CheckoutPullRequestWorktreeResult,
+  type CreatePullRequestResult,
+  type SessionRecord,
+  type WorktreeCreateResult,
 } from '../src/domain.js';
 import { createServer } from '../src/server.js';
 import { Store } from '../src/store.js';
@@ -193,8 +196,45 @@ test('SQLite v12 -> v13 migration backfills session worktree/project bindings an
       assert.equal(wtOnly.changed, true);
       assert.equal(wtOnly.record?.sessionId, null);
       assert.equal(wtOnly.record?.worktreeId, 'wt-2');
+
+      // v14 columns exist and persist githubSource + canonical lookup key
+      const ghBoardItem = upgraded.createBoardItem({
+        projectId: 'proj-1',
+        title: 'Synced GitHub Issue #12',
+        githubSource: {
+          host: 'github.com',
+          owner: 'acme',
+          repo: 'widgets',
+          kind: 'issue',
+          number: 12,
+          url: 'https://github.com/acme/widgets/issues/12',
+          state: 'open',
+          author: 'octocat',
+          labels: ['bug'],
+          bodyPreview: 'Something is broken',
+        },
+      });
+      const foundByKey = upgraded.getBoardItemByGitHubSourceKey(
+        formatBoardGitHubSourceKey({
+          host: 'github.com',
+          owner: 'Acme',
+          repo: 'Widgets',
+          kind: 'issue',
+          number: 12,
+        }),
+      );
+      assert.equal(foundByKey?.id, ghBoardItem.id);
+      assert.equal(foundByKey?.githubSource?.number, 12);
+      assert.deepEqual(foundByKey?.githubSource?.labels, ['bug']);
     } finally {
       upgraded.close();
+    }
+
+    const checkVer = new DatabaseSync(dbPath);
+    try {
+      assert.equal(Number(checkVer.prepare('PRAGMA user_version').get()!.user_version), 14);
+    } finally {
+      checkVer.close();
     }
   } finally {
     await rm(tmp, { recursive: true, force: true });
@@ -574,4 +614,337 @@ test('Board HTTP APIs: snapshot lifecycle, external worktree attribution, dispat
   });
   assert.equal(deleteRes.statusCode, 200, deleteRes.body);
   assert.deepEqual(deleteRes.json(), { deleted: true, archived: false, removedWorktree: true });
+});
+
+test('Board GitHub sync, githubImport persistence, dispatch auto-linking, and sequential queue run-next', async (t: TestContext) => {
+  const tmp = await realpath(await mkdtemp(join(tmpdir(), 'echora-board-sync-')));
+  const agentDir = join(tmp, 'agent');
+  const dataDir = join(tmp, 'data');
+  const nonRepoDir = join(tmp, 'plain-dir');
+  await mkdir(agentDir, { recursive: true });
+  await mkdir(nonRepoDir, { recursive: true });
+  const { repoDir, mainBranch } = await setupRepoWithRemote(tmp);
+
+  interface MockIssue {
+    number: number;
+    title: string;
+    body: string;
+    state: 'open' | 'closed';
+    labels: Array<{ name: string; color: string }>;
+    updated_at: string;
+  }
+  interface MockPr {
+    number: number;
+    title: string;
+    body: string;
+    state: 'open' | 'closed';
+    merged_at: string | null;
+    draft: boolean;
+    headRef: string;
+    baseRef: string;
+    labels: Array<{ name: string; color: string }>;
+    updated_at: string;
+  }
+
+  const issues: MockIssue[] = [
+    {
+      number: 10,
+      title: 'Fix login redirect loop',
+      body: 'Users get redirected infinitely on expired cookie.',
+      state: 'open',
+      labels: [{ name: 'bug', color: 'd73a4a' }],
+      updated_at: '2026-11-28T01:00:00Z',
+    },
+    {
+      number: 11,
+      title: 'Add keyboard shortcut for queue',
+      body: 'Support Cmd+Enter to dispatch next item.',
+      state: 'open',
+      labels: [{ name: 'enhancement', color: 'a2eeef' }],
+      updated_at: '2026-11-28T02:00:00Z',
+    },
+  ];
+  const pulls: MockPr[] = [
+    {
+      number: 20,
+      title: 'Refactor sidebar layout',
+      body: 'Cleans up sidebar spacing.',
+      state: 'open',
+      merged_at: null,
+      draft: true,
+      headRef: 'feat/sidebar',
+      baseRef: mainBranch,
+      labels: [{ name: 'ui', color: '0075ca' }],
+      updated_at: '2026-11-28T03:00:00Z',
+    },
+  ];
+
+  const mockGitHub = createHttpServer((req: IncomingMessage, res: ServerResponse) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const send = (status: number, body: unknown) => {
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(body));
+    };
+    const user = { login: 'octocat', name: 'Octocat', avatar_url: 'https://example.test/a.png' };
+
+    if (req.method === 'GET' && url.pathname === '/user') {
+      return send(200, user);
+    }
+    if (req.method === 'GET' && url.pathname === '/repos/acme/widgets/pulls') {
+      return send(200, pulls.map(pr => ({
+        number: pr.number,
+        node_id: `PR_${pr.number}`,
+        title: pr.title,
+        html_url: `https://github.com/acme/widgets/pull/${pr.number}`,
+        state: pr.state,
+        merged_at: pr.merged_at,
+        draft: pr.draft,
+        user,
+        created_at: '2026-11-28T00:00:00Z',
+        updated_at: pr.updated_at,
+        body: pr.body,
+        head: { ref: pr.headRef, sha: 'abc1234' },
+        base: { ref: pr.baseRef },
+        labels: pr.labels,
+        assignees: [],
+        requested_reviewers: [],
+      })));
+    }
+    if (req.method === 'GET' && url.pathname === '/repos/acme/widgets/issues') {
+      return send(200, issues.map(issue => ({
+        number: issue.number,
+        title: issue.title,
+        html_url: `https://github.com/acme/widgets/issues/${issue.number}`,
+        state: issue.state,
+        user,
+        created_at: '2026-11-28T00:00:00Z',
+        updated_at: issue.updated_at,
+        body: issue.body,
+        labels: issue.labels,
+        assignees: [],
+        comments: 0,
+      })));
+    }
+    const issueMatch = /^\/repos\/acme\/widgets\/issues\/(\d+)$/.exec(url.pathname);
+    if (req.method === 'GET' && issueMatch) {
+      const issue = issues.find(i => i.number === Number(issueMatch[1]));
+      if (!issue) return send(404, { message: 'Not found' });
+      return send(200, {
+        number: issue.number,
+        title: issue.title,
+        html_url: `https://github.com/acme/widgets/issues/${issue.number}`,
+        state: issue.state,
+        user,
+        created_at: '2026-11-28T00:00:00Z',
+        updated_at: issue.updated_at,
+        body: issue.body,
+        labels: issue.labels,
+        assignees: [],
+        comments: 0,
+      });
+    }
+    if (req.method === 'GET' && url.pathname.endsWith('/comments')) return send(200, []);
+    return send(200, {});
+  });
+  await new Promise<void>(resolve => mockGitHub.listen(0, '127.0.0.1', resolve));
+  const ghPort = (mockGitHub.address() as AddressInfo).port;
+
+  const server = await createServer({
+    dataDir,
+    agentDir,
+    token: TOKEN,
+    githubApiBaseUrl: `http://127.0.0.1:${ghPort}`,
+    githubPollIntervalMs: 0,
+    device: { id: 'local', name: 'Test', platform: 'darwin', mode: 'local', allowedRoots: [tmp] },
+  });
+
+  t.after(async () => {
+    await server.app.close();
+    mockGitHub.closeAllConnections();
+    await new Promise<void>(resolve => mockGitHub.close(() => resolve()));
+    await rm(tmp, { recursive: true, force: true });
+  });
+
+  // 1. githubImport on a draft board item (no sessionId/worktreeId) persists githubSource and dedupes
+  const import1 = await server.app.inject({
+    method: 'POST',
+    url: '/board/items',
+    headers: HEADERS,
+    payload: {
+      projectId: 'proj-sync',
+      title: 'Fix login redirect loop',
+      githubImport: { cwd: repoDir, kind: 'issue', number: 10 },
+    },
+  });
+  assert.equal(import1.statusCode, 201, import1.body);
+  const importedItem = import1.json<BoardItemRecord>();
+  assert.equal(importedItem.githubSource?.kind, 'issue');
+  assert.equal(importedItem.githubSource?.number, 10);
+  assert.match(importedItem.githubSource?.bodyPreview ?? '', /redirected infinitely/);
+
+  const importDuplicate = await server.app.inject({
+    method: 'POST',
+    url: '/board/items',
+    headers: HEADERS,
+    payload: {
+      projectId: 'proj-sync',
+      title: 'Fix login redirect loop',
+      githubImport: { cwd: repoDir, kind: 'issue', number: 10 },
+    },
+  });
+  assert.equal(importDuplicate.statusCode, 201, importDuplicate.body);
+  assert.equal(importDuplicate.json<BoardItemRecord>().id, importedItem.id);
+
+  // 2. POST /board/sync-github creates remaining open issue (#11) & PR (#20), handles non-repo gracefully
+  const sync1Res = await server.app.inject({
+    method: 'POST',
+    url: '/board/sync-github',
+    headers: HEADERS,
+    payload: {
+      repos: [
+        { cwd: repoDir, projectId: 'proj-sync' },
+        { cwd: nonRepoDir, projectId: 'proj-plain' },
+      ],
+    },
+  });
+  assert.equal(sync1Res.statusCode, 200, sync1Res.body);
+  const sync1 = sync1Res.json<BoardGitHubSyncResponse>();
+  assert.equal(sync1.syncedRepos, 1);
+  assert.equal(sync1.created, 2); // Issue #11 and PR #20 (Issue #10 already imported)
+  assert.equal(sync1.results.find(r => r.cwd === nonRepoDir)?.status, 'not-repository');
+  const repoResult = sync1.results.find(r => r.cwd === repoDir);
+  assert.equal(repoResult?.status, 'ok');
+  assert.equal(repoResult?.openIssues, 2);
+  assert.equal(repoResult?.openPullRequests, 1);
+
+  const snap1 = (await server.app.inject({
+    method: 'GET',
+    url: '/board/snapshot?projectId=proj-sync',
+    headers: HEADERS,
+  })).json<BoardItemSnapshot[]>();
+  const issue10 = snap1.find(i => i.githubSource?.kind === 'issue' && i.githubSource.number === 10)!;
+  const issue11 = snap1.find(i => i.githubSource?.kind === 'issue' && i.githubSource.number === 11)!;
+  const pr20 = snap1.find(i => i.githubSource?.kind === 'pull_request' && i.githubSource.number === 20)!;
+  assert.ok(issue10 && issue11 && pr20);
+  assert.equal(issue10.column, 'draft');
+  assert.equal(issue11.column, 'draft');
+  assert.equal(pr20.column, 'draft');
+  assert.equal(pr20.githubSource?.draft, true);
+
+  // 3. Reorder items & archive PR #20; re-sync preserves custom sortOrder, updates metadata, respects archive tombstone
+  const reorderRes = await server.app.inject({
+    method: 'POST',
+    url: '/board/items/reorder',
+    headers: HEADERS,
+    payload: {
+      entries: [
+        { id: issue11.id, sortOrder: 10 },
+        { id: issue10.id, sortOrder: 20 },
+      ],
+    },
+  });
+  assert.equal(reorderRes.statusCode, 200, reorderRes.body);
+
+  const archivePrRes = await server.app.inject({
+    method: 'PATCH',
+    url: `/board/items/${encodeURIComponent(pr20.id)}`,
+    headers: HEADERS,
+    payload: { archived: true },
+  });
+  assert.equal(archivePrRes.statusCode, 200, archivePrRes.body);
+
+  // Update label on issue #11 remotely and add a new issue #12 that will later close
+  issues[1]!.labels.push({ name: 'priority:high', color: 'b60205' });
+  issues[1]!.updated_at = '2026-11-28T04:00:00Z';
+  issues.push({
+    number: 12,
+    title: 'Transient issue',
+    body: 'Will close remotely.',
+    state: 'open',
+    labels: [],
+    updated_at: '2026-11-28T04:10:00Z',
+  });
+
+  const sync2 = (await server.app.inject({
+    method: 'POST',
+    url: '/board/sync-github',
+    headers: HEADERS,
+    payload: { repos: [{ cwd: repoDir, projectId: 'proj-sync' }] },
+  })).json<BoardGitHubSyncResponse>();
+  assert.equal(sync2.created, 1); // Only #12 (PR #20 stays archived!)
+  assert.equal(sync2.updated, 1); // Issue #11 labels updated
+
+  const snap2 = (await server.app.inject({
+    method: 'GET',
+    url: '/board/snapshot?projectId=proj-sync',
+    headers: HEADERS,
+  })).json<BoardItemSnapshot[]>();
+  assert.equal(snap2.some(i => i.id === pr20.id), false, 'Archived PR #20 must not be resurrected');
+  const issue11After = snap2.find(i => i.id === issue11.id)!;
+  assert.equal(issue11After.sortOrder, 10, 'Custom sortOrder preserved across sync');
+  assert.deepEqual(issue11After.githubSource?.labels, ['enhancement', 'priority:high']);
+
+  // 4. Close issue #12 remotely -> re-sync marks it closed + completedAt so it derives 'done'
+  issues[2]!.state = 'closed';
+  issues[2]!.updated_at = '2026-11-28T05:00:00Z';
+  const sync3 = (await server.app.inject({
+    method: 'POST',
+    url: '/board/sync-github',
+    headers: HEADERS,
+    payload: { repos: [{ cwd: repoDir, projectId: 'proj-sync' }] },
+  })).json<BoardGitHubSyncResponse>();
+  assert.equal(sync3.updated, 1);
+
+  const snap3 = (await server.app.inject({
+    method: 'GET',
+    url: '/board/snapshot?projectId=proj-sync',
+    headers: HEADERS,
+  })).json<BoardItemSnapshot[]>();
+  const issue12Closed = snap3.find(i => i.githubSource?.number === 12)!;
+  assert.equal(issue12Closed.githubSource?.state, 'closed');
+  assert.equal(issue12Closed.column, 'done');
+  assert.ok(issue12Closed.completedAt);
+
+  // 5. POST /board/queue/run-next dispatches items in exact user-reordered sort_order (#11 first, then #10)
+  //    and auto-binds githubLinkId + synthesized GitHub prompt!
+  const run1Res = await server.app.inject({
+    method: 'POST',
+    url: '/board/queue/run-next',
+    headers: HEADERS,
+    payload: { projectId: 'proj-sync', clientId: 'queue-client' },
+  });
+  assert.equal(run1Res.statusCode, 202, run1Res.body);
+  const run1 = run1Res.json<BoardQueueRunNextResult>();
+  assert.equal(run1.item.id, issue11.id);
+  assert.ok(run1.sessionId);
+  assert.ok(run1.taskId);
+  assert.ok(run1.item.githubLinkId, 'Dispatching GitHub-sourced item must auto-bind githubLinkId');
+  const link1 = server.store.getGitHubLink(run1.item.githubLinkId!);
+  assert.equal(link1?.issueNumber, 11);
+  assert.equal(link1?.sessionId, run1.sessionId);
+
+  const run2Res = await server.app.inject({
+    method: 'POST',
+    url: '/board/queue/run-next',
+    headers: HEADERS,
+    payload: { projectId: 'proj-sync', clientId: 'queue-client' },
+  });
+  assert.equal(run2Res.statusCode, 202, run2Res.body);
+  const run2 = run2Res.json<BoardQueueRunNextResult>();
+  assert.equal(run2.item.id, issue10.id);
+  assert.ok(run2.item.githubLinkId);
+  const task2 = server.store.getTask(run2.taskId);
+  assert.match(task2?.text ?? '', /GitHub Issue #10/);
+  assert.match(task2?.text ?? '', /https:\/\/github\.com\/acme\/widgets\/issues\/10/);
+  assert.match(task2?.text ?? '', /redirected infinitely/);
+
+  // 6. Queue is now empty (issue #12 is done) -> 404 No queued items available
+  const runEmptyRes = await server.app.inject({
+    method: 'POST',
+    url: '/board/queue/run-next',
+    headers: HEADERS,
+    payload: { projectId: 'proj-sync', clientId: 'queue-client' },
+  });
+  assert.equal(runEmptyRes.statusCode, 404, runEmptyRes.body);
+  assert.deepEqual(runEmptyRes.json(), { error: 'No queued items available' });
 });

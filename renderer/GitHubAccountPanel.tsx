@@ -61,86 +61,73 @@ export function GitHubAccountPanel({
     void load();
   }, [load]);
 
-  async function saveToken() {
-    const trimmed = token.trim();
-    if (!trimmed || saving) return;
+  async function runMutation(
+    action: () => Promise<GitHubAccountsSnapshot>,
+    statusText: string,
+    afterSuccess?: () => void,
+  ) {
+    if (saving) return;
     setSaving(true);
     setError(null);
     setStatus(null);
     try {
-      const next = await window.echora.request<GitHubAccountsSnapshot>('POST', '/github/accounts/token', {
-        host: host.trim() || 'github.com',
-        token: trimmed,
-        ...(label.trim() ? { label: label.trim() } : {}),
-      });
+      const next = await action();
       setSnapshot(next);
-      setToken('');
-      setLabel('');
-      setStatus(`已验证并保存 ${host.trim() || 'github.com'} 凭据`);
+      afterSuccess?.();
+      setStatus(statusText);
       onUpdated?.(next);
     } catch (cause) {
       setError(String(cause));
     } finally {
       setSaving(false);
     }
+  }
+
+  async function saveToken() {
+    const trimmed = token.trim();
+    if (!trimmed) return;
+    const targetHost = host.trim() || 'github.com';
+    await runMutation(
+      () => window.echora.request<GitHubAccountsSnapshot>('POST', '/github/accounts/token', {
+        host: targetHost,
+        token: trimmed,
+        ...(label.trim() ? { label: label.trim() } : {}),
+      }),
+      `已验证并保存 ${targetHost} 凭据`,
+      () => {
+        setToken('');
+        setLabel('');
+      },
+    );
   }
 
   async function importGh() {
-    if (saving) return;
-    setSaving(true);
-    setError(null);
-    setStatus(null);
-    try {
-      const next = await window.echora.request<GitHubAccountsSnapshot>('POST', '/github/accounts/import-gh', {
-        host: host.trim() || 'github.com',
-      });
-      setSnapshot(next);
-      setStatus(`已从 gh CLI 导入 ${host.trim() || 'github.com'} 凭据`);
-      onUpdated?.(next);
-    } catch (cause) {
-      setError(String(cause));
-    } finally {
-      setSaving(false);
-    }
+    const targetHost = host.trim() || 'github.com';
+    await runMutation(
+      () => window.echora.request<GitHubAccountsSnapshot>('POST', '/github/accounts/import-gh', {
+        host: targetHost,
+      }),
+      `已从 gh CLI 导入 ${targetHost} 凭据`,
+    );
   }
 
   async function removeHost(targetHost: string) {
-    if (saving) return;
-    setSaving(true);
-    setError(null);
-    setStatus(null);
-    try {
-      const next = await window.echora.request<GitHubAccountsSnapshot>('POST', '/github/accounts/logout', {
+    await runMutation(
+      () => window.echora.request<GitHubAccountsSnapshot>('POST', '/github/accounts/logout', {
         host: targetHost,
-      });
-      setSnapshot(next);
-      setStatus(`已移除 ${targetHost} 的独立凭据`);
-      onUpdated?.(next);
-    } catch (cause) {
-      setError(String(cause));
-    } finally {
-      setSaving(false);
-    }
+      }),
+      `已移除 ${targetHost} 的独立凭据`,
+    );
   }
 
   async function patchPreferences(patch: {
     transport?: GitHubTransportPreference;
     autoRefreshSeconds?: number;
   }) {
-    if (saving) return;
-    setSaving(true);
-    setError(null);
-    setStatus(null);
-    try {
-      const next = await window.echora.request<GitHubAccountsSnapshot>('PATCH', '/github/preferences', patch);
-      setSnapshot(next);
-      setStatus('GitHub 同步设置已更新');
-      onUpdated?.(next);
-    } catch (cause) {
-      setError(String(cause));
-    } finally {
-      setSaving(false);
-    }
+    await runMutation(
+      () => window.echora.request<GitHubAccountsSnapshot>('PATCH', '/github/preferences', patch),
+      'GitHub 同步设置已更新',
+    );
   }
 
   return (

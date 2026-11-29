@@ -13,13 +13,9 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
-function imageName(name: string, extension: string): string {
-  const stem = name.replace(/\.[^.]+$/, '') || 'image';
-  return `${stem}.${extension}`;
-}
-
 export function downloadedImageName(name: string, mimeType: string): string {
-  return imageName(name, mimeType === 'image/jpeg' ? 'jpg' : 'png');
+  const stem = name.replace(/\.[^.]+$/, '') || 'image';
+  return `${stem}.${mimeType === 'image/jpeg' ? 'jpg' : 'png'}`;
 }
 
 function escapeXml(value: string): string {
@@ -492,6 +488,14 @@ export function annotationsSvg(annotations: readonly Annotation[], width: number
 
 const maximumExportDataUrlLength = 48 * 1024 * 1024 - 1024;
 
+function isCanvasOpaque(context: CanvasRenderingContext2D, width: number, height: number): boolean {
+  const pixels = context.getImageData(0, 0, width, height).data;
+  for (let index = 3; index < pixels.length; index += 4) {
+    if (pixels[index] !== 255) return false;
+  }
+  return true;
+}
+
 export async function fitImageForExport(src: string): Promise<string> {
   if (src.length <= maximumExportDataUrlLength) return src;
   const image = await loadImage(src);
@@ -501,12 +505,7 @@ export async function fitImageForExport(src: string): Promise<string> {
   const context = canvas.getContext('2d', { willReadFrequently: true });
   if (!context) throw new Error('无法创建图片画布');
   context.drawImage(image, 0, 0);
-  const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
-  let opaque = true;
-  for (let index = 3; index < pixels.length; index += 4) {
-    if (pixels[index] !== 255) { opaque = false; break; }
-  }
-  if (opaque) {
+  if (isCanvasOpaque(context, canvas.width, canvas.height)) {
     const jpeg = canvas.toDataURL('image/jpeg', 0.92);
     if (jpeg.length <= maximumExportDataUrlLength) return jpeg;
   }
@@ -617,14 +616,7 @@ export async function fitImageForComposer(
   const context = canvas.getContext('2d', { willReadFrequently: true });
   if (!context) throw new Error('无法创建图片画布');
   context.drawImage(image, 0, 0);
-  const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
-  let opaque = true;
-  for (let index = 3; index < pixels.length; index += 4) {
-    if (pixels[index] !== 255) {
-      opaque = false;
-      break;
-    }
-  }
+  const opaque = isCanvasOpaque(context, canvas.width, canvas.height);
 
   const encode = (sourceCanvas: HTMLCanvasElement): { dataUrl: string; mimeType: SupportedImageMimeType; data: string } => {
     const png = sourceCanvas.toDataURL('image/png');

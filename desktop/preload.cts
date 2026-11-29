@@ -1,5 +1,36 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { DesktopBridge } from './contracts.js';
+import type { DesktopBridge, StreamStatus } from './contracts.js';
+
+function listen<T>(channel: string, callback: (payload: T) => void): () => void {
+  const listener = (_event: Electron.IpcRendererEvent, payload: T) => callback(payload);
+  ipcRenderer.on(channel, listener);
+  return () => { ipcRenderer.removeListener(channel, listener); };
+}
+
+function subscribeStream<T>(
+  prefix: string,
+  payload: Record<string, unknown>,
+  onEvent: (event: T) => void,
+  onStatus?: (status: StreamStatus) => void,
+): () => void {
+  const subscriptionId = globalThis.crypto.randomUUID();
+  const eventChannel = `${prefix}event:${subscriptionId}`;
+  const statusChannel = `${prefix}status:${subscriptionId}`;
+  const eventListener = (_event: Electron.IpcRendererEvent, value: T) => onEvent(value);
+  const statusListener = (_event: Electron.IpcRendererEvent, value: StreamStatus) => onStatus?.(value);
+  let active = true;
+  ipcRenderer.on(eventChannel, eventListener);
+  ipcRenderer.on(statusChannel, statusListener);
+  void ipcRenderer.invoke(`${prefix}subscribe`, { subscriptionId, ...payload }).catch((error: Error) => {
+    if (active) onStatus?.({ state: 'disconnected', error: error.message });
+  });
+  return () => {
+    active = false;
+    ipcRenderer.removeListener(eventChannel, eventListener);
+    ipcRenderer.removeListener(statusChannel, statusListener);
+    ipcRenderer.send(`${prefix}unsubscribe`, subscriptionId);
+  };
+}
 
 const bridge: DesktopBridge = {
   bootstrap: () => ipcRenderer.invoke('desktop:bootstrap'),
@@ -27,7 +58,6 @@ const bridge: DesktopBridge = {
   listExternalEditors: () => ipcRenderer.invoke('desktop:list-external-editors'),
   openInEditor: (path, editorId) => ipcRenderer.invoke('desktop:open-in-editor', { path, editorId }),
   listLocalServers: () => ipcRenderer.invoke('desktop:list-local-servers'),
-  listGitHubInbox: path => ipcRenderer.invoke('desktop:github-inbox', path),
   prepareTaskWorkspace: (path, environment, baseRefOrOptions) =>
     ipcRenderer.invoke('desktop:task-workspace', typeof baseRefOrOptions === 'string' || baseRefOrOptions === undefined
       ? { path, environment, ...(baseRefOrOptions !== undefined ? { baseRef: baseRefOrOptions } : {}) }
@@ -45,86 +75,19 @@ const bridge: DesktopBridge = {
     ipcRenderer.invoke('desktop:github-pull-request-diff', { path, number }),
   getGitHubIssue: (path, number) =>
     ipcRenderer.invoke('desktop:github-issue', { path, number }),
-  applyPullRequestAction: (path, number, action, method) =>
-    ipcRenderer.invoke('desktop:github-pull-request-action', { path, number, action, method }),
-  addGitHubItemComment: (path, kind, number, body) =>
-    ipcRenderer.invoke('desktop:github-comment', { path, kind, number, body }),
-  submitPullRequestReview: (path, number, event, body) =>
-    ipcRenderer.invoke('desktop:github-review-submit', { path, number, event, body }),
-  replyToGitHubReviewComment: (path, number, commentId, body) =>
-    ipcRenderer.invoke('desktop:github-review-reply', { path, number, commentId, body }),
-  setPullRequestReviewThreadResolved: (path, threadId, resolved) =>
-    ipcRenderer.invoke('desktop:github-review-thread', { path, threadId, resolved }),
-  requestGitHubReviewers: (path, number, reviewers) =>
-    ipcRenderer.invoke('desktop:github-review-request', { path, number, reviewers }),
   revealPath: (path: string) => ipcRenderer.invoke('desktop:reveal', path),
   openPath: path => ipcRenderer.invoke('desktop:open-path', path),
   openInTerminal: path => ipcRenderer.invoke('desktop:open-terminal', path),
   openExternal: url => ipcRenderer.invoke('desktop:external', url),
   setTheme: mode => ipcRenderer.invoke('desktop:theme', mode),
-  subscribe(sessionId, after, onEvent, onStatus) {
-    const subscriptionId = globalThis.crypto.randomUUID();
-    const eventChannel = `desktop:event:${subscriptionId}`;
-    const statusChannel = `desktop:status:${subscriptionId}`;
-    const eventListener = (_event: Electron.IpcRendererEvent, value: Parameters<typeof onEvent>[0]) => onEvent(value);
-    const statusListener = (_event: Electron.IpcRendererEvent, value: Parameters<typeof onStatus>[0]) => onStatus(value);
-    let active = true;
-    ipcRenderer.on(eventChannel, eventListener);
-    ipcRenderer.on(statusChannel, statusListener);
-    void ipcRenderer.invoke('desktop:subscribe', { subscriptionId, sessionId, after }).catch((error: Error) => {
-      if (active) onStatus({ state: 'disconnected', error: error.message });
-    });
-    return () => {
-      active = false;
-      ipcRenderer.removeListener(eventChannel, eventListener);
-      ipcRenderer.removeListener(statusChannel, statusListener);
-      ipcRenderer.send('desktop:unsubscribe', subscriptionId);
-    };
-  },
-  subscribeSchedules(onEvent, onStatus) {
-    const subscriptionId = globalThis.crypto.randomUUID();
-    const eventChannel = `desktop:schedules:event:${subscriptionId}`;
-    const statusChannel = `desktop:schedules:status:${subscriptionId}`;
-    const eventListener = (_event: Electron.IpcRendererEvent, value: Parameters<typeof onEvent>[0]) => onEvent(value);
-    const statusListener = (_event: Electron.IpcRendererEvent, value: Parameters<NonNullable<typeof onStatus>>[0]) => onStatus?.(value);
-    let active = true;
-    ipcRenderer.on(eventChannel, eventListener);
-    ipcRenderer.on(statusChannel, statusListener);
-    void ipcRenderer.invoke('desktop:schedules:subscribe', { subscriptionId }).catch((error: Error) => {
-      if (active) onStatus?.({ state: 'disconnected', error: error.message });
-    });
-    return () => {
-      active = false;
-      ipcRenderer.removeListener(eventChannel, eventListener);
-      ipcRenderer.removeListener(statusChannel, statusListener);
-      ipcRenderer.send('desktop:schedules:unsubscribe', subscriptionId);
-    };
-  },
-  subscribeBoard(onEvent, onStatus) {
-    const subscriptionId = globalThis.crypto.randomUUID();
-    const eventChannel = `desktop:board:event:${subscriptionId}`;
-    const statusChannel = `desktop:board:status:${subscriptionId}`;
-    const eventListener = (_event: Electron.IpcRendererEvent, value: Parameters<typeof onEvent>[0]) => onEvent(value);
-    const statusListener = (_event: Electron.IpcRendererEvent, value: Parameters<NonNullable<typeof onStatus>>[0]) => onStatus?.(value);
-    let active = true;
-    ipcRenderer.on(eventChannel, eventListener);
-    ipcRenderer.on(statusChannel, statusListener);
-    void ipcRenderer.invoke('desktop:board:subscribe', { subscriptionId }).catch((error: Error) => {
-      if (active) onStatus?.({ state: 'disconnected', error: error.message });
-    });
-    return () => {
-      active = false;
-      ipcRenderer.removeListener(eventChannel, eventListener);
-      ipcRenderer.removeListener(statusChannel, statusListener);
-      ipcRenderer.send('desktop:board:unsubscribe', subscriptionId);
-    };
-  },
+  subscribe: (sessionId, after, onEvent, onStatus) =>
+    subscribeStream('desktop:', { sessionId, after }, onEvent, onStatus),
+  subscribeSchedules: (onEvent, onStatus) =>
+    subscribeStream('desktop:schedules:', {}, onEvent, onStatus),
+  subscribeBoard: (onEvent, onStatus) =>
+    subscribeStream('desktop:board:', {}, onEvent, onStatus),
   dispatchBoardItem: (itemId, body) => ipcRenderer.invoke('desktop:board:dispatch', { itemId, body }),
-  onScheduleNotificationClick(callback) {
-    const listener = (_event: Electron.IpcRendererEvent, payload: Parameters<typeof callback>[0]) => callback(payload);
-    ipcRenderer.on('desktop:schedules:notification-click', listener);
-    return () => { ipcRenderer.removeListener('desktop:schedules:notification-click', listener); };
-  },
+  onScheduleNotificationClick: callback => listen('desktop:schedules:notification-click', callback),
   browserNavigate: input => ipcRenderer.invoke('desktop:browser:navigate', input),
   browserAction: (tabId, action) => ipcRenderer.invoke('desktop:browser:action', { tabId, action }),
   browserSetBounds: (tabId, sessionId, bounds) => ipcRenderer.invoke('desktop:browser:bounds', { tabId, sessionId, bounds }),
@@ -134,11 +97,7 @@ const bridge: DesktopBridge = {
   browserClearData: kind => ipcRenderer.invoke('desktop:browser:clear-data', kind),
   browserDownloads: () => ipcRenderer.invoke('desktop:browser:downloads'),
   browserRemoveDownload: id => ipcRenderer.invoke('desktop:browser:remove-download', id),
-  onBrowserDownloads(callback) {
-    const listener = (_event: Electron.IpcRendererEvent, downloads: Parameters<typeof callback>[0]) => callback(downloads);
-    ipcRenderer.on('desktop:browser:downloads', listener);
-    return () => { ipcRenderer.removeListener('desktop:browser:downloads', listener); };
-  },
+  onBrowserDownloads: callback => listen('desktop:browser:downloads', callback),
   browserGetState: tabId => ipcRenderer.invoke('desktop:browser:get-state', tabId),
   browserListChromeProfiles: () => ipcRenderer.invoke('desktop:browser:chrome-profiles'),
   browserImportChromeDirect: input => ipcRenderer.invoke('desktop:browser:import-chrome-direct', input ?? {}),
@@ -149,36 +108,16 @@ const bridge: DesktopBridge = {
   browserClose: tabId => ipcRenderer.invoke('desktop:browser:close', tabId),
   browserFind: (tabId, text, forward, findNext) => ipcRenderer.invoke('desktop:browser:find', { tabId, text, forward, findNext }),
   browserStopFind: tabId => ipcRenderer.invoke('desktop:browser:stop-find', tabId),
-  onBrowserState(callback) {
-    const listener = (_event: Electron.IpcRendererEvent, update: Parameters<typeof callback>[0]) => callback(update);
-    ipcRenderer.on('desktop:browser:state', listener);
-    return () => { ipcRenderer.removeListener('desktop:browser:state', listener); };
-  },
-  onBrowserOpenTab(callback) {
-    const listener = (_event: Electron.IpcRendererEvent, update: Parameters<typeof callback>[0]) => callback(update);
-    ipcRenderer.on('desktop:browser:open-tab', listener);
-    return () => { ipcRenderer.removeListener('desktop:browser:open-tab', listener); };
-  },
-  onBrowserAgentEvent(callback) {
-    const listener = (_event: Electron.IpcRendererEvent, update: Parameters<typeof callback>[0]) => callback(update);
-    ipcRenderer.on('desktop:browser:agent-event', listener);
-    return () => { ipcRenderer.removeListener('desktop:browser:agent-event', listener); };
-  },
-  onBrowserCookieImport(callback) {
-    const listener = (_event: Electron.IpcRendererEvent, record: Parameters<typeof callback>[0]) => callback(record);
-    ipcRenderer.on('desktop:browser:cookie-import', listener);
-    return () => { ipcRenderer.removeListener('desktop:browser:cookie-import', listener); };
-  },
+  onBrowserState: callback => listen('desktop:browser:state', callback),
+  onBrowserOpenTab: callback => listen('desktop:browser:open-tab', callback),
+  onBrowserAgentEvent: callback => listen('desktop:browser:agent-event', callback),
+  onBrowserCookieImport: callback => listen('desktop:browser:cookie-import', callback),
   terminalOpen: input => ipcRenderer.invoke('desktop:terminal:open', input),
   terminalWrite: (id, data) => ipcRenderer.invoke('desktop:terminal:write', { id, data }),
   terminalResize: (id, cols, rows) => ipcRenderer.invoke('desktop:terminal:resize', { id, cols, rows }),
   terminalClose: id => ipcRenderer.invoke('desktop:terminal:close', id),
   closeSessionResources: sessionId => ipcRenderer.invoke('desktop:session:close-resources', sessionId),
-  onTerminalData(callback) {
-    const listener = (_event: Electron.IpcRendererEvent, value: Parameters<typeof callback>[0]) => callback(value);
-    ipcRenderer.on('desktop:terminal:data', listener);
-    return () => { ipcRenderer.removeListener('desktop:terminal:data', listener); };
-  },
+  onTerminalData: callback => listen('desktop:terminal:data', callback),
 };
 
 contextBridge.exposeInMainWorld('echora', bridge);

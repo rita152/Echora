@@ -1,5 +1,4 @@
 import type { BoardColumn } from '../../desktop/contracts.js';
-import { Icon } from '../Icon.js';
 
 export function BoardStatusGlyph({
   column,
@@ -48,54 +47,4 @@ export function BoardStatusGlyph({
       <path d="M4 7.2l1.8 1.8L10.2 4.6" fill="none" stroke="white" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
-}
-
-export function BoardProviderGlyph({ provider, size = 13 }: { provider: string | null | undefined; size?: number }) {
-  const normalized = provider?.toLowerCase() ?? '';
-  const icon = normalized.includes('anthropic') || normalized.includes('claude')
-    ? 'pr-file-claude'
-    : normalized.includes('google') || normalized.includes('gemini')
-      ? 'auto-review-info'
-      : normalized.includes('xai') || normalized.includes('grok')
-        ? 'model-fast'
-        : normalized.includes('local')
-          ? 'local'
-          : 'codex';
-  return <Icon name={icon} size={size} />;
-}
-
-export function BoardSegmentedControl<T extends string>({
-  label,
-  value,
-  options,
-  onChange,
-}: {
-  label: string;
-  value: T;
-  options: ReadonlyArray<{ value: T; label: string }>;
-  onChange(value: T): void;
-}) {
-  return (
-    <div className="board-segmented" role="radiogroup" aria-label={label}>
-      {options.map(option => (
-        <button
-          key={option.value}
-          type="button"
-          role="radio"
-          aria-checked={value === option.value}
-          className={value === option.value ? 'selected' : ''}
-          onClick={() => onChange(option.value)}
-        >
-          {option.label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-export function extractModelProvider(model: { provider?: string } | string | null | undefined): string | null {
-  if (!model) return null;
-  if (typeof model === 'object') return model.provider ?? null;
-  const idx = model.indexOf('/');
-  return idx > 0 ? model.slice(0, idx) : model;
 }

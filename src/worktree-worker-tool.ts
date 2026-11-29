@@ -1,5 +1,6 @@
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
 import type { SessionRecord } from './domain.js';
+import { errorMessage } from './errors.js';
 
 export interface WorktreeWorkerToolOptions {
   sessionKind: SessionRecord['kind'];
@@ -92,7 +93,7 @@ export function createWorktreeWorkerToolDefinition(options: WorktreeWorkerToolOp
           details: result,
         };
       } catch (cause) {
-        const message = cause instanceof Error ? cause.message : String(cause);
+        const message = errorMessage(cause);
         return {
           content: [{ type: 'text', text: `Error: ${message}` }],
           details: { error: message },

@@ -4,13 +4,14 @@ import {
   useMemo,
   useRef,
   useState,
-  type MouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import type {
-  BoardColumn,
+  BoardGitHubSource,
+  BoardGitHubSyncResponse,
   BoardItemRecord,
   BoardItemSnapshot,
+  BoardQueueRunNextResult,
   RemoteDeviceSummary,
   ScheduledNotificationRecord,
   ScheduledTaskRecord,
@@ -19,31 +20,31 @@ import type {
 } from '../../desktop/contracts.js';
 import { Icon } from '../Icon.js';
 import type { SidebarProject } from '../sidebar-state.js';
-import { BoardInspector } from './inspector/BoardInspector.js';
-import { BoardSidebar, type BoardCreateModeChoice } from './BoardSidebar.js';
 import {
-  BOARD_INSPECTOR_TABS,
-  filterBoardItems,
+  BoardSidebar,
+  type BoardGitHubSyncSummary,
+} from './BoardSidebar.js';
+import {
+  buildQueueReorderEntries,
+  getItemGitHubRef,
+  moveIdInQueue,
+  projectTaskQueueColumns,
   readBoardPreferences,
   resolveItemProjectId,
   saveBoardPreferences,
   summarizeBoardCounts,
-  type BoardInspectorTab,
-  type BoardLens,
-  type BoardPreferences,
   type BoardRouteTarget,
-  type CodeReviewChatHandoff,
 } from './board-model.js';
+import { TaskDetailDrawer } from './inspector/TaskDetailDrawer.js';
+import { CreateTaskModal } from './modals/CreateTaskModal.js';
+import { GitHubCredentialsModal } from './modals/GitHubCredentialsModal.js';
 import { MergeAndCleanupDialog } from './modals/MergeAndCleanupDialog.js';
-import { UnifiedCreateModal } from './modals/UnifiedCreateModal.js';
-import { CodeReviewView } from './views/CodeReviewView.js';
-import { KanbanView } from './views/KanbanView.js';
-import { ListView } from './views/ListView.js';
+import { QueueBoardView } from './views/QueueBoardView.js';
 import { ScheduledView } from './views/ScheduledView.js';
 import { WorktreesView } from './views/WorktreesView.js';
 import './board.css';
 
-export interface BoardPageProps {
+interface BoardPageProps {
   projects: readonly SidebarProject[];
   sessions: readonly SessionRecord[];
   archivedSessionIds?: readonly string[];
@@ -57,9 +58,7 @@ export interface BoardPageProps {
   onConsumeRouteTarget(): void;
   onResizeSidebar(event: ReactPointerEvent<HTMLDivElement>): void;
   onOpenSession(id: string): void;
-  onOpenChatDraft(draft: CodeReviewChatHandoff | { projectId: string | null; title: string; text: string; images: [] }): Promise<void>;
   onStopTask?(taskId: string): Promise<void>;
-  onArchiveSession?(sessionId: string): Promise<void>;
   onRefresh?(): Promise<void>;
   onRefreshSchedules?(): Promise<void>;
   onMarkScheduleNotificationRead?(id: string): Promise<void>;
@@ -67,10 +66,57 @@ export interface BoardPageProps {
   onAttentionCountChange?(count: number): void;
 }
 
-interface ContextMenuState {
-  item: BoardItemSnapshot;
-  x: number;
-  y: number;
+function buildSyntheticReviewPreview(
+  target: NonNullable<BoardRouteTarget['reviewTarget']>,
+  projects: readonly SidebarProject[],
+): BoardItemSnapshot {
+  const matchedProject = projects.find(p => p.path === target.cwd) ?? null;
+  const kind: 'issue' | 'pull_request' = target.kind === 'pullRequest' ? 'pull_request' : 'issue';
+  const now = new Date().toISOString();
+  const githubSource: BoardGitHubSource = {
+    host: 'github.com',
+    owner: '',
+    repo: matchedProject?.name ?? '',
+    kind,
+    number: target.number,
+    url: '',
+    state: 'open',
+  };
+  return {
+    id: `github-preview:${target.cwd}:${kind}:${target.number}`,
+    projectId: matchedProject?.id ?? null,
+    title: `${kind === 'pull_request' ? 'PR' : 'Issue'} #${target.number}`,
+    notes: '',
+    columnOverride: null,
+    sortOrder: 0,
+    priority: 'none',
+    dueDate: null,
+    goal: null,
+    pinned: false,
+    archived: false,
+    sessionId: null,
+    worktreeId: null,
+    githubLinkId: null,
+    githubSource,
+    scheduleId: null,
+    draftConfig: null,
+    reviewSeenAt: null,
+    completedAt: null,
+    createdAt: now,
+    updatedAt: now,
+    column: 'draft',
+    derivedColumn: 'draft',
+    attentionReasons: [],
+    session: null,
+    latestTask: null,
+    workers: { total: 0, running: 0, completed: 0, failed: 0 },
+    worktree: null,
+    worktreeStatus: null,
+    githubLink: null,
+    latestSync: null,
+    scheduleTitle: null,
+    synthetic: true,
+  };
 }
 
 export function BoardPage({
@@ -87,46 +133,62 @@ export function BoardPage({
   onConsumeRouteTarget,
   onResizeSidebar,
   onOpenSession,
-  onOpenChatDraft,
   onStopTask,
-  onArchiveSession,
   onRefresh,
   onRefreshSchedules,
   onMarkScheduleNotificationRead,
   onMarkAllScheduleNotificationsRead,
   onAttentionCountChange,
 }: BoardPageProps) {
-  const [preferences, setPreferences] = useState<BoardPreferences>(() =>
-    readBoardPreferences(localStorage, initialProjectId),
-  );
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(() => {
+    const saved = readBoardPreferences(localStorage, initialProjectId).activeProjectId;
+    if (saved && projects.some(p => p.id === saved)) return saved;
+    return initialProjectId;
+  });
+  const [searchQuery, setSearchQuery] = useState('');
   const [items, setItems] = useState<BoardItemSnapshot[]>([]);
   const [devices, setDevices] = useState<RemoteDeviceSummary[]>([]);
   const [worktrees, setWorktrees] = useState<WorktreeSummary[]>([]);
   const [refreshing, setRefreshing] = useState(false);
 
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
-  const [inspectorTab, setInspectorTab] = useState<BoardInspectorTab>('overview');
-  const [editingListId, setEditingListId] = useState<string | null>(null);
-  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
-  const [createMode, setCreateMode] = useState<BoardCreateModeChoice | null>(null);
-  const [createDraftDefault, setCreateDraftDefault] = useState(false);
+  const [previewItem, setPreviewItem] = useState<BoardItemSnapshot | null>(null);
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [credentialsModalOpen, setCredentialsModalOpen] = useState(false);
   const [mergeTarget, setMergeTarget] = useState<BoardItemSnapshot | null>(null);
+  const [dispatchingIds, setDispatchingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [runningNext, setRunningNext] = useState(false);
   const [toast, setToast] = useState<{ title: string; tone: 'info' | 'error' } | null>(null);
 
-  const [pendingScheduleCreate, setPendingScheduleCreate] = useState(false);
-  const [activeReviewTarget, setActiveReviewTarget] = useState<BoardRouteTarget['reviewTarget']>(null);
+  // Dismissible overlay sub-views ONLY opened via external deep-links (HomeContextBar / ScheduleToast)
+  const [overlayLens, setOverlayLens] = useState<'worktrees' | 'scheduled' | null>(null);
   const [activeWorktreePath, setActiveWorktreePath] = useState<string | null>(null);
   const [activeScheduleId, setActiveScheduleId] = useState<string | null>(null);
+  const [pendingScheduleCreate, setPendingScheduleCreate] = useState(false);
+
+  const sourceProjects = useMemo(
+    () => projects.filter(p => p.hasSources),
+    [projects],
+  );
+  const repoPaths = useMemo(
+    () => sourceProjects.map(p => p.path),
+    [sourceProjects],
+  );
+  const repoPathsKey = repoPaths.join('\n');
+
+  const [githubSync, setGithubSync] = useState<BoardGitHubSyncSummary>({
+    syncing: false,
+    authenticated: false,
+    unauthenticated: false,
+    hasGitRepos: sourceProjects.length > 0,
+    syncedCount: 0,
+    lastError: null,
+  });
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const refreshTimerRef = useRef<number | null>(null);
   const snapshotRequestRef = useRef(0);
-
-  const repoPaths = useMemo(
-    () => projects.filter(p => p.hasSources).map(p => p.path),
-    [projects],
-  );
-  const repoPathsKey = repoPaths.join('\n');
+  const syncRequestRef = useRef(0);
 
   const notify = useCallback((title: string, tone: 'info' | 'error' = 'info') => {
     setToast({ title, tone });
@@ -138,15 +200,19 @@ export function BoardPage({
     return () => window.clearTimeout(t);
   }, [toast]);
 
-  const updatePreferences = useCallback((patch: Partial<BoardPreferences>) => {
-    setPreferences(curr => {
-      const next = { ...curr, ...patch };
-      saveBoardPreferences(localStorage, next);
-      return next;
-    });
+  const selectProject = useCallback((projectId: string | null) => {
+    setActiveProjectId(projectId);
+    saveBoardPreferences(localStorage, { version: 1, activeProjectId: projectId });
   }, []);
 
-  const loadSnapshot = useCallback(async () => {
+  // Keep activeProjectId valid if a project is removed
+  useEffect(() => {
+    if (activeProjectId && projects.length > 0 && !projects.some(p => p.id === activeProjectId)) {
+      selectProject(null);
+    }
+  }, [activeProjectId, projects, selectProject]);
+
+  const loadSnapshot = useCallback(async (): Promise<BoardItemSnapshot[]> => {
     const requestId = ++snapshotRequestRef.current;
     setRefreshing(true);
     try {
@@ -157,7 +223,7 @@ export function BoardPage({
         window.echora.listDevices().catch(() => []),
         window.echora.listAllWorktrees(repoPaths).catch(() => []),
       ]);
-      if (requestId !== snapshotRequestRef.current) return;
+      if (requestId !== snapshotRequestRef.current) return snapshotList;
       setItems(snapshotList);
       setDevices(devList.length > 0 ? devList : [{
         id: device.id,
@@ -170,12 +236,72 @@ export function BoardPage({
         repoRoots: {},
       }]);
       setWorktrees(wtList);
+      return snapshotList;
     } catch (cause) {
       if (requestId === snapshotRequestRef.current) notify(String(cause), 'error');
+      return [];
     } finally {
       if (requestId === snapshotRequestRef.current) setRefreshing(false);
     }
   }, [device.defaultWorktreeRoot, device.id, device.name, device.platform, notify, repoPaths, repoPathsKey]);
+
+  const syncGitHub = useCallback(async (opts?: { forceReload?: boolean }): Promise<BoardItemSnapshot[] | null> => {
+    const repos = sourceProjects.map(p => ({ cwd: p.path, projectId: p.id }));
+    if (repos.length === 0) {
+      setGithubSync({
+        syncing: false,
+        authenticated: false,
+        unauthenticated: false,
+        hasGitRepos: false,
+        syncedCount: 0,
+        lastError: null,
+      });
+      return opts?.forceReload ? loadSnapshot() : null;
+    }
+
+    const requestId = ++syncRequestRef.current;
+    setGithubSync(curr => ({
+      ...curr,
+      syncing: true,
+      hasGitRepos: true,
+      lastError: null,
+    }));
+
+    try {
+      const res = await window.echora.request<BoardGitHubSyncResponse>('POST', '/board/sync-github', { repos });
+      if (requestId !== syncRequestRef.current) return null;
+      const results = res.results;
+      const hasOk = results.some(r => r.status === 'ok');
+      const hasUnauth = !hasOk && results.some(r => r.status === 'unauthenticated');
+      const firstError = results.find(r => r.status === 'error')?.error ?? null;
+      const syncedCount = results.reduce(
+        (sum, r) => sum + r.openIssues + r.openPullRequests,
+        0,
+      );
+      setGithubSync({
+        syncing: false,
+        authenticated: hasOk,
+        unauthenticated: hasUnauth,
+        hasGitRepos: true,
+        syncedCount,
+        lastError: hasOk ? null : firstError,
+      });
+      if (opts?.forceReload || res.created > 0 || res.updated > 0) {
+        return await loadSnapshot();
+      }
+      return null;
+    } catch (cause) {
+      if (requestId === syncRequestRef.current) {
+        setGithubSync(curr => ({
+          ...curr,
+          syncing: false,
+          hasGitRepos: true,
+          lastError: String(cause),
+        }));
+      }
+      return null;
+    }
+  }, [loadSnapshot, sourceProjects]);
 
   const scheduleRefresh = useCallback(() => {
     if (refreshTimerRef.current !== null) return;
@@ -185,10 +311,17 @@ export function BoardPage({
     }, 150);
   }, [loadSnapshot]);
 
+  // Initial load + automatic GitHub Issue/PR sync on mount & repo changes
   useEffect(() => {
-    void loadSnapshot();
-  }, [loadSnapshot]);
+    let active = true;
+    void (async () => {
+      await loadSnapshot();
+      if (active) await syncGitHub();
+    })();
+    return () => { active = false; };
+  }, [loadSnapshot, syncGitHub]);
 
+  // Subscribe to Board SSE stream
   useEffect(() => {
     let disposed = false;
     let connectedOnce = false;
@@ -227,258 +360,329 @@ export function BoardPage({
     };
   }, [scheduleRefresh]);
 
+  const findItemForReviewTarget = useCallback(
+    (list: readonly BoardItemSnapshot[], target: NonNullable<BoardRouteTarget['reviewTarget']>) => {
+      const targetKind: 'issue' | 'pull_request' = target.kind === 'pullRequest' ? 'pull_request' : 'issue';
+      return list.find(item => {
+        if (item.archived) return false;
+        const gh = getItemGitHubRef(item);
+        if (!gh || gh.number !== target.number) return false;
+        return gh.kind === targetKind || (targetKind === 'issue' && item.githubLink?.issueNumber === target.number);
+      }) ?? null;
+    },
+    [],
+  );
+
+  // Consume external routeTarget deep-links cleanly
   useEffect(() => {
     if (!routeTarget) return;
-    updatePreferences({
-      ...(routeTarget.lens ? { lens: routeTarget.lens } : {}),
-      ...(routeTarget.projectId !== undefined ? { activeProjectId: routeTarget.projectId } : {}),
-    });
-    if (routeTarget.reviewTarget !== undefined) setActiveReviewTarget(routeTarget.reviewTarget);
-    if (routeTarget.scheduleId !== undefined) setActiveScheduleId(routeTarget.scheduleId);
+    if (routeTarget.projectId !== undefined) {
+      selectProject(routeTarget.projectId);
+    }
+    if (routeTarget.reviewTarget) {
+      const target = routeTarget.reviewTarget;
+      setOverlayLens(null);
+      const immediate = findItemForReviewTarget(items, target);
+      if (immediate) {
+        setPreviewItem(null);
+        setSelectedItemId(immediate.id);
+      } else {
+        setSelectedItemId(null);
+        setPreviewItem(buildSyntheticReviewPreview(target, projects));
+        void syncGitHub({ forceReload: true }).then(latest => {
+          const list = latest ?? [];
+          const found = findItemForReviewTarget(list, target);
+          if (found) {
+            setPreviewItem(null);
+            setSelectedItemId(found.id);
+          }
+        });
+      }
+    } else if (routeTarget.lens === 'worktrees') {
+      setOverlayLens('worktrees');
+    } else if (routeTarget.lens === 'scheduled') {
+      setOverlayLens('scheduled');
+      if (routeTarget.scheduleId !== undefined) setActiveScheduleId(routeTarget.scheduleId);
+    } else if (routeTarget.lens) {
+      setOverlayLens(null);
+    }
     onConsumeRouteTarget();
-  }, [onConsumeRouteTarget, routeTarget, updatePreferences]);
+  }, [findItemForReviewTarget, items, onConsumeRouteTarget, projects, routeTarget, selectProject, syncGitHub]);
 
   const archivedSessionIdSet = useMemo(
     () => new Set(archivedSessionIds ?? []),
     [archivedSessionIds],
   );
   const visibleItems = useMemo(
-    () => items.filter(item => !item.sessionId || !archivedSessionIdSet.has(item.sessionId)),
+    () => items.filter(item => !item.archived && (!item.sessionId || !archivedSessionIdSet.has(item.sessionId))),
     [archivedSessionIdSet, items],
   );
 
-  const filteredItems = useMemo(() => filterBoardItems(visibleItems, {
-    projectId: preferences.activeProjectId,
-    deviceId: preferences.deviceFilter,
-    quickFilter: preferences.quickFilter,
-    needsReviewOnly: preferences.needsReviewOnly,
-    searchQuery: preferences.searchQuery,
-    projects,
-  }), [
-    visibleItems,
-    preferences.activeProjectId,
-    preferences.deviceFilter,
-    preferences.needsReviewOnly,
-    preferences.quickFilter,
-    preferences.searchQuery,
-    projects,
-  ]);
+  const projectScopedItems = useMemo(() => {
+    if (!activeProjectId) return visibleItems;
+    return visibleItems.filter(item => resolveItemProjectId(item, projects) === activeProjectId);
+  }, [activeProjectId, projects, visibleItems]);
+
+  const projection = useMemo(
+    () => projectTaskQueueColumns(projectScopedItems, searchQuery, projects),
+    [projectScopedItems, projects, searchQuery],
+  );
 
   const counts = useMemo(
-    () => summarizeBoardCounts(visibleItems, projects, worktrees, schedules, scheduleNotifications),
-    [visibleItems, projects, worktrees, schedules, scheduleNotifications],
+    () => summarizeBoardCounts(visibleItems, projects),
+    [visibleItems, projects],
   );
 
   useEffect(() => {
     onAttentionCountChange?.(counts.needsYou);
   }, [counts.needsYou, onAttentionCountChange]);
 
-  useEffect(() => {
-    if (
-      preferences.deviceFilter !== 'all'
-      && devices.length > 0
-      && !devices.some(device => device.id === preferences.deviceFilter)
-    ) {
-      updatePreferences({ deviceFilter: 'all' });
-    }
-  }, [devices, preferences.deviceFilter, updatePreferences]);
-
-  const selectedItem = useMemo(
-    () => (selectedItemId ? visibleItems.find(i => i.id === selectedItemId) ?? null : null),
-    [selectedItemId, visibleItems],
+  const allOpenCount = useMemo(
+    () => visibleItems.filter(i => i.column === 'draft' || i.column === 'in_progress' || i.column === 'needs_attention').length,
+    [visibleItems],
   );
+  const allHasActivity = counts.needsYou > 0 || counts.active > 0;
 
-  async function updateBoardItem(id: string, patch: Record<string, unknown>): Promise<boolean> {
+  const selectedItem = useMemo(() => {
+    if (selectedItemId) {
+      const found = visibleItems.find(i => i.id === selectedItemId);
+      if (found) return found;
+    }
+    return previewItem;
+  }, [previewItem, selectedItemId, visibleItems]);
+
+  const selectedQueueRank = useMemo(() => {
+    if (!selectedItem || selectedItem.column !== 'draft') return null;
+    const idx = projection.queue.findIndex(i => i.id === selectedItem.id);
+    return idx >= 0 ? idx + 1 : null;
+  }, [projection.queue, selectedItem]);
+
+  const activeProject = activeProjectId
+    ? projects.find(p => p.id === activeProjectId) ?? null
+    : null;
+
+  const credentialsCwd = activeProject?.hasSources
+    ? activeProject.path
+    : sourceProjects[0]?.path ?? null;
+
+  // Actions
+  const handleQuickAdd = useCallback(async (title: string) => {
+    const trimmed = title.trim();
+    if (!trimmed) return;
     try {
-      await window.echora.request<BoardItemRecord>('PATCH', `/board/items/${encodeURIComponent(id)}`, patch);
+      await window.echora.request<BoardItemRecord>('POST', '/board/items', {
+        projectId: activeProjectId,
+        title: trimmed,
+      });
       await loadSnapshot();
-      return true;
     } catch (cause) {
       notify(String(cause), 'error');
-      return false;
     }
-  }
+  }, [activeProjectId, loadSnapshot, notify]);
 
-  async function dispatchItem(item: BoardItemSnapshot) {
+  const handleReorderQueue = useCallback(async (orderedIds: string[]) => {
+    const entries = buildQueueReorderEntries(orderedIds);
+    const sortById = new Map(entries.map(e => [e.id, e.sortOrder]));
+
+    // Optimistic reorder so drag-and-drop and up/down feel immediate
+    setItems(curr => curr.map(item => {
+      const nextSort = sortById.get(item.id);
+      return nextSort !== undefined ? { ...item, sortOrder: nextSort } : item;
+    }));
+
+    try {
+      await window.echora.request('POST', '/board/items/reorder', { entries });
+      await loadSnapshot();
+    } catch (cause) {
+      notify(String(cause), 'error');
+      await loadSnapshot();
+    }
+  }, [loadSnapshot, notify]);
+
+  const handleMoveInQueue = useCallback(async (id: string, target: 'top' | 'up' | 'down') => {
+    const currentIds = projection.queue.map(item => item.id);
+    const nextIds = moveIdInQueue(currentIds, id, target);
+    if (nextIds.every((entry, idx) => entry === currentIds[idx])) return;
+    await handleReorderQueue(nextIds);
+  }, [handleReorderQueue, projection.queue]);
+
+  const handleDispatchItem = useCallback(async (item: BoardItemSnapshot) => {
     const resolvedProjectId = resolveItemProjectId(item, projects);
     const project = projects.find(p => p.id === resolvedProjectId) ?? null;
     const cwd = item.worktree?.path ?? item.session?.cwd ?? project?.path ?? '';
-    const targetDeviceId = item.draftConfig?.deviceId ?? 'local';
-    if (targetDeviceId !== 'local') {
-      notify('远程设备派发尚未接入统一看板，请先在首页选择该设备创建会话。', 'error');
-      return;
-    }
+    const hasGitHubRef = Boolean(getItemGitHubRef(item));
+    const explicitPrompt = item.draftConfig?.prompt?.trim() || item.notes.trim();
+
+    setDispatchingIds(curr => {
+      const next = new Set(curr);
+      next.add(item.id);
+      return next;
+    });
     try {
-      await window.echora.dispatchBoardItem(item.id, {
+      let targetItemId = item.id;
+      // Materialize synthetic preview item before dispatch if needed
+      if (item.id.startsWith('github-preview:')) {
+        const gh = getItemGitHubRef(item);
+        const targetCwd = cwd || credentialsCwd || '';
+        if (gh && targetCwd) {
+          const created = await window.echora.request<BoardItemRecord>('POST', '/board/items', {
+            projectId: resolvedProjectId,
+            title: item.title,
+            notes: item.notes,
+            githubImport: {
+              cwd: targetCwd,
+              kind: gh.kind === 'pull_request' ? 'pullRequest' : 'issue',
+              number: gh.number,
+            },
+          });
+          targetItemId = created.id;
+          setPreviewItem(null);
+          setSelectedItemId(created.id);
+        }
+      }
+
+      await window.echora.dispatchBoardItem(targetItemId, {
         clientId,
         title: item.title,
         ...(cwd ? { cwd } : {}),
         projectId: resolvedProjectId,
-        prompt: item.draftConfig?.prompt || item.notes || item.title,
+        // Leave prompt omitted for unedited GitHub items so backend synthesizes rich Issue/PR prompt
+        ...(explicitPrompt ? { prompt: explicitPrompt } : hasGitHubRef ? {} : { prompt: item.title }),
         environment: item.draftConfig?.environment ?? 'local',
-        deviceId: targetDeviceId,
+        deviceId: 'local',
       });
+      notify(`已交给 Agent：${item.title}`);
+      await Promise.all([loadSnapshot(), onRefresh?.()]);
     } catch (cause) {
       notify(String(cause), 'error');
+    } finally {
+      setDispatchingIds(curr => {
+        const next = new Set(curr);
+        next.delete(item.id);
+        return next;
+      });
+    }
+  }, [clientId, credentialsCwd, loadSnapshot, notify, onRefresh, projects]);
+
+  const handleRunNext = useCallback(async () => {
+    setRunningNext(true);
+    try {
+      const result = await window.echora.request<BoardQueueRunNextResult>('POST', '/board/queue/run-next', {
+        projectId: activeProjectId,
+        clientId,
+      });
+      notify(`已按序派发：${result.item.title}`);
+      await Promise.all([loadSnapshot(), onRefresh?.()]);
+    } catch (cause) {
+      const message = String(cause);
+      if (/404|No queued items/i.test(message)) {
+        notify('待执行队列为空');
+      } else {
+        notify(message, 'error');
+      }
+    } finally {
+      setRunningNext(false);
+    }
+  }, [activeProjectId, clientId, loadSnapshot, notify, onRefresh]);
+
+  const handleUpdateItem = useCallback(async (
+    id: string,
+    patch: { title?: string; notes?: string | null },
+  ) => {
+    if (id.startsWith('github-preview:')) return;
+    try {
+      await window.echora.request<BoardItemRecord>('PATCH', `/board/items/${encodeURIComponent(id)}`, patch);
+      await loadSnapshot();
+    } catch (cause) {
+      notify(String(cause), 'error');
+    }
+  }, [loadSnapshot, notify]);
+
+  const handleRemoveItem = useCallback(async (item: BoardItemSnapshot, mode: 'archive' | 'delete') => {
+    if (item.id.startsWith('github-preview:')) {
+      setPreviewItem(null);
       return;
     }
-    notify(`已派发执行：${item.title}`);
-    await Promise.all([loadSnapshot(), onRefresh?.()]);
-  }
-
-  async function moveToColumn(item: BoardItemSnapshot, column: BoardColumn) {
-    const updated = await updateBoardItem(item.id, {
-      columnOverride: column,
-      completedAt: column === 'done' ? new Date().toISOString() : null,
-    });
-    if (!updated) return;
-    notify(column === 'done' ? `已完成：${item.title}` : `已移至${column}`);
-  }
-
-  async function removeItem(item: BoardItemSnapshot, mode: 'archive' | 'delete') {
-    let result: { deleted: boolean; archived: boolean };
     try {
-      result = await window.echora.request<{ deleted: boolean; archived: boolean }>(
+      const result = await window.echora.request<{ deleted: boolean; archived: boolean }>(
         'DELETE',
         `/board/items/${encodeURIComponent(item.id)}?mode=${mode}`,
       );
-    } catch (cause) {
-      notify(String(cause), 'error');
-      return;
-    }
-    if (selectedItemId === item.id) setSelectedItemId(null);
-    notify(
-      mode === 'archive' || result.archived
-        ? `已归档：${item.title}`
-        : `已删除：${item.title}`,
-    );
-    await loadSnapshot();
-  }
-
-  async function copyText(text: string, label: string) {
-    if (!text) return;
-    try {
-      await navigator.clipboard.writeText(text);
-      notify(`已复制${label}`);
+      if (selectedItemId === item.id) setSelectedItemId(null);
+      notify(mode === 'archive' || result.archived ? `已归档：${item.title}` : `已删除：${item.title}`);
+      await loadSnapshot();
     } catch (cause) {
       notify(String(cause), 'error');
     }
-  }
+  }, [loadSnapshot, notify, selectedItemId]);
 
-  useEffect(() => {
-    if (!contextMenu) return;
-    const close = (e: PointerEvent) => {
-      if (!(e.target as HTMLElement).closest('.board-popup-menu')) setContextMenu(null);
-    };
-    document.addEventListener('pointerdown', close);
-    return () => document.removeEventListener('pointerdown', close);
-  }, [contextMenu]);
+  const handleRefreshAndSync = useCallback(() => {
+    void Promise.all([
+      syncGitHub({ forceReload: true }),
+      onRefresh?.(),
+    ]);
+  }, [onRefresh, syncGitHub]);
 
+  // Minimal keyboard shortcuts: Esc closes drawer/modal, `/` focuses search, Alt+Cmd+T opens create
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.altKey && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 't') {
         event.preventDefault();
-        setCreateDraftDefault(false);
-        setCreateMode('task');
+        setCreateModalOpen(true);
         return;
       }
 
       if (event.key === 'Escape') {
-        if (contextMenu) { setContextMenu(null); return; }
-        if (createMode || mergeTarget) return;
-        if (selectedItemId) { setSelectedItemId(null); return; }
-      }
-
-      if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && selectedItem?.column === 'draft') {
-        event.preventDefault();
-        void dispatchItem(selectedItem);
-        return;
+        if (createModalOpen || credentialsModalOpen || mergeTarget) return;
+        if (selectedItemId || previewItem) {
+          setSelectedItemId(null);
+          setPreviewItem(null);
+          return;
+        }
+        if (overlayLens) {
+          setOverlayLens(null);
+          return;
+        }
       }
 
       const target = event.target as HTMLElement | null;
       const inEditable = Boolean(target?.closest('input, textarea, select, [contenteditable="true"]'));
-      if (inEditable || createMode || mergeTarget) return;
+      if (inEditable || createModalOpen || credentialsModalOpen || mergeTarget) return;
 
-      const lensByDigit: Record<string, BoardLens> = {
-        '1': 'kanban',
-        '2': 'list',
-        '3': 'review',
-        '4': 'worktrees',
-        '5': 'scheduled',
-      };
-      if (!event.metaKey && !event.ctrlKey && !event.altKey && lensByDigit[event.key]) {
-        event.preventDefault();
-        updatePreferences({ lens: lensByDigit[event.key]! });
-        return;
-      }
-      if (event.key === '/') {
+      if (event.key === '/' && !overlayLens) {
         event.preventDefault();
         searchInputRef.current?.focus();
-        return;
-      }
-      if ((event.key === 'j' || event.key === 'k') && filteredItems.length > 0) {
-        event.preventDefault();
-        const idx = selectedItemId ? filteredItems.findIndex(i => i.id === selectedItemId) : -1;
-        const delta = event.key === 'j' ? 1 : -1;
-        const nextIdx = idx < 0 ? 0 : (idx + delta + filteredItems.length) % filteredItems.length;
-        setSelectedItemId(filteredItems[nextIdx]!.id);
-        return;
-      }
-      if ((event.key === '[' || event.key === ']') && selectedItemId) {
-        event.preventDefault();
-        const tabIds = BOARD_INSPECTOR_TABS.map(t => t.id);
-        const curIdx = tabIds.indexOf(inspectorTab);
-        const nextIdx = (curIdx + (event.key === ']' ? 1 : -1) + tabIds.length) % tabIds.length;
-        setInspectorTab(tabIds[nextIdx]!);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [contextMenu, createMode, filteredItems, inspectorTab, mergeTarget, selectedItem, selectedItemId, updatePreferences]);
+  }, [createModalOpen, credentialsModalOpen, mergeTarget, overlayLens, previewItem, selectedItemId]);
 
-  const activeProject = preferences.activeProjectId
-    ? projects.find(p => p.id === preferences.activeProjectId) ?? null
-    : null;
-
-  const lensTitles: Record<BoardLens, string> = {
-    kanban: activeProject ? activeProject.name : '看板总览',
-    list: activeProject ? `${activeProject.name} · 列表` : '任务列表',
-    review: '代码审查与 PR',
-    worktrees: '工作树与并行调度',
-    scheduled: '定时任务',
-  };
-
-  function openContextMenuFor(item: BoardItemSnapshot, event: MouseEvent) {
-    event.preventDefault();
-    setContextMenu({
-      item,
-      x: Math.min(event.clientX, window.innerWidth - 216),
-      y: Math.min(event.clientY, window.innerHeight - 320),
-    });
-  }
+  const toolbarHeading = overlayLens === 'worktrees'
+    ? '工作树'
+    : overlayLens === 'scheduled'
+      ? '定时任务'
+      : activeProject
+        ? activeProject.name
+        : '看板总览';
 
   return (
-    <main className="board-page" aria-label="统一看板">
+    <main className="board-page" aria-label="看板">
       <BoardSidebar
         sidebarOpen={sidebarOpen}
         projects={projects}
-        devices={devices}
-        preferences={preferences}
-        counts={counts}
+        activeProjectId={activeProjectId}
+        allOpenCount={allOpenCount}
+        allHasActivity={allHasActivity}
+        projectStats={counts.byProject}
         refreshing={refreshing}
-        onRefresh={() => {
-          void Promise.all([loadSnapshot(), onRefresh?.()]);
+        githubSync={githubSync}
+        onSelectProject={projectId => {
+          selectProject(projectId);
+          setOverlayLens(null);
         }}
-        onOpenCreate={choice => {
-          if (choice === 'schedule') {
-            updatePreferences({ lens: 'scheduled' });
-            setPendingScheduleCreate(true);
-            return;
-          }
-          setCreateDraftDefault(false);
-          setCreateMode(choice);
-        }}
-        onUpdatePreferences={updatePreferences}
+        onRefreshAndSync={handleRefreshAndSync}
+        onOpenGitHubCredentials={() => setCredentialsModalOpen(true)}
       />
 
       <div className="resize-handle board-resize-handle" onPointerDown={onResizeSidebar} />
@@ -486,201 +690,91 @@ export function BoardPage({
       <section className="board-main" aria-label="看板工作区">
         <header className="board-toolbar">
           <div className="board-toolbar-leading">
-            {activeProject && preferences.lens === 'kanban' ? (
+            {overlayLens ? (
               <button
                 type="button"
-                className="board-icon-btn"
-                aria-label="返回全部项目"
-                onClick={() => updatePreferences({ activeProjectId: null })}
+                className="board-secondary-btn board-toolbar-back"
+                onClick={() => setOverlayLens(null)}
               >
-                <Icon name="review-chevron-right" size={14} className="rotate-180" />
+                <Icon name="review-chevron-right" size={12} className="rotate-180" />
+                <span>返回看板</span>
               </button>
             ) : null}
-            <h1>{lensTitles[preferences.lens]}</h1>
-            {preferences.lens === 'kanban' || preferences.lens === 'list' ? (
-              <span className="board-toolbar-count">{filteredItems.length} 项</span>
+            <h1>{toolbarHeading}</h1>
+            {!overlayLens ? (
+              <span className="board-toolbar-status">
+                {projection.queue.length} 待执行 · {projection.active.length} 执行中
+              </span>
+            ) : null}
+            {!overlayLens && (githubSync.syncing || githubSync.syncedCount > 0) ? (
+              <span
+                className={`board-toolbar-sync-pill ${githubSync.syncing ? 'is-syncing' : ''}`}
+                title="GitHub Issue 与 PR 自动同步状态"
+              >
+                <Icon name="pull-request" size={11} />
+                <span>{githubSync.syncing ? '同步中…' : `GitHub ${githubSync.syncedCount}`}</span>
+              </span>
             ) : null}
           </div>
+
           <div className="board-toolbar-actions">
-            <button
-              type="button"
-              className="board-primary-btn"
-              onClick={() => {
-                if (preferences.lens === 'scheduled') {
-                  setPendingScheduleCreate(true);
-                } else {
-                  setCreateDraftDefault(false);
-                  setCreateMode(preferences.lens === 'worktrees' ? 'worktree' : 'task');
-                }
-              }}
-            >
-              <Icon name="pr-plus" size={13} />
-              <span>{preferences.lens === 'scheduled' ? '新建定时任务' : '新建'}</span>
-            </button>
+            {!overlayLens ? (
+              <>
+                <label className="board-toolbar-search">
+                  <Icon name="search" size={13} />
+                  <input
+                    ref={searchInputRef}
+                    type="search"
+                    aria-label="搜索任务或编号"
+                    placeholder="搜索任务或 #编号…"
+                    value={searchQuery}
+                    onChange={e => setSearchQuery(e.target.value)}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="board-primary-btn"
+                  onClick={() => setCreateModalOpen(true)}
+                >
+                  <Icon name="pr-plus" size={13} />
+                  <span>新建任务</span>
+                </button>
+              </>
+            ) : overlayLens === 'scheduled' ? (
+              <button
+                type="button"
+                className="board-primary-btn"
+                onClick={() => setPendingScheduleCreate(true)}
+              >
+                <Icon name="pr-plus" size={13} />
+                <span>新建定时任务</span>
+              </button>
+            ) : null}
           </div>
         </header>
 
         <div className="board-workspace">
-          {preferences.lens === 'kanban' ? (
-            <KanbanView
-              items={filteredItems}
-              projects={projects}
-              activeProjectId={preferences.activeProjectId}
-              boardMode={preferences.boardMode}
-              globalLayout={preferences.globalLayout}
-              needsReviewOnly={preferences.needsReviewOnly}
-              doneExpanded={preferences.doneExpanded}
-              revealReviewFold={preferences.revealReviewFold}
-              searchQuery={preferences.searchQuery}
-              searchInputRef={searchInputRef}
-              selectedItemId={selectedItemId}
-              onSearchChange={searchQuery => updatePreferences({ searchQuery })}
-              onBoardModeChange={boardMode => updatePreferences({ boardMode })}
-              onGlobalLayoutChange={globalLayout => updatePreferences({ globalLayout })}
-              onToggleNeedsReview={() => updatePreferences({ needsReviewOnly: !preferences.needsReviewOnly })}
-              onToggleDoneExpanded={() => updatePreferences({ doneExpanded: !preferences.doneExpanded })}
-              onToggleReviewFold={() => updatePreferences({ revealReviewFold: !preferences.revealReviewFold })}
-              onSelectProject={projectId => updatePreferences({ activeProjectId: projectId })}
-              onSelectItem={id => {
-                setSelectedItemId(id);
-              }}
-              onDoubleClickItem={item => {
-                if (item.sessionId) onOpenSession(item.sessionId);
-                else setSelectedItemId(item.id);
-              }}
-              onContextMenu={openContextMenuFor}
-              onNewDraft={projId => {
-                if (projId !== undefined) updatePreferences({ activeProjectId: projId });
-                setCreateDraftDefault(true);
-                setCreateMode('task');
-              }}
-              onDispatchItem={dispatchItem}
-              onMoveToColumn={moveToColumn}
-              onReorderDrafts={async orderedIds => {
-                const entries = orderedIds.map((id, idx) => ({ id, sortOrder: idx + 1 }));
-                try {
-                  await window.echora.request('POST', '/board/items/reorder', { entries });
-                  await loadSnapshot();
-                } catch (cause) {
-                  notify(String(cause), 'error');
-                }
-              }}
-              onNotify={notify}
-            />
-          ) : preferences.lens === 'list' ? (
-            <ListView
-              items={filteredItems}
-              projects={projects}
-              doneExpanded={preferences.doneExpanded}
-              searchQuery={preferences.searchQuery}
-              searchInputRef={searchInputRef}
-              selectedItemId={selectedItemId}
-              editingId={editingListId}
-              onSearchChange={searchQuery => updatePreferences({ searchQuery })}
-              onToggleDoneExpanded={() => updatePreferences({ doneExpanded: !preferences.doneExpanded })}
-              onSelectItem={id => setSelectedItemId(id)}
-              onDoubleClickItem={item => {
-                if (item.sessionId) onOpenSession(item.sessionId);
-                else setSelectedItemId(item.id);
-              }}
-              onContextMenu={openContextMenuFor}
-              onBeginRename={setEditingListId}
-              onFinishRename={(id, title) => {
-                setEditingListId(null);
-                void updateBoardItem(id, { title });
-              }}
-              onCancelRename={() => setEditingListId(null)}
-              onToggleDone={item => {
-                const nextCol = item.column === 'done' ? null : 'done';
-                void updateBoardItem(item.id, {
-                  columnOverride: nextCol,
-                  completedAt: nextCol === 'done' ? new Date().toISOString() : null,
-                });
-              }}
-              onQuickAdd={async (title, openInspector) => {
-                try {
-                  const created = await window.echora.request<BoardItemRecord>('POST', '/board/items', {
-                    projectId: preferences.activeProjectId,
-                    title,
-                    draftConfig: { prompt: title },
-                  });
-                  await loadSnapshot();
-                  if (openInspector) {
-                    setInspectorTab('overview');
-                    setSelectedItemId(created.id);
-                  }
-                } catch (cause) {
-                  notify(String(cause), 'error');
-                }
-              }}
-              onBatchAction={async (ids, action) => {
-                try {
-                  for (const id of ids) {
-                    if (action === 'done') {
-                      await window.echora.request('PATCH', `/board/items/${encodeURIComponent(id)}`, {
-                        columnOverride: 'done',
-                        completedAt: new Date().toISOString(),
-                      });
-                    } else {
-                      await window.echora.request(
-                        'DELETE',
-                        `/board/items/${encodeURIComponent(id)}?mode=${action}`,
-                      );
-                    }
-                  }
-                  if (selectedItemId && ids.includes(selectedItemId)) setSelectedItemId(null);
-                  notify(`已批量处理 ${ids.length} 个任务`);
-                  await loadSnapshot();
-                } catch (cause) {
-                  notify(String(cause), 'error');
-                }
-              }}
-            />
-          ) : preferences.lens === 'review' ? (
-            <CodeReviewView
-              items={visibleItems}
-              worktrees={worktrees}
-              projects={projects}
-              activeProjectId={preferences.activeProjectId}
-              requestedReviewTarget={activeReviewTarget}
-              onClearRequestedReview={() => setActiveReviewTarget(null)}
-              onRefreshBoard={loadSnapshot}
-              onOpenSession={onOpenSession}
-              onOpenChatDraft={onOpenChatDraft}
-              onInspectBoardItem={(itemId, tab) => {
-                setSelectedItemId(itemId);
-                if (tab) setInspectorTab(tab);
-              }}
-              onOpenLens={(lens, opts) => {
-                updatePreferences({ lens });
-                if (opts?.worktreePath !== undefined) setActiveWorktreePath(opts.worktreePath);
-              }}
-              onNotify={notify}
-            />
-          ) : preferences.lens === 'worktrees' ? (
+          {overlayLens === 'worktrees' ? (
             <WorktreesView
               worktrees={worktrees}
               items={visibleItems}
               projects={projects}
               devices={devices}
               clientId={clientId}
-              activeProjectId={preferences.activeProjectId}
-              deviceFilter={preferences.deviceFilter}
+              activeProjectId={activeProjectId}
               selectedWorktreePath={activeWorktreePath}
               onSelectWorktreePath={setActiveWorktreePath}
-              onRefreshBoard={loadSnapshot}
+              onRefreshBoard={async () => { await loadSnapshot(); }}
               onOpenSession={onOpenSession}
-              onInspectBoardItem={(itemId, tab) => {
+              onInspectBoardItem={itemId => {
+                setOverlayLens(null);
+                setPreviewItem(null);
                 setSelectedItemId(itemId);
-                if (tab) setInspectorTab(tab);
               }}
-              onOpenCreateWorktree={() => {
-                setCreateDraftDefault(false);
-                setCreateMode('worktree');
-              }}
+              onOpenCreateWorktree={() => setCreateModalOpen(true)}
               onNotify={notify}
             />
-          ) : (
+          ) : overlayLens === 'scheduled' ? (
             <ScheduledView
               schedules={schedules}
               notifications={scheduleNotifications}
@@ -689,15 +783,16 @@ export function BoardPage({
               boardItems={visibleItems}
               clientId={clientId}
               device={device}
-              initialProjectId={preferences.activeProjectId ?? initialProjectId}
+              initialProjectId={activeProjectId ?? initialProjectId}
               selectedScheduleId={activeScheduleId}
               openEditorRequest={pendingScheduleCreate}
               onConsumeOpenEditorRequest={() => setPendingScheduleCreate(false)}
               onSelectScheduleId={setActiveScheduleId}
               onOpenSession={onOpenSession}
-              onInspectBoardItem={(itemId, tab) => {
+              onInspectBoardItem={itemId => {
+                setOverlayLens(null);
+                setPreviewItem(null);
                 setSelectedItemId(itemId);
-                if (tab) setInspectorTab(tab);
               }}
               onRefresh={async () => {
                 await Promise.all([loadSnapshot(), onRefresh?.(), onRefreshSchedules?.()]);
@@ -710,170 +805,78 @@ export function BoardPage({
               }}
               onNotify={notify}
             />
+          ) : (
+            <QueueBoardView
+              queueItems={projection.queue}
+              activeItems={projection.active}
+              doneItems={projection.done}
+              projects={projects}
+              showProjectBadge={activeProjectId === null}
+              selectedItemId={selectedItem?.id ?? null}
+              dispatchingIds={dispatchingIds}
+              runningNext={runningNext}
+              onSelectItem={item => {
+                setPreviewItem(null);
+                setSelectedItemId(item.id);
+              }}
+              onQuickAdd={handleQuickAdd}
+              onReorderQueue={handleReorderQueue}
+              onDispatchItem={handleDispatchItem}
+              onRunNext={handleRunNext}
+              onOpenSession={onOpenSession}
+              onStopTask={onStopTask}
+            />
           )}
 
-          {selectedItem ? (
-            <BoardInspector
+          {!overlayLens && selectedItem ? (
+            <TaskDetailDrawer
               key={selectedItem.id}
               item={selectedItem}
-              activeTab={inspectorTab}
+              queueRank={selectedQueueRank}
+              queueLength={projection.queue.length}
               projects={projects}
-              devices={devices}
-              schedules={schedules}
-              clientId={clientId}
-              onSelectTab={setInspectorTab}
-              onClose={() => setSelectedItemId(null)}
-              onUpdateItem={updateBoardItem}
-              onDeleteItem={item => void removeItem(item, 'delete')}
-              onDispatchItem={dispatchItem}
-              onStopTask={onStopTask}
+              dispatching={dispatchingIds.has(selectedItem.id)}
+              onClose={() => {
+                setSelectedItemId(null);
+                setPreviewItem(null);
+              }}
+              onUpdateItem={handleUpdateItem}
+              onMoveInQueue={handleMoveInQueue}
+              onDispatch={handleDispatchItem}
               onOpenSession={onOpenSession}
-              onOpenChatDraft={onOpenChatDraft}
-              onOpenLens={(lens, opts) => {
-                updatePreferences({ lens });
-                if (opts?.worktreePath !== undefined) setActiveWorktreePath(opts.worktreePath);
-                if (opts?.reviewTarget !== undefined) setActiveReviewTarget(opts.reviewTarget);
-              }}
-              onOpenMergeDialog={() => setMergeTarget(selectedItem)}
-              onRefreshBoard={loadSnapshot}
-              onCopyText={(text, label) => void copyText(text, label)}
-              onToggleRetention={async (path, retained, devId) => {
-                await window.echora.request(
-                  'PATCH',
-                  '/worktrees/retention',
-                  { path, retained },
-                  devId === 'local' ? undefined : devId,
-                );
-                notify(retained ? '已标记长期保留该工作树' : '已取消保留标记');
-                await loadSnapshot();
-              }}
-              onNotify={notify}
+              onStopTask={onStopTask}
+              onArchive={item => handleRemoveItem(item, 'archive')}
+              onDelete={item => handleRemoveItem(item, 'delete')}
+              onOpenMerge={item => setMergeTarget(item)}
+              onOpenGitHubCredentials={() => setCredentialsModalOpen(true)}
             />
           ) : null}
         </div>
       </section>
 
-      {contextMenu ? (
-        <div
-          className="board-popup-menu"
-          role="menu"
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-        >
-          {contextMenu.item.sessionId ? (
-            <button type="button" role="menuitem" onClick={() => {
-              onOpenSession(contextMenu.item.sessionId!);
-              setContextMenu(null);
-            }}>
-              <Icon name="goal-summary" size={13} />
-              <span>打开完整对话</span>
-            </button>
-          ) : null}
-          {contextMenu.item.column === 'draft' ? (
-            <button type="button" role="menuitem" onClick={() => {
-              const target = contextMenu.item;
-              setContextMenu(null);
-              void dispatchItem(target);
-            }}>
-              <Icon name="review-send" size={13} />
-              <span>立即派发执行</span>
-            </button>
-          ) : null}
-          <button type="button" role="menuitem" onClick={() => {
-            setSelectedItemId(contextMenu.item.id);
-            setInspectorTab('changes');
-            setContextMenu(null);
-          }}>
-            <Icon name="activity" size={13} />
-            <span>审查代码变更</span>
-          </button>
-          <button type="button" role="menuitem" onClick={() => {
-            void updateBoardItem(contextMenu.item.id, { pinned: !contextMenu.item.pinned });
-            setContextMenu(null);
-          }}>
-            <Icon name={contextMenu.item.pinned ? 'review-pin-filled' : 'review-pin'} size={13} />
-            <span>{contextMenu.item.pinned ? '取消置顶' : '置顶'}</span>
-          </button>
-          <button type="button" role="menuitem" onClick={() => {
-            const nextDone = contextMenu.item.column !== 'done';
-            void updateBoardItem(contextMenu.item.id, {
-              columnOverride: nextDone ? 'done' : null,
-              completedAt: nextDone ? new Date().toISOString() : null,
-            });
-            setContextMenu(null);
-          }}>
-            <Icon name="check" size={13} />
-            <span>{contextMenu.item.column === 'done' ? '恢复进行/待办' : '标记已完成'}</span>
-          </button>
-          {preferences.lens === 'list' ? (
-            <button type="button" role="menuitem" onClick={() => {
-              setEditingListId(contextMenu.item.id);
-              setContextMenu(null);
-            }}>
-              <Icon name="pr-menu-edit" size={13} />
-              <span>重命名</span>
-            </button>
-          ) : null}
-          {contextMenu.item.worktree?.path || contextMenu.item.session?.cwd ? (
-            <button type="button" role="menuitem" onClick={() => {
-              void copyText(contextMenu.item.worktree?.path ?? contextMenu.item.session?.cwd ?? '', '工作路径');
-              setContextMenu(null);
-            }}>
-              <Icon name="pr-copy-path" size={13} />
-              <span>复制路径</span>
-            </button>
-          ) : null}
-          {contextMenu.item.sessionId && onArchiveSession ? (
-            <button type="button" role="menuitem" onClick={() => {
-              void onArchiveSession(contextMenu.item.sessionId!);
-              void removeItem(contextMenu.item, 'archive');
-              setContextMenu(null);
-            }}>
-              <Icon name="archive" size={13} />
-              <span>归档会话与卡片</span>
-            </button>
-          ) : (
-            <button type="button" role="menuitem" onClick={() => {
-              void removeItem(contextMenu.item, 'archive');
-              setContextMenu(null);
-            }}>
-              <Icon name="archive" size={13} />
-              <span>归档卡片</span>
-            </button>
-          )}
-          <div className="board-popup-separator" />
-          <button type="button" role="menuitem" className="danger" onClick={() => {
-            void removeItem(contextMenu.item, 'delete');
-            setContextMenu(null);
-          }}>
-            <Icon name="pr-menu-delete" size={13} />
-            <span>删除</span>
-          </button>
-        </div>
+      {createModalOpen ? (
+        <CreateTaskModal
+          projects={projects}
+          defaultProjectId={activeProjectId ?? initialProjectId}
+          clientId={clientId}
+          onClose={() => setCreateModalOpen(false)}
+          onCreated={(item, dispatched) => {
+            setCreateModalOpen(false);
+            setPreviewItem(null);
+            setSelectedItemId(item.id);
+            notify(dispatched ? `已交给 Agent：${item.title}` : `已加入队列：${item.title}`);
+            void Promise.all([loadSnapshot(), onRefresh?.()]);
+          }}
+        />
       ) : null}
 
-      {createMode ? (
-        <UnifiedCreateModal
-          initialMode={createMode}
-          projects={projects}
-          devices={devices}
-          initialProjectId={preferences.activeProjectId ?? initialProjectId}
-          initialSendAsDraft={createDraftDefault}
-          clientId={clientId}
-          onClose={() => setCreateMode(null)}
-          onCreatedBoardItem={async (itemId, opts) => {
-            await Promise.all([loadSnapshot(), onRefresh?.()]);
-            if (opts?.openWorktreePath) {
-              setActiveWorktreePath(opts.openWorktreePath);
-              updatePreferences({ lens: 'worktrees' });
-            } else if (itemId) {
-              setSelectedItemId(itemId);
-            }
+      {credentialsModalOpen ? (
+        <GitHubCredentialsModal
+          cwd={credentialsCwd}
+          onClose={() => setCredentialsModalOpen(false)}
+          onSaved={() => {
+            void syncGitHub({ forceReload: true });
           }}
-          onOpenScheduleCreate={() => {
-            updatePreferences({ lens: 'scheduled' });
-            setPendingScheduleCreate(true);
-          }}
-          onNotify={notify}
         />
       ) : null}
 
@@ -894,7 +897,7 @@ export function BoardPage({
 
       {toast ? (
         <div className={`board-toast ${toast.tone}`} role="status">
-          <span style={{ flex: 1, fontSize: 12 }}>{toast.title}</span>
+          <span className="board-toast-text">{toast.title}</span>
           <button type="button" className="board-icon-btn" aria-label="关闭提示" onClick={() => setToast(null)}>
             <Icon name="close-dialog" size={12} />
           </button>

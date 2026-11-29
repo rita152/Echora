@@ -128,13 +128,9 @@ export async function runProjectGitAction(
     if (!trimmedMessage) throw new Error('请输入提交说明。');
     await runGit(['add', '-A']);
     await runGit(['commit', '-m', trimmedMessage]);
-    if (action === 'commit_and_push') {
-      await runGit(['push']);
-    }
-  } else if (action === 'pull') {
-    await runGit(['pull']);
-  } else if (action === 'push') {
-    await runGit(['push']);
+    if (action === 'commit_and_push') await runGit(['push']);
+  } else {
+    await runGit([action]);
   }
 
   const next = await branchContextOrThrow(rootPath);
@@ -149,21 +145,21 @@ export async function runProjectGitAction(
 interface EditorCandidate {
   id: string;
   name: string;
-  macAppNames: string[];
+  macAppName: string;
   alwaysAvailableOnMac?: boolean;
 }
 
 const EDITOR_CANDIDATES: ReadonlyArray<EditorCandidate> = [
-  { id: 'cursor', name: 'Cursor', macAppNames: ['Cursor'] },
-  { id: 'antigravity', name: 'Antigravity', macAppNames: ['Antigravity'] },
-  { id: 'vscode', name: 'VS Code', macAppNames: ['Visual Studio Code'] },
-  { id: 'windsurf', name: 'Windsurf', macAppNames: ['Windsurf'] },
-  { id: 'zed', name: 'Zed', macAppNames: ['Zed'] },
-  { id: 'ghostty', name: 'Ghostty', macAppNames: ['Ghostty'] },
-  { id: 'iterm', name: 'iTerm', macAppNames: ['iTerm'] },
-  { id: 'terminal', name: 'Terminal', macAppNames: ['Terminal'], alwaysAvailableOnMac: true },
-  { id: 'xcode', name: 'Xcode', macAppNames: ['Xcode'] },
-  { id: 'finder', name: 'Finder', macAppNames: ['Finder'], alwaysAvailableOnMac: true },
+  { id: 'cursor', name: 'Cursor', macAppName: 'Cursor' },
+  { id: 'antigravity', name: 'Antigravity', macAppName: 'Antigravity' },
+  { id: 'vscode', name: 'VS Code', macAppName: 'Visual Studio Code' },
+  { id: 'windsurf', name: 'Windsurf', macAppName: 'Windsurf' },
+  { id: 'zed', name: 'Zed', macAppName: 'Zed' },
+  { id: 'ghostty', name: 'Ghostty', macAppName: 'Ghostty' },
+  { id: 'iterm', name: 'iTerm', macAppName: 'iTerm' },
+  { id: 'terminal', name: 'Terminal', macAppName: 'Terminal', alwaysAvailableOnMac: true },
+  { id: 'xcode', name: 'Xcode', macAppName: 'Xcode' },
+  { id: 'finder', name: 'Finder', macAppName: 'Finder', alwaysAvailableOnMac: true },
 ];
 
 async function findMacAppPath(appName: string): Promise<string | null> {
@@ -242,9 +238,8 @@ async function resolveMacAppIcons(appPaths: string[]): Promise<Map<string, strin
       });
       const parsed = JSON.parse(stdout.trim()) as Record<string, string | null>;
       for (const p of missing) {
-        const value = typeof parsed[p] === 'string' && parsed[p]!.startsWith('data:image/png;base64,')
-          ? parsed[p]!
-          : null;
+        const raw = parsed[p];
+        const value = typeof raw === 'string' && raw.startsWith('data:image/png;base64,') ? raw : null;
         macAppIconCache.set(p, value);
       }
     } catch {
@@ -253,11 +248,7 @@ async function resolveMacAppIcons(appPaths: string[]): Promise<Map<string, strin
       }
     }
   }
-  const result = new Map<string, string | null>();
-  for (const p of appPaths) {
-    result.set(p, macAppIconCache.get(p) ?? null);
-  }
-  return result;
+  return new Map(appPaths.map(p => [p, macAppIconCache.get(p) ?? null]));
 }
 
 export async function listExternalEditors(): Promise<ExternalEditorApp[]> {
@@ -266,11 +257,7 @@ export async function listExternalEditors(): Promise<ExternalEditorApp[]> {
   }
   const resolved = await Promise.all(
     EDITOR_CANDIDATES.map(async (candidate) => {
-      let foundPath: string | null = null;
-      for (const appName of candidate.macAppNames) {
-        foundPath = await findMacAppPath(appName);
-        if (foundPath) break;
-      }
+      const foundPath = await findMacAppPath(candidate.macAppName);
       if (!foundPath && !candidate.alwaysAvailableOnMac) return null;
       return { candidate, foundPath };
     }),
@@ -296,14 +283,7 @@ export async function openInEditor(path: string, editorId: string): Promise<void
   }
   const candidate = EDITOR_CANDIDATES.find((item) => item.id === editorId);
   if (!candidate) throw new Error(`不支持的外部应用: ${editorId}`);
-  let targetApp = candidate.macAppNames[0]!;
-  for (const appName of candidate.macAppNames) {
-    if (await findMacAppPath(appName)) {
-      targetApp = appName;
-      break;
-    }
-  }
-  await run('open', ['-a', targetApp, path], { timeout: 10_000 });
+  await run('open', ['-a', candidate.macAppName, path], { timeout: 10_000 });
 }
 
 const DEV_SERVER_COMMAND_ALLOWLIST = /^(node|bun|deno|vite|next|nuxt|python|python3|uvicorn|gunicorn|ruby|rails|go|cargo|air|php|java|gradle|mvn|caddy|nginx|http-serv|esbuild|webpack|parcel|astro|svelte|remix|tsx|ts-node|pnpm|npm|yarn|flask|django|hugo|jekyll|mkdocs|storybook)$/i;

@@ -98,8 +98,9 @@ export function ProviderAccountsPanel() {
 
   // Poll while OAuth login is pending on any device
   useEffect(() => {
-    if (!pendingDevice || !pendingDevice.snapshot || pendingDevice.snapshot.login.phase !== 'pending') return;
-    const challenge = pendingDevice.snapshot.login.challenge;
+    const login = pendingDevice?.snapshot?.login;
+    if (login?.phase !== 'pending') return;
+    const challenge = login.challenge;
     if (challenge?.kind === 'url' && openedAuthUrlRef.current !== challenge.url) {
       openedAuthUrlRef.current = challenge.url;
       void window.echora.openExternal(challenge.url).catch(() => undefined);
@@ -173,7 +174,6 @@ export function ProviderAccountsPanel() {
 
   async function runDeviceAction(
     deviceId: string,
-    method: 'POST',
     path: string,
     body: unknown,
     successMessage?: string,
@@ -183,7 +183,7 @@ export function ProviderAccountsPanel() {
     setNotice(null);
     try {
       const updated = await window.echora.request<AccountSnapshot>(
-        method,
+        'POST',
         path,
         body,
         deviceId === 'local' ? undefined : deviceId,
@@ -209,7 +209,6 @@ export function ProviderAccountsPanel() {
     setPromptInput('');
     const result = await runDeviceAction(
       deviceId,
-      'POST',
       '/account/login',
       {
         providerId,
@@ -238,7 +237,6 @@ export function ProviderAccountsPanel() {
     }
     const result = await runDeviceAction(
       addDeviceId,
-      'POST',
       '/account/api-key',
       {
         providerId: selectedProvider.id,
@@ -264,7 +262,6 @@ export function ProviderAccountsPanel() {
     if (!editingProfile || !editKeyDraft.trim()) return;
     const result = await runDeviceAction(
       editingProfile.deviceId,
-      'POST',
       '/account/api-key',
       {
         providerId: editingProfile.providerId,
@@ -283,7 +280,7 @@ export function ProviderAccountsPanel() {
 
   async function handleRespondPrompt(deviceId: string, loginId: string, promptId: string, value: string) {
     if (!value.trim()) return;
-    await runDeviceAction(deviceId, 'POST', '/account/login/respond', {
+    await runDeviceAction(deviceId, '/account/login/respond', {
       id: loginId,
       promptId,
       value: value.trim(),
@@ -293,13 +290,12 @@ export function ProviderAccountsPanel() {
 
   async function handleCancelLogin(deviceId: string, loginId: string) {
     openedAuthUrlRef.current = null;
-    await runDeviceAction(deviceId, 'POST', '/account/login/cancel', { id: loginId }, '已取消 OAuth 登录流程');
+    await runDeviceAction(deviceId, '/account/login/cancel', { id: loginId }, '已取消 OAuth 登录流程');
   }
 
   async function handleActivate(row: ProfileRow, makeDefault = false) {
     await runDeviceAction(
       row.targetDeviceId,
-      'POST',
       '/account/profiles/activate',
       { profileId: row.id, setAsDefault: makeDefault },
       makeDefault ? `已切换为「${row.name}」并设为默认 Provider` : `已切换 ${row.providerName} 当前配置为「${row.name}」`,
@@ -309,7 +305,6 @@ export function ProviderAccountsPanel() {
   async function handleSetDefault(row: ProfileRow) {
     await runDeviceAction(
       row.targetDeviceId,
-      'POST',
       '/account/default',
       { providerId: row.providerId },
       `已将默认 Provider 设为 ${row.providerName}`,
@@ -319,7 +314,6 @@ export function ProviderAccountsPanel() {
   async function handleLogout(row: ProfileRow) {
     await runDeviceAction(
       row.targetDeviceId,
-      'POST',
       '/account/logout',
       { providerId: row.providerId, profileId: row.id },
       `已退出 ${row.providerName}（${row.name}）登录状态`,
@@ -329,7 +323,6 @@ export function ProviderAccountsPanel() {
   async function handleRemove(row: ProfileRow) {
     await runDeviceAction(
       row.targetDeviceId,
-      'POST',
       '/account/profiles/remove',
       { profileId: row.id },
       `已移除配置「${row.name}」`,
@@ -337,6 +330,8 @@ export function ProviderAccountsPanel() {
   }
 
   const failedLoginDevice = deviceSnapshots.find(d => d.snapshot?.login.phase === 'failed');
+  const connectedDevices = deviceSnapshots.filter(d => d.connected);
+  const offlineDevices = visibleDevices.filter(d => !d.connected);
 
   return (
     <div className="accounts-panel" aria-label="订阅与 API 管理">
@@ -406,26 +401,29 @@ export function ProviderAccountsPanel() {
               </div>
             )}
 
-            {login.challenge?.kind === 'device_code' && (
-              <div className="accounts-challenge-box">
-                <span>设备验证码：</span>
-                <span className="accounts-device-code">{login.challenge.code}</span>
-                <button
-                  type="button"
-                  className="reference-setting-pill"
-                  onClick={() => void navigator.clipboard.writeText(login.challenge!.kind === 'device_code' ? login.challenge!.code : '')}
-                >
-                  复制验证码
-                </button>
-                <button
-                  type="button"
-                  className="reference-setting-pill"
-                  onClick={() => void window.echora.openExternal(login.challenge!.url)}
-                >
-                  打开验证页
-                </button>
-              </div>
-            )}
+            {login.challenge?.kind === 'device_code' && (() => {
+              const { code, url } = login.challenge;
+              return (
+                <div className="accounts-challenge-box">
+                  <span>设备验证码：</span>
+                  <span className="accounts-device-code">{code}</span>
+                  <button
+                    type="button"
+                    className="reference-setting-pill"
+                    onClick={() => void navigator.clipboard.writeText(code)}
+                  >
+                    复制验证码
+                  </button>
+                  <button
+                    type="button"
+                    className="reference-setting-pill"
+                    onClick={() => void window.echora.openExternal(url)}
+                  >
+                    打开验证页
+                  </button>
+                </div>
+              );
+            })()}
 
             {login.prompt && (
               <div className="accounts-prompt-form">
@@ -533,7 +531,7 @@ export function ProviderAccountsPanel() {
         {addOpen && (
           <div className="reference-settings-card accounts-add-card" aria-label="添加模型 Provider 配置">
             <div className="accounts-form-grid">
-              {deviceSnapshots.filter(d => d.connected).length > 1 && (
+              {connectedDevices.length > 1 && (
                 <label className="accounts-form-field">
                   <span>所属执行设备</span>
                   <div className="reference-select-wrap">
@@ -543,7 +541,7 @@ export function ProviderAccountsPanel() {
                       value={addDeviceId}
                       onChange={event => setAddDeviceId(event.target.value)}
                     >
-                      {deviceSnapshots.filter(d => d.connected).map(dev => (
+                      {connectedDevices.map(dev => (
                         <option key={dev.deviceId} value={dev.deviceId}>
                           {dev.mode === 'local' ? `此计算机 (${dev.deviceName})` : `${dev.deviceName} (${dev.platform})`}
                         </option>
@@ -903,10 +901,10 @@ export function ProviderAccountsPanel() {
         </div>
 
         {/* Offline remote devices notice */}
-        {visibleDevices.some(d => !d.connected) && (
+        {offlineDevices.length > 0 && (
           <div className="usage-offline-note" role="status">
             部分远端设备暂未连接，无法同步其凭据状态：
-            {visibleDevices.filter(d => !d.connected).map(d => `${d.deviceName}（${d.error ?? '离线'}）`).join('、')}
+            {offlineDevices.map(d => `${d.deviceName}（${d.error ?? '离线'}）`).join('、')}
           </div>
         )}
       </section>

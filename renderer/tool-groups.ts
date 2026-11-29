@@ -16,7 +16,7 @@ export type ToolGroupBlock = {
   thinking: ActivityThinking | null;
   tools: ToolEntry[];
 };
-export type ConversationBlock = Exclude<TranscriptEntry, ToolEntry> | ToolGroupBlock;
+type ConversationBlock = Exclude<TranscriptEntry, ToolEntry> | ToolGroupBlock;
 
 /** Thinking and tools form one activity block until a visible reply or notice. */
 export function conversationBlocks(
@@ -84,12 +84,30 @@ const toolArguments = z
   })
   .passthrough();
 
-export type ToolDescription = {
+type ToolDescription = {
   icon: string;
   prefix: string;
   target: string;
   suffix: string;
 } & ({ category: 'command'; command: string } | { category: 'edit' | 'read' | 'other' });
+
+const browserActionLabels: Record<string, [string, string, string]> = {
+  navigate: ['正在打开网页', '已打开网页', '打开网页失败'],
+  new_tab: ['正在新建标签页', '已新建标签页', '新建标签页失败'],
+  switch_tab: ['正在切换标签页', '已切换标签页', '切换标签页失败'],
+  close_tab: ['正在关闭标签页', '已关闭标签页', '关闭标签页失败'],
+  list_tabs: ['正在读取标签页', '已读取标签页', '读取标签页失败'],
+  get_dom: ['正在读取页面 DOM', '已读取页面 DOM', '读取 DOM 失败'],
+  get_accessibility_tree: ['正在读取无障碍树', '已读取无障碍树', '读取无障碍树失败'],
+  screenshot: ['正在截取网页截图', '已截取网页截图', '网页截图失败'],
+  click: ['正在点击页面元素', '已点击页面元素', '点击元素失败'],
+  type: ['正在输入文本', '已输入文本', '输入文本失败'],
+  press_key: ['正在发送按键', '已发送按键', '发送按键失败'],
+  scroll: ['正在滚动页面', '已滚动页面', '滚动页面失败'],
+  back: ['正在后退', '已后退', '后退失败'],
+  forward: ['正在前进', '已前进', '前进失败'],
+  reload: ['正在刷新页面', '已刷新页面', '刷新页面失败'],
+};
 
 const toolDescriptionCache = new WeakMap<ToolEntry, ToolDescription>();
 
@@ -158,24 +176,7 @@ function computeToolDescription(tool: ToolEntry): ToolDescription {
     };
   }
   if (tool.name === 'browser') {
-    const actionLabels: Record<string, [string, string, string]> = {
-      navigate: ['正在打开网页', '已打开网页', '打开网页失败'],
-      new_tab: ['正在新建标签页', '已新建标签页', '新建标签页失败'],
-      switch_tab: ['正在切换标签页', '已切换标签页', '切换标签页失败'],
-      close_tab: ['正在关闭标签页', '已关闭标签页', '关闭标签页失败'],
-      list_tabs: ['正在读取标签页', '已读取标签页', '读取标签页失败'],
-      get_dom: ['正在读取页面 DOM', '已读取页面 DOM', '读取 DOM 失败'],
-      get_accessibility_tree: ['正在读取无障碍树', '已读取无障碍树', '读取无障碍树失败'],
-      screenshot: ['正在截取网页截图', '已截取网页截图', '网页截图失败'],
-      click: ['正在点击页面元素', '已点击页面元素', '点击元素失败'],
-      type: ['正在输入文本', '已输入文本', '输入文本失败'],
-      press_key: ['正在发送按键', '已发送按键', '发送按键失败'],
-      scroll: ['正在滚动页面', '已滚动页面', '滚动页面失败'],
-      back: ['正在后退', '已后退', '后退失败'],
-      forward: ['正在前进', '已前进', '前进失败'],
-      reload: ['正在刷新页面', '已刷新页面', '刷新页面失败'],
-    };
-    const label = args.action ? actionLabels[args.action] : undefined;
+    const label = args.action ? browserActionLabels[args.action] : undefined;
     const prefix = label
       ? (failed ? label[2] : active ? label[0] : label[1])
       : (failed ? '浏览器操作失败' : active ? '正在操作浏览器' : '已操作浏览器');

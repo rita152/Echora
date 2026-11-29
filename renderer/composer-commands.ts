@@ -74,7 +74,7 @@ function subscribeCommandCatalogInvalidation(listener: () => void): () => void {
   };
 }
 
-export interface ParsedMentionTrigger {
+interface ParsedMentionTrigger {
   rawToken: string;
   query: string;
   lineStart?: number;
@@ -91,7 +91,7 @@ export interface ParsedMentionTrigger {
 export function parseMentionTrigger(text: string): ParsedMentionTrigger | null {
   const match = /(?:^|\s)@([^\s]*)$/.exec(text);
   if (!match) return null;
-  const rawToken = match[1] ?? '';
+  const rawToken = match[1]!;
   const hashRange = /^(.+?)#L(\d+)(?:-L?(\d+))?$/i.exec(rawToken);
   if (hashRange) {
     const start = Number(hashRange[2]);
@@ -121,14 +121,12 @@ export function parseMentionTrigger(text: string): ParsedMentionTrigger | null {
 
 export function parseSkillDollarTrigger(text: string): string | null {
   const match = /(?:^|\s)\$([^\s]*)$/.exec(text);
-  if (!match) return null;
-  return match[1] ?? '';
+  return match ? match[1]! : null;
 }
 
 export function parseSlashTrigger(text: string): string | null {
   const match = /^\/([^\s]*)$/.exec(text);
-  if (!match) return null;
-  return match[1] ?? '';
+  return match ? match[1]! : null;
 }
 
 export function filterSlashCommands(
@@ -200,7 +198,6 @@ export function useSlashCommandCatalog(options: {
     () => commandCatalogCache.get(cacheKey) ?? null,
   );
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [version, setVersion] = useState(catalogVersion);
 
   useEffect(() => {
@@ -216,7 +213,6 @@ export function useSlashCommandCatalog(options: {
     if (cached) setCatalog(cached);
     let disposed = false;
     setLoading(true);
-    setError(null);
     const path = commandsRequest(sessionId, cwd, { worktree, deviceId });
     void window.echora
       .request<SlashCommandCatalog>('GET', path, undefined, deviceId)
@@ -225,9 +221,7 @@ export function useSlashCommandCatalog(options: {
         commandCatalogCache.set(cacheKey, result);
         setCatalog(result);
       })
-      .catch((cause) => {
-        if (!disposed) setError(String(cause));
-      })
+      .catch(() => {})
       .finally(() => {
         if (!disposed) setLoading(false);
       });
@@ -239,9 +233,6 @@ export function useSlashCommandCatalog(options: {
   return {
     commands: catalog?.commands ?? fallbackBuiltinCommands,
     skills: catalog?.skills ?? [],
-    diagnostics: catalog?.diagnostics ?? [],
     loading,
-    error,
-    refresh: notifyCommandCatalogInvalidated,
   };
 }

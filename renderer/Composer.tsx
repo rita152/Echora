@@ -677,13 +677,14 @@ function ComposerEditor({
       }
       const nextText = draft.text.replace(/@[^\s]*$/, '');
       const hasRange = file.lineStart !== undefined;
+      const language = fileLanguage(entry.path);
       const mentionRef: DraftFileReference = {
         path: entry.path,
         content: file.content,
         kind: hasRange ? 'snippet' : 'text',
         ...(file.lineStart !== undefined ? { lineStart: file.lineStart } : {}),
         ...(file.lineEnd !== undefined ? { lineEnd: file.lineEnd } : {}),
-        ...(fileLanguage(entry.path) ? { language: fileLanguage(entry.path) ?? undefined } : {}),
+        ...(language ? { language } : {}),
         ...(selectedWorktree ? { worktree: selectedWorktree } : {}),
         ...(deviceId ? { deviceId } : {}),
       };
@@ -807,13 +808,14 @@ function ComposerEditor({
       if (file.kind !== 'text') throw new Error('该文件不是文本文件。');
       const draft = composerDrafts.get(draftKey);
       const nextText = rangeEditor.mode === 'new' ? draft.text.replace(/@[^\s]*$/, '') : draft.text;
+      const language = fileLanguage(rangeEditor.path);
       const nextRef: DraftFileReference = {
         path: rangeEditor.path,
         content: file.content,
         kind: 'snippet',
         lineStart: file.lineStart ?? start,
         lineEnd: file.lineEnd ?? resolvedEnd,
-        ...(fileLanguage(rangeEditor.path) ? { language: fileLanguage(rangeEditor.path) ?? undefined } : {}),
+        ...(language ? { language } : {}),
         ...(rangeEditor.worktree ? { worktree: rangeEditor.worktree } : {}),
         ...(rangeEditor.deviceId ? { deviceId: rangeEditor.deviceId } : {}),
       };
@@ -934,7 +936,7 @@ function ComposerEditor({
     if (readOnly) return;
     const host = wrapRef.current;
     if (!host) return;
-    const dropZone = host.closest<HTMLElement>('.home-page, .workspace, .side-chat, .cr-side-chat-dock') ?? host;
+    const dropZone = host.closest<HTMLElement>('.home-page, .workspace, .side-chat') ?? host;
     let dragDepth = 0;
 
     const handleDragEnter = (event: DragEvent) => {
@@ -1145,6 +1147,33 @@ function ComposerEditor({
       composerDrafts.finishSubmission(draftKey, submitted, false);
       setError(String(cause));
     }
+  }
+
+  function acceptActiveSuggestion(): boolean {
+    if (activeIndex < 0) return false;
+    if (showMention) {
+      const entry = limitedEntries[activeIndex];
+      if (entry) void selectMention(entry);
+      return true;
+    }
+    if (modelSubmenuOpen) {
+      const chosen = modelSubmenuOptions[activeIndex];
+      if (chosen) chooseModelFromSubmenu(chosen);
+      return true;
+    }
+    if (showSkillMenu) {
+      const skill = skillSuggestions[activeIndex];
+      if (skill) selectDollarSkill(skill);
+      return true;
+    }
+    if (showCommandMenu) {
+      const command = commandSuggestions[activeIndex];
+      if (command) {
+        selectSlashCommand(command);
+        return true;
+      }
+    }
+    return false;
   }
 
   if (readOnly)
@@ -1794,7 +1823,7 @@ function ComposerEditor({
           value={text}
           rows={2}
           disabled={pending}
-          onFocus={() => { if (!readOnly) setActiveComposerDraftKey(draftKey); }}
+          onFocus={() => setActiveComposerDraftKey(draftKey)}
           onChange={(event) => editText(event.target.value)}
           onPaste={(event) => {
             const pastedFiles = Array.from(event.clipboardData?.files ?? []).filter(
@@ -1827,35 +1856,14 @@ function ComposerEditor({
             }
             if (event.key === 'Tab' && (showMention || showCommandMenu || showSkillMenu) && activeIndex >= 0) {
               event.preventDefault();
-              if (showMention) {
-                const entry = limitedEntries[activeIndex];
-                if (entry) void selectMention(entry);
-              } else if (modelSubmenuOpen) {
-                const chosen = modelSubmenuOptions[activeIndex];
-                if (chosen) chooseModelFromSubmenu(chosen);
-              } else if (showSkillMenu) {
-                const skill = skillSuggestions[activeIndex];
-                if (skill) selectDollarSkill(skill);
-              } else {
-                const command = commandSuggestions[activeIndex];
-                if (command) selectSlashCommand(command);
-              }
+              acceptActiveSuggestion();
               return;
             }
             if (event.key === 'Enter' && !event.shiftKey) {
               event.preventDefault();
-              if (showMention) {
-                const entry = limitedEntries[activeIndex];
-                if (entry) void selectMention(entry);
-              } else if (modelSubmenuOpen) {
-                const chosen = modelSubmenuOptions[activeIndex];
-                if (chosen) chooseModelFromSubmenu(chosen);
-              } else if (showSkillMenu) {
-                const skill = skillSuggestions[activeIndex];
-                if (skill) selectDollarSkill(skill);
-              } else if (showCommandMenu && activeIndex >= 0 && commandSuggestions[activeIndex]) {
-                selectSlashCommand(commandSuggestions[activeIndex]!);
-              } else {
+              if (!showMention && !modelSubmenuOpen && !showSkillMenu && !showCommandMenu) {
+                void submit();
+              } else if (!acceptActiveSuggestion() && !showMention && !modelSubmenuOpen && !showSkillMenu) {
                 void submit();
               }
             }
