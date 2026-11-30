@@ -290,44 +290,45 @@ const DEV_SERVER_COMMAND_ALLOWLIST = /^(node|bun|deno|vite|next|nuxt|python|pyth
 
 export async function listLocalServers(): Promise<LocalServerEntry[]> {
   if (process.platform !== 'darwin' && process.platform !== 'linux') return [];
+  let stdout: string;
   try {
-    const { stdout } = await run('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN'], {
+    ({ stdout } = await run('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN'], {
       timeout: 3_000,
       maxBuffer: 1024 * 1024,
-    });
-    const seen = new Set<string>();
-    const entries: LocalServerEntry[] = [];
-    for (const line of stdout.split('\n').slice(1)) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      const parts = trimmed.split(/\s+/);
-      if (parts.length < 9) continue;
-      const command = parts[0]!;
-      const pid = Number.parseInt(parts[1]!, 10);
-      if (!Number.isFinite(pid) || pid === process.pid) continue;
-      if (!DEV_SERVER_COMMAND_ALLOWLIST.test(command)) continue;
-      const nameField = parts[parts.length - 1] === '(LISTEN)' ? parts[parts.length - 2]! : parts[parts.length - 1]!;
-      const portMatch = /:(\d+)$/.exec(nameField);
-      if (!portMatch) continue;
-      const port = Number.parseInt(portMatch[1]!, 10);
-      if (!Number.isFinite(port) || port < 1024 || port > 65535) continue;
-      const hostRaw = nameField.slice(0, portMatch.index).replace(/^\[|\]$/g, '');
-      const host = !hostRaw || hostRaw === '*' || hostRaw === '0.0.0.0' || hostRaw === '::' || hostRaw === '::1'
-        ? 'localhost'
-        : hostRaw;
-      const key = `${host}:${port}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      entries.push({
-        pid,
-        command,
-        host,
-        port,
-        url: `http://${host}:${port}`,
-      });
-    }
-    return entries.sort((a, b) => a.port - b.port);
+    }));
   } catch {
     return [];
   }
+  const seen = new Set<string>();
+  const entries: LocalServerEntry[] = [];
+  for (const line of stdout.split('\n').slice(1)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const parts = trimmed.split(/\s+/);
+    if (parts.length < 9) continue;
+    const command = parts[0]!;
+    const pid = Number.parseInt(parts[1]!, 10);
+    if (!Number.isFinite(pid) || pid === process.pid) continue;
+    if (!DEV_SERVER_COMMAND_ALLOWLIST.test(command)) continue;
+    const nameField = parts[parts.length - 1] === '(LISTEN)' ? parts[parts.length - 2]! : parts[parts.length - 1]!;
+    const portMatch = /:(\d+)$/.exec(nameField);
+    if (!portMatch) continue;
+    const port = Number.parseInt(portMatch[1]!, 10);
+    if (!Number.isFinite(port) || port < 1024 || port > 65535) continue;
+    const hostRaw = nameField.slice(0, portMatch.index).replace(/^\[|\]$/g, '');
+    const host = !hostRaw || hostRaw === '*' || hostRaw === '0.0.0.0' || hostRaw === '::' || hostRaw === '::1'
+      ? 'localhost'
+      : hostRaw;
+    const key = `${host}:${port}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    entries.push({
+      pid,
+      command,
+      host,
+      port,
+      url: `http://${host}:${port}`,
+    });
+  }
+  return entries.sort((a, b) => a.port - b.port);
 }

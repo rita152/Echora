@@ -122,7 +122,7 @@ export function resolveItemProjectId(
     const matched = sidebarProjectForPath(projects, candidate);
     if (matched) return matched.id;
   }
-  return item.projectId ?? null;
+  return item.projectId;
 }
 
 export function resolveWorktreeProjectId(
@@ -136,7 +136,6 @@ export function resolveWorktreeProjectId(
     sidebarProjectForPath(projects, worktree.repoRoot)?.id
     ?? sidebarProjectForPath(projects, worktree.path)?.id
     ?? worktree.projectId
-    ?? null
   );
 }
 
@@ -165,7 +164,7 @@ export function getItemGitHubRef(item: BoardItemSnapshot): ItemGitHubRef | null 
       repoLabel,
       labels: source?.labels,
       draft: source?.draft,
-      mergeable: link.prMergeable ?? null,
+      mergeable: link.prMergeable,
       ciState,
     };
   }

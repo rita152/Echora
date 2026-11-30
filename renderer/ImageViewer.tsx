@@ -1344,7 +1344,10 @@ export function ImageViewer({
         annotations: editor.annotations,
         comments: editor.comments,
       };
-      const assetId = await persistEditorSnapshot(currentSnapshot, { allowCreateEmpty: true }).catch(() => null);
+      const assetId = await persistEditorSnapshot(currentSnapshot, { allowCreateEmpty: true }).catch((cause) => {
+        console.warn('[echora] Failed to persist image snapshot before opening side panel:', cause);
+        return null;
+      });
       const resolvedAssetId = assetId ?? persistedAssetIdRef.current;
       onOpenSidePanel({
         ...resource,

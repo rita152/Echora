@@ -58,10 +58,8 @@ const bridge: DesktopBridge = {
   listExternalEditors: () => ipcRenderer.invoke('desktop:list-external-editors'),
   openInEditor: (path, editorId) => ipcRenderer.invoke('desktop:open-in-editor', { path, editorId }),
   listLocalServers: () => ipcRenderer.invoke('desktop:list-local-servers'),
-  prepareTaskWorkspace: (path, environment, baseRefOrOptions) =>
-    ipcRenderer.invoke('desktop:task-workspace', typeof baseRefOrOptions === 'string' || baseRefOrOptions === undefined
-      ? { path, environment, ...(baseRefOrOptions !== undefined ? { baseRef: baseRefOrOptions } : {}) }
-      : { path, environment, ...baseRefOrOptions }),
+  prepareTaskWorkspace: (path, environment, options) =>
+    ipcRenderer.invoke('desktop:task-workspace', { path, environment, ...options }),
   listDevices: () => ipcRenderer.invoke('desktop:devices:list'),
   registerDevice: input => ipcRenderer.invoke('desktop:devices:register', input),
   removeDevice: deviceId => ipcRenderer.invoke('desktop:devices:remove', deviceId),

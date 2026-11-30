@@ -155,8 +155,11 @@ function CookieImportDialog({
         setProfiles(list);
         if (list.length > 0) setSelectedProfileId(current => current || list[0]!.id);
       })
-      .catch(() => {
-        if (!cancelled) setProfiles([]);
+      .catch((cause) => {
+        if (!cancelled) {
+          console.warn('[echora] Failed to list Chrome profiles:', cause);
+          setProfiles([]);
+        }
       })
       .finally(() => {
         if (!cancelled) setLoadingProfiles(false);
@@ -1453,7 +1456,11 @@ export function BrowserWorkspacePage({
         <CookieImportDialog
           currentUrl={activeTab?.url ?? null}
           onImported={() => {
-            if (activeTab?.url) void window.echora.browserAction(activeTab.id, 'reload').catch(() => undefined);
+            if (activeTab?.url) {
+              void window.echora.browserAction(activeTab.id, 'reload').catch((cause) => {
+                console.warn('[echora] Failed to reload browser tab after cookie import:', cause);
+              });
+            }
           }}
           onClose={() => setCookieDialogOpen(false)}
         />

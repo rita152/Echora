@@ -1021,11 +1021,11 @@ export class Accounts {
       const raw = await readFile(this.profilesPath, 'utf8');
       if (!raw.trim()) return defaultVault();
       const parsed = storedVaultSchema.safeParse(JSON.parse(raw));
-      if (!parsed.success) return defaultVault();
+      if (!parsed.success) throw new HttpError(500, '账户配置文件格式错误');
       return parsed.data as StoredAuthVault;
     } catch (cause) {
       if ((cause as NodeJS.ErrnoException).code === 'ENOENT') return defaultVault();
-      if (cause instanceof SyntaxError) return defaultVault();
+      if (cause instanceof SyntaxError) throw new HttpError(500, '账户配置文件格式错误');
       throw cause;
     }
   }

@@ -177,7 +177,8 @@ export function ScheduledView({
         `/schedules/${encodeURIComponent(scheduleId)}/runs?limit=25`,
       );
       setRuns(list);
-    } catch {
+    } catch (cause) {
+      console.warn('[echora] Failed to load schedule runs:', cause);
       setRuns([]);
     } finally {
       setRunsLoading(false);

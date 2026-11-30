@@ -348,7 +348,7 @@ function sendJson(response: ServerResponse, statusCode: number, body: unknown, o
   };
   if (origin && isAllowedExtensionOrigin(origin)) {
     headers['access-control-allow-origin'] = origin;
-    headers['access-control-allow-headers'] = 'authorization, content-type, x-echora-bridge-token';
+    headers['access-control-allow-headers'] = 'authorization, content-type';
     headers['access-control-allow-methods'] = 'GET, POST, OPTIONS';
   }
   response.writeHead(statusCode, headers);
@@ -439,11 +439,7 @@ export class BrowserCookieBridge {
       return;
     }
     const authHeader = request.headers.authorization ?? '';
-    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    const headerToken = typeof request.headers['x-echora-bridge-token'] === 'string'
-      ? request.headers['x-echora-bridge-token'].trim()
-      : '';
-    const supplied = bearer || headerToken;
+    const supplied = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     if (supplied !== expectedToken) {
       sendJson(response, 401, { error: 'Invalid or missing bridge token' }, origin);
       return;

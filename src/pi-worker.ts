@@ -347,7 +347,6 @@ function snapshot(requestId: string): void {
   const extensionCommands = extensions.flatMap((extension) =>
     Array.from(extension.commands.values()).map((command) => ({
       name: command.name,
-      invocationName: command.name,
       description: command.description,
       sourceInfo: command.sourceInfo,
       extensionPath: extension.path,

@@ -246,7 +246,9 @@ export const Conversation = memo(function Conversation({
       `/sessions/${encodeURIComponent(sessionId)}/images`,
     ).then((snapshot) => {
       if (!cancelled) setSessionImages(snapshot);
-    }).catch(() => undefined);
+    }).catch((cause) => {
+      if (!cancelled) console.warn('[echora] Failed to load session images:', cause);
+    });
     return () => {
       cancelled = true;
     };

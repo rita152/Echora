@@ -103,7 +103,9 @@ export function ProviderAccountsPanel() {
     const challenge = login.challenge;
     if (challenge?.kind === 'url' && openedAuthUrlRef.current !== challenge.url) {
       openedAuthUrlRef.current = challenge.url;
-      void window.echora.openExternal(challenge.url).catch(() => undefined);
+      void window.echora.openExternal(challenge.url).catch((cause) => {
+        console.warn('[echora] Failed to open OAuth login URL externally:', cause);
+      });
     }
     const timer = setInterval(() => {
       void loadAll(true).then(() => {
@@ -156,7 +158,7 @@ export function ProviderAccountsPanel() {
     const rows: ProfileRow[] = [];
     for (const dev of visibleDevices) {
       if (!dev.snapshot) continue;
-      for (const profile of dev.snapshot.profiles ?? []) {
+      for (const profile of dev.snapshot.profiles) {
         rows.push({
           ...profile,
           targetDeviceId: dev.deviceId,
@@ -220,7 +222,9 @@ export function ProviderAccountsPanel() {
     );
     if (result?.login.phase === 'pending' && result.login.challenge?.kind === 'url') {
       openedAuthUrlRef.current = result.login.challenge.url;
-      void window.echora.openExternal(result.login.challenge.url).catch(() => undefined);
+      void window.echora.openExternal(result.login.challenge.url).catch((cause) => {
+        console.warn('[echora] Failed to open OAuth login URL externally:', cause);
+      });
     }
   }
 

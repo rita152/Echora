@@ -89,11 +89,11 @@ const deviceScopedPathPattern = /^\/(?:workspace\/(?:tree|summary|file|search|wo
 
 function resolveDeviceEndpoint(
   localEndpoint: ServerEndpoint,
-  registry: DeviceEndpointRegistry | null,
+  registry: DeviceEndpointRegistry,
   deviceId?: string,
 ): ServerEndpoint {
   if (!deviceId || deviceId === 'local') return localEndpoint;
-  const remote = registry?.get(deviceId);
+  const remote = registry.get(deviceId);
   if (!remote) {
     throw new HttpError(404, `Device "${deviceId}" is not connected`);
   }
@@ -105,7 +105,7 @@ function resolveDeviceEndpoint(
 
 export async function orchestrateCrossDeviceSync(
   localEndpoint: ServerEndpoint,
-  registry: DeviceEndpointRegistry | null,
+  registry: DeviceEndpointRegistry,
   input: CrossDeviceWorktreeSyncInput,
 ): Promise<WorktreeSyncRecord> {
   const sourceEndpoint = resolveDeviceEndpoint(localEndpoint, registry, input.sourceDeviceId);
@@ -326,7 +326,7 @@ function usageReportQueryPath(query: UsageReportQuery): string {
 
 export async function aggregateUsageReport(
   localEndpoint: ServerEndpoint,
-  registry: DeviceEndpointRegistry | null,
+  registry: DeviceEndpointRegistry,
   query: UsageReportQuery = {},
   localDeviceName = 'local',
 ): Promise<UsageReport> {
@@ -341,7 +341,7 @@ export async function aggregateUsageReport(
       undefined,
       isLocal ? undefined : AbortSignal.timeout(10_000),
     );
-    const deviceName = isLocal ? localDeviceName : (registry?.get(query.deviceId)?.name ?? query.deviceId);
+    const deviceName = isLocal ? localDeviceName : (registry.get(query.deviceId)?.name ?? query.deviceId);
     return {
       ...report,
       deviceStatuses: [{ deviceId: query.deviceId, deviceName, connected: true, error: null }],
@@ -354,7 +354,7 @@ export async function aggregateUsageReport(
   ];
   const reports: UsageReport[] = [localReport];
 
-  const remotes = (registry?.list() ?? []).filter(entry => entry.permission === 'allow');
+  const remotes = registry.list().filter(entry => entry.permission === 'allow');
   const remoteResults = await Promise.all(remotes.map(async (entry) => {
     try {
       const report = await serverRequest<UsageReport>(
@@ -391,7 +391,7 @@ export async function aggregateUsageReport(
 
 export async function listAllDeviceAccounts(
   localEndpoint: ServerEndpoint,
-  registry: DeviceEndpointRegistry | null,
+  registry: DeviceEndpointRegistry,
   localDevice: { name: string; platform: string },
 ): Promise<DeviceAccountSnapshotResult[]> {
   const results: DeviceAccountSnapshotResult[] = [];
@@ -418,7 +418,7 @@ export async function listAllDeviceAccounts(
     });
   }
 
-  const remotes = (registry?.list() ?? []).filter(entry => entry.permission === 'allow');
+  const remotes = registry.list().filter(entry => entry.permission === 'allow');
   const remoteResults = await Promise.all(remotes.map(async (entry): Promise<DeviceAccountSnapshotResult> => {
     try {
       const snapshot = await serverRequest<AccountSnapshot>(
@@ -455,7 +455,7 @@ export async function listAllDeviceAccounts(
 
 export async function requestForDevice<T>(
   localEndpoint: ServerEndpoint,
-  registry: DeviceEndpointRegistry | null,
+  registry: DeviceEndpointRegistry,
   request: z.infer<typeof desktopRequestSchema>,
 ): Promise<T> {
   const requestedDeviceId = request.deviceId;

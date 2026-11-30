@@ -18,7 +18,7 @@ Echora 是基于 Electron 的本地 AI Agent 工作台，通过独立常驻的�
 
 ### 统一看板（Board）
 
-将任务列表/看板、隔离 Worktree、本地 Diff 审查、GitHub PR/Issue 与定时自动化收拢为统一面板；右侧详情台提供概览、代码变更、并行执行与时间线，并支持项目/设备智能聚焦。
+将三列任务队列（底层基于五态生命周期模型）、自动同步的 GitHub Issue/PR、单页滚动任务详情抽屉（含可折叠 Diff 审查）以及可按需深链接打开的隔离 Worktree 与定时自动化覆盖视图收拢为统一面板，并支持项目/设备筛选。
 
 ### Custom 页面（插件、技能、MCP 与模板）
 
@@ -36,7 +36,7 @@ Echora 是基于 Electron 的本地 AI Agent 工作台，通过独立常驻的�
 
 - **独立常驻 Server 与多端恢复**：基于 Fastify + SQLite 的本地控制面，提供顺序任务队列、SSE 游标重放、全文搜索（FTS5）、图片输入（最多 8 张 PNG/JPEG/WebP/GIF）与重启恢复；支持 CLI 与桌面端协同接入。
 - **三栏 Electron 桌面工作台**：浅色 / 深色 / 跟随系统主题；左侧管理项目、自建分区、置顶、普通对话、最近活动与归档；中栏展示流式 Markdown / KaTeX / 代码高亮及可折叠思考与工具活动块；右侧提供多标签工作区（文件、Git 变更、真实交互式终端 `node-pty` + `xterm.js`、独立侧边聊天、内置浏览器与图片查看器）。
-- **统一看板（Board）**：看板/列表、代码审查、工作树与定时自动化四个透镜共享同一套生命周期模型；任务、草稿、隔离 Worktree、GitHub Issue/PR 与定时运行产物以工作项卡片聚合，支持五列生命周期、详情审查台、项目/设备筛选与 SQLite 持久化。
+- **统一看板（Board）**：以三列任务队列（`待执行队列` / `执行中` / `已完成`，底层由五态生命周期模型驱动）聚合会话任务、本地草稿、自动同步的 GitHub Issue/PR 与定时运行产物；支持单页滚动详情抽屉（含可折叠 Diff 审查）、深链接打开的工作树与定时任务覆盖视图、项目/设备筛选与 SQLite 持久化。
 - **GitHub 代码审查**：直连 GitHub REST/GraphQL API 与 `0600` 独立凭据（支持 PAT、企业版域名、`gh CLI` 导入与 `auto` 回退），内置 ETag 条件缓存与 CI 运行态 15 秒加速轮询；支持 `Issue → Session → PR` 生命周期绑定、会话环境栏、详情内 `Ask` 侧边问答，以及用户显式触发的 Merge、Review、评论与 Resolve 操作。
 - **图片应用内预览与非破坏标注**：统一查看消息附件、`@` 图片引用、工作区图片与浏览器截图；支持 5%–800% 缩放平移、矢量标注（选择/画笔/文本/8 种形状/橡皮擦）、图钉评论与导出；原图与可编辑矢量图层/评论基于 SQLite 非破坏持久化，重开会话或标签后可继续编辑。
 - **内置浏览器与 Agent CDP 控制**：基于 Electron `WebContentsView` 的多标签浏览器，右侧工作区与左侧独立「浏览器」页实时共享实例；支持模型输出网址内联预览与全屏跳转、下载管理、macOS 本机一键直读 Chrome/Edge/Brave/Arc Cookie 及 [Chrome 桥接扩展](extensions/chrome-cookie-bridge/README.md)/文件导入；内置 `browser` 工具通过 CDP 1.3 让 Agent 操控页面、读取 DOM/无障碍树与截图。
@@ -107,7 +107,7 @@ npm run desktop
 构建完成后可用 `npm run desktop:start` 直接启动。如果 npm 禁用了安装脚本，先执行 `node node_modules/electron/install.js` 下载 Electron 运行时，再执行 `node scripts/prepare-native-runtime.mjs` 准备交互终端（`node-pty`）原生依赖。
 
 - 常用快捷键：`⌘/Ctrl+N` 新建会话、`⌘/Ctrl+B` 打开看板、`⌘/Ctrl+K` 搜索会话、`⌘/Ctrl+P` 搜索文件、`⌘/Ctrl+O` 添加项目、`⌘/Ctrl+,` 打开设置、`⌥⌘U` 切换任务动态。
-- 左侧图标栏提供 **首页、看板、插件（Custom）、文件、浏览器** 与底部 **设置** 入口；看板内再切换看板/列表、代码审查、工作树与定时任务透镜。
+- 左侧图标栏提供 **首页、看板、插件（Custom）、文件、浏览器** 与底部 **设置** 入口；看板默认展示三列任务队列与自动同步的 GitHub 工作项，并支持深链接打开工作树与定时任务覆盖视图。
 - 完整操作说明、环境变量与测试验证见 [Electron 桌面使用说明](docs/desktop.md)。
 
 ## CLI 聊天与会话恢复

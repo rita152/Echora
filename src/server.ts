@@ -354,14 +354,11 @@ export async function createServer(options: ServerOptions) {
         clientId: context.clientId,
       }, args);
     }
-    if (tool === 'worktree_worker') {
-      return worktrees.handleWorkerToolCall({
-        callerSessionId: context.sessionId,
-        callerSessionKind: context.sessionKind,
-        clientId: context.clientId,
-      }, args);
-    }
-    throw new HttpError(400, `Unknown built-in tool: ${tool}`);
+    return worktrees.handleWorkerToolCall({
+      callerSessionId: context.sessionId,
+      callerSessionKind: context.sessionKind,
+      clientId: context.clientId,
+    }, args);
   });
 
   app.addHook('onRequest', async (request) => {
@@ -1716,21 +1713,11 @@ export async function createServer(options: ServerOptions) {
       deleteBranch: booleanQueryFlag.optional(),
       forceWorktree: booleanQueryFlag.optional(),
     }).strict().parse(request.query);
-    const body = request.body && typeof request.body === 'object'
-      ? z.object({
-          mode: z.enum(['archive', 'delete']).optional(),
-          removeWorktree: z.boolean().optional(),
-          deleteBranch: z.boolean().optional(),
-          forceWorktree: z.boolean().optional(),
-        }).strict().parse(request.body)
-      : {};
-    const flag = (q: string | undefined, b: boolean | undefined) =>
-      b ?? parseBooleanFlag(q);
     return board.deleteItem(request.params.id, {
-      mode: body.mode ?? query.mode ?? 'delete',
-      removeWorktree: flag(query.removeWorktree, body.removeWorktree),
-      deleteBranch: flag(query.deleteBranch, body.deleteBranch),
-      forceWorktree: flag(query.forceWorktree, body.forceWorktree),
+      mode: query.mode ?? 'delete',
+      removeWorktree: parseBooleanFlag(query.removeWorktree),
+      deleteBranch: parseBooleanFlag(query.deleteBranch),
+      forceWorktree: parseBooleanFlag(query.forceWorktree),
     });
   });
 

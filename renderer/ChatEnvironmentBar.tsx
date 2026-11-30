@@ -370,8 +370,14 @@ export function EnvironmentPanel({
       return;
     }
     const [repo, branches] = await Promise.all([
-      window.echora.projectRepository(activeCwd).catch(() => null),
-      window.echora.projectBranchContext(activeCwd).catch(() => null),
+      window.echora.projectRepository(activeCwd).catch((cause) => {
+        console.warn('[echora] Failed to load project repository metadata:', cause);
+        return null;
+      }),
+      window.echora.projectBranchContext(activeCwd).catch((cause) => {
+        console.warn('[echora] Failed to load project branch context:', cause);
+        return null;
+      }),
     ]);
     setRepoFallback(repo);
     setBranchInfo(branches);
@@ -382,7 +388,8 @@ export function EnvironmentPanel({
     try {
       const list = await window.echora.listLocalServers();
       setLocalServers(list);
-    } catch {
+    } catch (cause) {
+      console.warn('[echora] Failed to list local servers:', cause);
       setLocalServers([]);
     } finally {
       setServersRefreshing(false);
@@ -399,7 +406,9 @@ export function EnvironmentPanel({
     void loadLocalServers();
     void window.echora.listExternalEditors().then(list => {
       setEditors(list);
-    }).catch(() => {});
+    }).catch((cause) => {
+      console.warn('[echora] Failed to list external editors:', cause);
+    });
   }, [open, loadGitMeta, loadLocalServers]);
 
   useEffect(() => {

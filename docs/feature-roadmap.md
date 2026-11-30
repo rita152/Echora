@@ -1,4 +1,4 @@
-# agent-desktop 功能计划
+# Echora 功能计划
 
 构建基于 Electron 的 AI agent 桌面工作台，支持手机操控、本地与多设备运行、worktree 并行开发，统一管理会话、后台任务、浏览器与 GitHub 开发流程。
 

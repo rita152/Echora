@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { isAbsolute } from 'node:path';
-import { promptWithReferences, readStoredPrompt, type FileReference } from './conversation.js';
+import { promptWithReferences, readStoredPrompt } from './conversation.js';
 import { deriveBoardLifecycle } from './board-rules.js';
 import {
   formatBoardGitHubSourceKey,
@@ -1108,7 +1108,7 @@ export class BoardService {
     const decodedPrompt = readStoredPrompt(basePrompt);
     const references = decodedPrompt.references.length > 0
       ? decodedPrompt.references
-      : ((config.references as FileReference[] | undefined) ?? []);
+      : (config.references ?? []);
     const encodedPrompt = promptWithReferences(decodedPrompt.text, references);
     const fullPrompt = [modeInstruction, permissionInstruction, goalInstruction, encodedPrompt]
       .filter(Boolean)

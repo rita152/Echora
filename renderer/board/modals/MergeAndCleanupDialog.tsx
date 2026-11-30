@@ -63,7 +63,9 @@ export function MergeAndCleanupDialog({
         else if (snap.branches.some(b => b.name === 'master')) setLocalTargetBranch('master');
         else if (snap.branches[0]?.name) setLocalTargetBranch(snap.branches[0].name);
       }
-    }).catch(() => {});
+    }).catch((cause) => {
+      console.warn('[echora] Failed to load git refs for merge dialog:', cause);
+    });
   }, [effectiveDeviceId, effectiveRepoPath, effectiveWorktreePath, item?.githubLink?.prBaseRef]);
 
   async function executeMergeAndCleanup() {

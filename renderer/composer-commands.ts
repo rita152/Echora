@@ -221,7 +221,9 @@ export function useSlashCommandCatalog(options: {
         commandCatalogCache.set(cacheKey, result);
         setCatalog(result);
       })
-      .catch(() => {})
+      .catch((cause) => {
+        if (!disposed) console.warn('[echora] Failed to load slash command catalog:', cause);
+      })
       .finally(() => {
         if (!disposed) setLoading(false);
       });

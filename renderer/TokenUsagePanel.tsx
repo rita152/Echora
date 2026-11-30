@@ -466,7 +466,7 @@ export function TokenUsagePanel({
                         <tr key={row.agentRole}>
                           <td>
                             <div className="usage-model-cell">
-                              <span className="usage-model-name">{ROLE_LABELS[row.agentRole] ?? row.agentRole}</span>
+                              <span className="usage-model-name">{ROLE_LABELS[row.agentRole]}</span>
                               <div className="usage-share-track" aria-hidden="true">
                                 <div className="usage-share-fill" style={{ width: `${share}%` }} />
                               </div>
@@ -562,7 +562,7 @@ export function TokenUsagePanel({
                         <td>
                           <div className="usage-tags">
                             {row.roles.map(role => (
-                              <span key={role} className="account-chip">{ROLE_LABELS[role] ?? role}</span>
+                              <span key={role} className="account-chip">{ROLE_LABELS[role]}</span>
                             ))}
                             {row.devices.map(dev => (
                               <span key={dev} className="account-chip">{dev}</span>
@@ -612,7 +612,7 @@ export function TokenUsagePanel({
                       <td>
                         <div className="usage-tags">
                           {row.roles.map(role => (
-                            <span key={role} className="account-chip">{ROLE_LABELS[role] ?? role}</span>
+                            <span key={role} className="account-chip">{ROLE_LABELS[role]}</span>
                           ))}
                           {row.clientIds.map(cid => (
                             <span key={cid} className="account-chip">

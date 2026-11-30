@@ -72,7 +72,6 @@ interface SourceInfoLike {
 
 interface ExtensionCommandSnapshot {
   name: string;
-  invocationName?: string;
   description?: string;
   argumentHint?: string;
   sourceInfo?: SourceInfoLike;
@@ -155,7 +154,7 @@ export function buildSlashCommandCatalog(
 
   const extensionCommands = input.extensionCommands ?? [];
   for (const command of extensionCommands) {
-    const rawName = (command.invocationName || command.name).trim().replace(/^\/+/, '');
+    const rawName = command.name.trim().replace(/^\/+/, '');
     if (!rawName) continue;
     const invocation = `/${rawName}`;
     if (seenInvocations.has(invocation.toLowerCase())) continue;
@@ -265,7 +264,6 @@ export async function discoverSlashCommands(options: {
     for (const [name, command] of extension.commands.entries()) {
       extensionCommands.push({
         name: command.name || name,
-        invocationName: command.name || name,
         description: command.description,
         sourceInfo: command.sourceInfo,
         extensionPath: extension.path,

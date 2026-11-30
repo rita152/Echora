@@ -297,8 +297,8 @@ export function CustomPage({
       if (list.length > 0 && !list.some((d) => d.id === selectedDeviceId)) {
         setSelectedDeviceId('local');
       }
-    } catch {
-      // Fall back silently to local device when listDevices is unavailable
+    } catch (cause) {
+      console.warn('[echora] Failed to list devices, falling back to local device:', cause);
     }
   }, [selectedDeviceId]);
 
@@ -864,13 +864,7 @@ export function CustomPage({
 
   async function pickLocalPath(kind: 'file' | 'directory' | 'any', title: string): Promise<string | null> {
     if (selectedDeviceId !== 'local') return null;
-    if (window.echora.chooseLocalPath) {
-      return window.echora.chooseLocalPath({ kind, title });
-    }
-    if (kind === 'directory' || kind === 'any') {
-      return window.echora.chooseDirectory();
-    }
-    return null;
+    return window.echora.chooseLocalPath({ kind, title });
   }
 
   function openPrimaryCreateAction() {

@@ -218,18 +218,14 @@ async function readChromeKeychainPassword(service: string, account: string): Pro
 }
 
 function chromeExpiresUtcToUnixSeconds(
-  expiresUtc: string | number | bigint | null | undefined,
+  expiresUtc: string | null | undefined,
   isPersistent: number | null | undefined,
 ): number | undefined {
   if (isPersistent === 0) return undefined;
   if (expiresUtc === null || expiresUtc === undefined) return undefined;
   let microseconds: bigint;
   try {
-    microseconds = typeof expiresUtc === 'bigint'
-      ? expiresUtc
-      : typeof expiresUtc === 'string'
-        ? BigInt(expiresUtc.trim())
-        : BigInt(Math.trunc(expiresUtc));
+    microseconds = BigInt(expiresUtc.trim());
   } catch {
     return undefined;
   }

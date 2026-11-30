@@ -399,7 +399,7 @@ export interface DesktopBridge {
   copyImage(input: ImageExportPayload): Promise<void>;
   chooseDirectory(): Promise<string | null>;
   chooseDirectories(): Promise<string[]>;
-  chooseLocalPath?(options?: { title?: string; kind?: 'file' | 'directory' | 'any' }): Promise<string | null>;
+  chooseLocalPath(options?: { title?: string; kind?: 'file' | 'directory' | 'any' }): Promise<string | null>;
   prepareProjectSources(input: PrepareProjectSourcesInput): Promise<PreparedProjectSources>;
   projectRepository(path: string): Promise<ProjectRepository | null>;
   projectBranchContext(path: string): Promise<ProjectBranchContext | null>;
@@ -411,7 +411,7 @@ export interface DesktopBridge {
   prepareTaskWorkspace(
     path: string,
     environment: 'local' | 'worktree',
-    baseRefOrOptions?: string | TaskWorkspaceOptions,
+    options?: TaskWorkspaceOptions,
   ): Promise<TaskWorkspace>;
   listDevices(): Promise<RemoteDeviceSummary[]>;
   registerDevice(input: RegisterRemoteDeviceInput): Promise<RemoteDeviceSummary>;

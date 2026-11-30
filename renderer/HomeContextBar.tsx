@@ -67,7 +67,7 @@ type HomeContextBarProps = {
 };
 
 function samePosition(left: MenuPosition | null, right: MenuPosition): boolean {
-  return left?.left === right.left && left?.top === right.top && left?.origin === right.origin;
+  return left?.left === right.left && left.top === right.top && left.origin === right.origin;
 }
 
 function clamp(value: number, minimum: number, maximum: number): number {

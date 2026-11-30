@@ -220,8 +220,14 @@ export function BoardPage({
       if (repoPathsKey) params.set('repoPaths', repoPathsKey);
       const [snapshotList, devList, wtList] = await Promise.all([
         window.echora.request<BoardItemSnapshot[]>('GET', `/board/snapshot?${params.toString()}`),
-        window.echora.listDevices().catch(() => []),
-        window.echora.listAllWorktrees(repoPaths).catch(() => []),
+        window.echora.listDevices().catch((cause) => {
+          console.warn('[echora] Failed to load devices for board snapshot:', cause);
+          return [];
+        }),
+        window.echora.listAllWorktrees(repoPaths).catch((cause) => {
+          console.warn('[echora] Failed to load worktrees for board snapshot:', cause);
+          return [];
+        }),
       ]);
       if (requestId !== snapshotRequestRef.current) return snapshotList;
       setItems(snapshotList);

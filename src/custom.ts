@@ -1028,7 +1028,8 @@ export class CustomResourceService {
     const servers: CustomMcpServerItem[] = [];
     for (const item of merged.values()) {
       const enabled = item.raw.enabled !== false;
-      const isHttp = typeof item.raw.url === 'string' && item.raw.url.length > 0;
+      const rawUrl = typeof item.raw.url === 'string' && item.raw.url.length > 0 ? item.raw.url : null;
+      const isHttp = rawUrl !== null;
       const transport: CustomMcpTransport = isHttp ? 'http' : 'stdio';
       const exposure: CustomMcpExposure = VALID_MCP_EXPOSURES.has(item.raw.exposure as CustomMcpExposure)
         ? (item.raw.exposure as CustomMcpExposure)
@@ -1057,7 +1058,7 @@ export class CustomResourceService {
         args: !isHttp && Array.isArray(item.raw.args) ? item.raw.args.map(String) : [],
         cwd: !isHttp && typeof item.raw.cwd === 'string' ? item.raw.cwd : null,
         env: !isHttp ? maskKeyValueMap(isRecord(item.raw.env) ? item.raw.env as Record<string, string> : undefined) : [],
-        url: isHttp && typeof item.raw.url === 'string' ? item.raw.url : null,
+        url: rawUrl,
         headers: isHttp ? maskKeyValueMap(isRecord(item.raw.headers) ? item.raw.headers as Record<string, string> : undefined) : [],
         configPath: item.configPath,
         status,
@@ -1680,7 +1681,7 @@ export class CustomResourceService {
       const tools: CustomMcpToolInfo[] = rawTools.map((tool) => ({
         name: tool.name,
         description: tool.description ?? '',
-        ...(isRecord(tool.inputSchema) ? { inputSchema: tool.inputSchema as Record<string, unknown> } : {}),
+        ...(isRecord(tool.inputSchema) ? { inputSchema: tool.inputSchema } : {}),
       }));
 
       result = {

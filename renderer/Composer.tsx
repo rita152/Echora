@@ -351,7 +351,7 @@ function ComposerEditor({
   }, [showCommandMenu, modelSubmenuOpen, slashQuery, commandCatalog.commands]);
 
   const skillSuggestions = useMemo(() => {
-    if (!showSkillMenu || dollarSkillQuery === null) return [];
+    if (!showSkillMenu) return [];
     return filterSkills(commandCatalog.skills, dollarSkillQuery);
   }, [showSkillMenu, dollarSkillQuery, commandCatalog.skills]);
 
@@ -395,8 +395,11 @@ function ComposerEditor({
       .then((list) => {
         if (!disposed) setWorktrees(list);
       })
-      .catch(() => {
-        if (!disposed) setWorktrees([]);
+      .catch((cause) => {
+        if (!disposed) {
+          console.warn('[echora] Failed to load workspace worktrees:', cause);
+          setWorktrees([]);
+        }
       });
     return () => {
       disposed = true;
@@ -502,7 +505,9 @@ function ComposerEditor({
             images: nextImages,
           }));
         }
-      }).catch(() => undefined);
+      }).catch((cause) => {
+        console.warn('[echora] Failed to fit updated image asset for composer draft:', cause);
+      });
     });
   }, [draftKey]);
 
@@ -633,7 +638,10 @@ function ComposerEditor({
           comments: [],
           metadata,
           deviceId: device.id,
-        }).catch(() => null);
+        }).catch((cause) => {
+          console.warn('[echora] Failed to persist mentioned image asset:', cause);
+          return null;
+        });
         if (selection !== mentionSelection.current) return;
         const effectiveComposite = persisted && persisted.annotations.length > 0
           ? await fitImageForComposer(persisted.compositeDataUrl)
@@ -1244,7 +1252,7 @@ function ComposerEditor({
                   )}
                 </div>
               )}
-              {parsedMention?.lineStart !== undefined && (
+              {parsedMention.lineStart !== undefined && (
                 <div className="workspace-picker-range-banner">
                   <Code2 size={13} aria-hidden="true" />
                   <span>
@@ -1283,7 +1291,7 @@ function ComposerEditor({
                           <span className="workspace-picker-name truncate">{name}</span>
                           {parent && parent !== directory && <small className="truncate">{parent}</small>}
                         </span>
-                        {parsedMention?.lineStart !== undefined && canPickLines && (
+                        {parsedMention.lineStart !== undefined && canPickLines && (
                           <span className="workspace-picker-trailing-meta">
                             L{parsedMention.lineStart}{parsedMention.lineEnd && parsedMention.lineEnd !== parsedMention.lineStart ? `–${parsedMention.lineEnd}` : ''}
                           </span>
@@ -1304,8 +1312,8 @@ function ComposerEditor({
                             event.stopPropagation();
                             void openRangeEditorForPath(entry.path, {
                               mode: 'new',
-                              initialStart: parsedMention?.lineStart,
-                              initialEnd: parsedMention?.lineEnd,
+                              initialStart: parsedMention.lineStart,
+                              initialEnd: parsedMention.lineEnd,
                             });
                           }}
                         >
@@ -1399,7 +1407,7 @@ function ComposerEditor({
                     {modelSubmenuOptions.map((item, index) => {
                       const active = index === activeIndex;
                       const current = model.picker.selection.model?.provider === item.provider
-                        && model.picker.selection.model?.modelId === item.modelId;
+                        && model.picker.selection.model.modelId === item.modelId;
                       return (
                         <button
                           key={`${item.provider}/${item.modelId}`}

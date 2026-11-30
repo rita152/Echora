@@ -1408,7 +1408,7 @@ else {
     startupConnection = connectDesktopServer();
     void startupConnection.catch(() => {});
     void desktopIdentity().catch(() => {});
-    void loadPersistedRemoteDevices().catch(() => {});
+    void loadPersistedRemoteDevices();
     browserAgentBridge = new BrowserAgentBridge(
       ensureBrowserCdpController(),
       join(dataDir, 'browser-bridge.json'),

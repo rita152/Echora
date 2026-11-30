@@ -212,7 +212,7 @@ export function TaskDetailDrawer({
           deviceId,
         );
         setDiffPatch(result.diff);
-      } else if (hasPrDiff && ghNumber !== null) {
+      } else if (hasPrDiff) {
         const result = await window.echora.getPullRequestDiff(repoCwd, ghNumber);
         setDiffPatch(result.patch);
         setDiffTruncated(result.truncated);

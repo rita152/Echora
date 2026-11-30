@@ -957,7 +957,7 @@ export class SchedulerService {
       const message = errorMessage(error);
       const finishedAt = new Date().toISOString();
       logs.push(logEntry(`Scheduled run failed before execution: ${message}`, 'error'));
-      const failedRun: ScheduledTaskRunRecord = {
+      const failedRun: ScheduledTaskRunRecord & { status: 'failed' } = {
         ...run,
         status: 'failed',
         finishedAt,
@@ -1015,14 +1015,14 @@ export class SchedulerService {
         status === 'completed' ? 'info' : 'error',
       ),
     ];
-    const finishedRun: ScheduledTaskRunRecord = {
+    const finishedRun = {
       ...run,
       status,
       finishedAt,
       error: task.error,
       summary,
       logs: nextLogs,
-    };
+    } satisfies ScheduledTaskRunRecord;
     this.store.updateScheduledTaskRun(finishedRun);
 
     const schedule = this.store.getScheduledTask(run.scheduleId);
@@ -1045,9 +1045,8 @@ export class SchedulerService {
 
   private publishNotification(
     schedule: ScheduledTaskRecord,
-    run: ScheduledTaskRunRecord,
+    run: ScheduledTaskRunRecord & { status: Exclude<ScheduledRunStatus, 'running'> },
   ): void {
-    const status = run.status === 'running' ? 'failed' : run.status;
     const notification: ScheduledNotificationRecord = {
       id: randomUUID(),
       scheduleId: schedule.id,
@@ -1056,7 +1055,7 @@ export class SchedulerService {
       mode: schedule.mode,
       sessionId: run.sessionId,
       taskId: run.taskId,
-      status,
+      status: run.status,
       summary: run.summary,
       error: run.error,
       deviceId: schedule.deviceId,
@@ -1108,9 +1107,7 @@ export class SchedulerService {
             : null,
           prompt,
           rule: rawArgs.rule as ScheduleRule | undefined,
-          naturalLanguage: typeof rawArgs.schedule === 'string'
-            ? rawArgs.schedule
-            : (typeof rawArgs.naturalLanguage === 'string' ? rawArgs.naturalLanguage : null),
+          naturalLanguage: typeof rawArgs.schedule === 'string' ? rawArgs.schedule : null,
           timezone: typeof rawArgs.timezone === 'string' ? rawArgs.timezone : undefined,
           status: rawArgs.paused === true ? 'paused' : 'active',
         }, caller);
@@ -1165,9 +1162,7 @@ export class SchedulerService {
               ? rawArgs.thinkingLevel as PiThinkingLevel
               : undefined,
           rule: rawArgs.rule as ScheduleRule | undefined,
-          naturalLanguage: typeof rawArgs.schedule === 'string'
-            ? rawArgs.schedule
-            : (typeof rawArgs.naturalLanguage === 'string' ? rawArgs.naturalLanguage : undefined),
+          naturalLanguage: typeof rawArgs.schedule === 'string' ? rawArgs.schedule : undefined,
           timezone: typeof rawArgs.timezone === 'string' ? rawArgs.timezone : undefined,
         }, caller);
       }

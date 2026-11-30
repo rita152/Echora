@@ -47,8 +47,7 @@ let localDeviceMetadata: ImageDeviceMetadata = {
   mode: 'local',
 };
 
-export function setLocalDeviceDescriptor(device: DesktopBootstrap['device'] | null | undefined): void {
-  if (!device) return;
+export function setLocalDeviceDescriptor(device: DesktopBootstrap['device']): void {
   localDeviceMetadata = {
     id: device.id,
     name: device.name,
@@ -194,7 +193,7 @@ export async function persistImageAssetToServer(input: {
   comments: ImageComment[];
   metadata?: ImageSourceMetadata;
   deviceId?: string;
-}): Promise<ImageAssetDetail | null> {
+}): Promise<ImageAssetDetail> {
   const deviceId = input.deviceId ?? input.metadata?.device.id;
   if (input.id && clientAssetsById.has(input.id)) {
     try {

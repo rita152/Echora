@@ -67,7 +67,7 @@ curl -fsS "$ECHORA_URL/health"
 
 | 方法与路径 | 请求内容或查询 | 响应 |
 | --- | --- | --- |
-| `GET /health` | 无需 token | 运行状态、`apiVersion`（当前 `9`）、运行模式、`device` 信息、SDK 名称和版本 |
+| `GET /health` | 无需 token | 运行状态、`apiVersion`（当前 `10`）、运行模式、`device` 信息、SDK 名称和版本 |
 | `POST /sessions` | `{cwd, model?: {provider, modelId}, thinkingLevel?, explicitModel?, title?, kind?, parentSessionId?, projectId?, worktreeId?}` | `201`，SessionRecord |
 | `GET /sessions` | 无 | SessionRecord 数组 |
 | `GET /sessions/:id` | 无 | `{session, runtime, lastEventId}` |
@@ -239,7 +239,7 @@ curl -fsS "$ECHORA_URL/usage?clientId=api-example" \
 | `client-id` | 默认 CLI 客户端 UUID，重启后保持一致 |
 | `github-credentials.json` | 独立 GitHub API 凭据及传输/刷新偏好，权限 `0600`（不返回原始 token） |
 | `server.lock.sqlite` | 数据目录的进程独占锁；文件保留，锁在 server 退出时自动释放 |
-| `server.sqlite` 及 WAL 文件 | 会话索引、任务、事件、用量、`github_links`、`board_items`、`image_assets`/`session_task_images`、定时任务调度表与 Worktree/同步验证表（`user_version = 13`） |
+| `server.sqlite` 及 WAL 文件 | 会话索引、任务、事件、用量、`github_links`、`board_items`、`image_assets`/`session_task_images`、定时任务调度表与 Worktree/同步验证表（`user_version = 14`） |
 | `image-assets/<assetId>/` | 按资产 ID 隔离存放原图与合成图二进制文件，权限 `0600`（删除会话时清理独占目录） |
 | `sessions/<sessionId>/` | Pi JSONL 历史和 runtime.log |
 
@@ -282,7 +282,7 @@ Electron 主进程通过相同 Bearer API 访问本地 server，界面不直接�
 | `GET /sessions/:id/terminal` | 该会话的 TerminalRecord 数组 |
 | `POST /sessions/:id/terminal/:terminalId/stop` | 停止对应命令及进程树，返回当前 TerminalRecord |
 
-`GET /models` 返回 Pi 当前可用模型，`GET /sessions/search?q=` 按标题与路径搜索会话。桌面端使用的其余 v4 接口：
+`GET /models` 返回 Pi 当前可用模型，`GET /sessions/search?q=` 按标题与路径搜索会话。桌面端使用的其余工作区、图片资产、账号与 GitHub 接口：
 
 | 方法与路径 | 请求或响应 |
 | --- | --- |
@@ -293,6 +293,8 @@ Electron 主进程通过相同 Bearer API 访问本地 server，界面不直接�
 | `GET /workspace/summary?cwd=` | 创建会话前统计文件与目录数量 |
 | `PATCH /workspace/file` | `{cwd,path,content,expectedContent}`，创建会话前保存文本 |
 | `GET /sessions/:id/workspace/summary` | 会话工作区的文件与目录统计 |
+| `GET /workspace/worktrees?cwd=` / `GET /sessions/:id/workspace/worktrees` | 读取工作区或会话所属仓库的 Git worktree 列表（支持 `?deviceId=`） |
+| `GET /workspace/commands?cwd=` / `GET /sessions/:id/commands` | 读取工作区或会话可用的 Slash 命令、Skills、提示词模板与扩展命令（支持 `?worktree=&deviceId=`） |
 | `POST /images` / `PATCH /images/:id` | 创建或更新图片资产、标注与评论 |
 | `GET /images?lookupKey=&deviceId=` | 按稳定查找键读取图片资产 |
 | `GET /images/:id?deviceId=` / `GET /sessions/:id/images` | 读取图片资产或会话绑定列表 |
@@ -448,7 +450,7 @@ server 内置 `CustomResourceService`（`src/custom.ts`），按执行设备及 
 | `POST /custom/extensions/install` / `update` / `toggle` / `remove` | `{scope, source, cwd?}` / `{id, scope?, enabled?, cwd?}` | 安装（`npm:` / Git / 本地包或模块）、更新、启停（路径规则或包 `extensions: []`）与卸载 Pi 扩展 |
 | `GET /custom/templates/content` / `PATCH` / `POST /create` / `remove` | 提示词模板读写、新建与移除 | 管理全局与项目 `.pi/prompts` 模板文件 |
 
-## 统一看板 API（`apiVersion: 9`）
+## 统一看板 API（`apiVersion: 10`）
 
 看板工作项与五列生命周期由 `BoardService`（`src/board.ts`）聚合；`board_items` 通过外键关联本地会话、Worktree、GitHub link 与定时任务。
 
@@ -456,6 +458,8 @@ server 内置 `CustomResourceService`（`src/custom.ts`），按执行设备及 
 | --- | --- | --- |
 | `GET /board/snapshot` | `?projectId=&deviceId=&includeArchived=1&repoPaths=` | 聚合工作项、会话/任务、Worker 计数、Worktree 与 GitHub 生命周期 |
 | `GET /board/stream` | SSE | `board.item_updated` / `board.item_deleted` 实时事件 |
+| `POST /board/sync-github` | `{repos: [{cwd, projectId?}]}` | 同步指定仓库的 GitHub Issue/PR 到看板工作项，返回各仓库同步结果 |
+| `POST /board/queue/run-next` | `{projectId?, clientId?, cwd?}` | `202`，从待执行队列选取并派发下一项任务 |
 | `POST /board/items` | `{title, projectId?, notes?, priority?, draftConfig?, githubImport?, ...}` | `201`，创建工作项或从 GitHub Issue/PR 导入 |
 | `PATCH /board/items/:id` | 属性、列覆盖、置顶、审阅标记等 | 更新工作项；`markReviewed` 写入 `review_seen_at` |
 | `POST /board/items/reorder` | `{entries:[{id, sortOrder}]}` | 批量更新看板列内排序 |

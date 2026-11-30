@@ -270,8 +270,14 @@ export function App() {
       });
     const targetDevice = draftDeviceId === 'local' ? undefined : draftDeviceId;
     void Promise.all([
-      window.echora.request<WorktreeSummary[]>('POST', '/worktrees/list', { repoPaths: [draftProject.path] }, targetDevice).catch(() => []),
-      window.echora.request<WorktreeRefsSnapshot>('GET', `/worktrees/refs?${new URLSearchParams({ cwd: draftProject.path })}`, undefined, targetDevice).catch(() => null),
+      window.echora.request<WorktreeSummary[]>('POST', '/worktrees/list', { repoPaths: [draftProject.path] }, targetDevice).catch((cause) => {
+        if (!cancelled) console.warn('[echora] Failed to load draft project worktrees:', cause);
+        return [];
+      }),
+      window.echora.request<WorktreeRefsSnapshot>('GET', `/worktrees/refs?${new URLSearchParams({ cwd: draftProject.path })}`, undefined, targetDevice).catch((cause) => {
+        if (!cancelled) console.warn('[echora] Failed to load draft project git refs:', cause);
+        return null;
+      }),
     ]).then(([wts, refs]) => {
       if (cancelled) return;
       setDraftProjectWorktrees(wts);
@@ -283,7 +289,9 @@ export function App() {
   }, [draftProject?.path, draftProject?.hasSources, draftDeviceId]);
   useEffect(() => {
     if (!bootstrap) return;
-    void window.echora.listDevices().then(setDevices).catch(() => {});
+    void window.echora.listDevices().then(setDevices).catch((cause) => {
+      console.warn('[echora] Failed to load devices:', cause);
+    });
   }, [bootstrap, page]);
   useEffect(() => {
     setFilesPath(currentWorkingDirectory ? localStorage.getItem(`echora.files.path.${currentWorkingDirectory}`) : null);
@@ -409,7 +417,9 @@ export function App() {
         savedTasks => { if (sequence === sessionRefreshSequence.current) setTasks(savedTasks); },
         cause => { if (sequence === sessionRefreshSequence.current) setError(String(cause)); },
       );
-      void refreshSchedules().catch(() => {});
+      void refreshSchedules().catch((cause) => {
+        console.warn('[echora] Failed to refresh schedules on startup:', cause);
+      });
       const saved = await sessionRequest;
       if (sequence !== sessionRefreshSequence.current) return;
       knownSessionIds.current = new Set(saved.map(session => session.id));
@@ -525,18 +535,24 @@ export function App() {
             || event.type === 'schedule.run_completed'
             || event.type === 'schedule.run_failed'
           ) {
-            void refreshSessions().catch(() => {});
+            void refreshSessions().catch((cause) => {
+              console.warn('[echora] Failed to refresh sessions after schedule run event:', cause);
+            });
           } else if (event.type === 'schedule.notification') {
             const notification = event.data as ScheduledNotificationRecord;
             setScheduleNotifications(current => [notification, ...current.filter(item => item.id !== notification.id)].slice(0, 50));
             setActiveScheduleToast(notification);
-            void refreshSessions().catch(() => {});
+            void refreshSessions().catch((cause) => {
+              console.warn('[echora] Failed to refresh sessions after schedule notification:', cause);
+            });
           }
         },
         status => {
           if (status.state === 'disconnected' && active) {
             reconnectTimer = setTimeout(() => {
-              void refreshSchedules().catch(() => {});
+              void refreshSchedules().catch((cause) => {
+                console.warn('[echora] Failed to refresh schedules on reconnect:', cause);
+              });
               connect();
             }, 4000);
           }
@@ -708,7 +724,7 @@ export function App() {
               id: tab.tabId,
               title: tab.title || tab.url || '新标签页',
               url: tab.url,
-              sessionId: selectedId ?? null,
+              sessionId: selectedId,
             },
           ];
       return { tabs, activeId: tab.tabId };
@@ -729,7 +745,7 @@ export function App() {
         id: crypto.randomUUID(),
         title: url ?? '新标签页',
         url: url ?? null,
-        sessionId: selectedId ?? null,
+        sessionId: selectedId,
       };
       return { tabs: [...current.tabs, created], activeId: created.id };
     });
@@ -1593,7 +1609,9 @@ export function App() {
               onClick={() => {
                 const { id, sessionId } = activeScheduleToast;
                 setActiveScheduleToast(null);
-                void markScheduleNotificationRead(id).catch(() => {});
+                void markScheduleNotificationRead(id).catch((cause) => {
+                  console.warn('[echora] Failed to mark schedule notification read:', cause);
+                });
                 openSession(sessionId!);
               }}
             >
@@ -1605,7 +1623,9 @@ export function App() {
             onClick={() => {
               const target = activeScheduleToast;
               setActiveScheduleToast(null);
-              void markScheduleNotificationRead(target.id).catch(() => {});
+              void markScheduleNotificationRead(target.id).catch((cause) => {
+                console.warn('[echora] Failed to mark schedule notification read:', cause);
+              });
               openBoard({ lens: 'scheduled', scheduleId: target.scheduleId });
             }}
           >

@@ -189,11 +189,17 @@ export function WorktreesView({
         `/worktrees/refs?${new URLSearchParams({ cwd: selectedRepoRoot ?? selectedPath })}`,
         undefined,
         selectedDeviceId,
-      ).catch(() => null),
+      ).catch((cause) => {
+        console.warn('[echora] Failed to load worktree git refs:', cause);
+        return null;
+      }),
       window.echora.request<WorktreeSyncRecord[]>(
         'GET',
         `/worktrees/sync/records?${new URLSearchParams({ sourcePath: selectedPath, limit: '40' })}`,
-      ).catch(() => []),
+      ).catch((cause) => {
+        console.warn('[echora] Failed to load worktree sync records:', cause);
+        return [];
+      }),
     ]);
     setRefs(refRes);
     setSyncRecords(syncRes);
@@ -227,7 +233,8 @@ export function WorktreesView({
         `/sessions/${encodeURIComponent(workerParentId)}/workers`,
       );
       setWorkers(list);
-    } catch {
+    } catch (cause) {
+      console.warn('[echora] Failed to load parallel workers:', cause);
       setWorkers([]);
     }
   }, [workerParentId]);
