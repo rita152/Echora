@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createCliRenderState, renderEvent } from '../src/cli.js';
 import type { EventRecord, SessionRecord, TaskRecord } from '../src/domain.js';
 
 const cliPath = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
@@ -144,7 +145,7 @@ test('restored CLI follows a queued task cancelled while another task is active,
   const dir = await mkdtemp(join(tmpdir(), 'echora-cli-follow-'));
   const daemon = await fakeDaemon(dir, true);
   t.after(async () => { await daemon.close(); await rm(dir, { recursive: true, force: true }); });
-  const result = await runCli(dir, [...daemon.args, '--prompt', 'new prompt'], 6_000);
+  const result = await runCli(dir, [...daemon.args, '--prompt', 'new prompt']);
   assert.equal(result.timedOut, false, JSON.stringify(result));
   assert.equal(result.code, 0, JSON.stringify(result));
   assert.match(result.stdout, /\[aborted\]/);
@@ -183,4 +184,143 @@ test('status/list/stop explain and remove a stale server connection file', async
     assert.match(result.stderr, /Local server is not running.*stale connection file/);
     await assert.rejects(readFile(path), { code: 'ENOENT' });
   }
+});
+
+test('CLI --harness validates arguments and forwards harness on POST /sessions', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'echora-cli-harness-'));
+  const dataDir = join(dir, 'data');
+  const workspace = join(dir, 'workspace');
+  await mkdir(dataDir);
+  await mkdir(workspace);
+
+  const createdPayloads: Array<Record<string, unknown>> = [];
+  const session: SessionRecord = {
+    id: randomUUID(),
+    title: 'Codex CLI',
+    kind: 'orchestrator',
+    parentSessionId: null,
+    cwd: workspace,
+    harness: 'codex',
+    sessionFile: null,
+    model: null,
+    modelOverride: null,
+    thinkingLevel: 'medium',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  const task: TaskRecord = {
+    id: randomUUID(),
+    sessionId: session.id,
+    clientId: 'harness-cli',
+    kind: 'prompt',
+    text: 'hello',
+    status: 'completed',
+    error: null,
+    createdAt: session.createdAt,
+    finishedAt: session.createdAt,
+  };
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url!, 'http://127.0.0.1');
+    const json = (value: unknown) => { response.setHeader('content-type', 'application/json'); response.end(JSON.stringify(value)); };
+    if (request.method === 'GET' && url.pathname === '/sessions') return json([session]);
+    if (request.method === 'POST' && url.pathname === '/sessions') {
+      let body = '';
+      for await (const chunk of request) body += chunk;
+      createdPayloads.push(JSON.parse(body) as Record<string, unknown>);
+      response.statusCode = 201;
+      return json(session);
+    }
+    if (url.pathname === `/sessions/${session.id}`) return json({ session, lastEventId: 0 });
+    if (request.method === 'POST' && url.pathname === `/sessions/${session.id}/prompts`) return json(task);
+    if (url.pathname === `/sessions/${session.id}/events/stream`) {
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      const msgEvent: EventRecord = {
+        id: 1, sessionId: session.id, taskId: task.id, type: 'agent.message_end',
+        data: { harness: 'codex', role: 'assistant', text: 'Codex CLI reply' }, createdAt: session.createdAt,
+      };
+      const doneEvent: EventRecord = {
+        id: 2, sessionId: session.id, taskId: task.id, type: 'task.completed',
+        data: task, createdAt: session.createdAt,
+      };
+      response.write(`data: ${JSON.stringify(msgEvent)}\n\ndata: ${JSON.stringify(doneEvent)}\n\n`);
+      return;
+    }
+    response.statusCode = 404;
+    json({ error: 'Not found' });
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const endpoint = { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, token: 'test-token'.repeat(4), pid: process.pid };
+  await writeFile(join(dataDir, 'server.json'), JSON.stringify(endpoint));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  // Invalid --harness & --session + --harness fail with single-line errors
+  const badHarness = await runCli(dir, ['local', '--cwd', workspace, '--harness', 'invalid-agent', '--data-dir', dataDir]);
+  assert.notEqual(badHarness.code, 0);
+  assert.equal(badHarness.stderr.trim().split('\n').length, 1);
+  assert.match(badHarness.stderr, /Invalid --harness value/);
+
+  const sessionAndHarness = await runCli(dir, ['local', '--session', session.id, '--harness', 'codex', '--data-dir', dataDir]);
+  assert.notEqual(sessionAndHarness.code, 0);
+  assert.equal(sessionAndHarness.stderr.trim().split('\n').length, 1);
+  assert.match(sessionAndHarness.stderr, /saved harness/);
+
+  // Valid --harness codex forwards harness in POST /sessions and renders agent.* events
+  const ok = await runCli(dir, ['local', '--cwd', workspace, '--harness', 'codex', '--prompt', 'hello', '--data-dir', dataDir]);
+  assert.equal(ok.code, 0, `${ok.stdout}\n${ok.stderr}`);
+  assert.equal(createdPayloads.length, 1);
+  assert.equal(createdPayloads[0]?.harness, 'codex');
+  assert.match(ok.stdout, /Codex CLI reply/);
+  assert.match(ok.stdout, /\[completed\]/);
+});
+
+test('renderEvent handles delta and cumulative agent.* events alongside pi.* events without duplication', () => {
+  const chunks: string[] = [];
+  const origWrite = process.stdout.write.bind(process.stdout);
+  process.stdout.write = ((chunk: string | Uint8Array) => {
+    chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+    return true;
+  }) as typeof process.stdout.write;
+
+  try {
+    const state = createCliRenderState();
+    const base = { sessionId: 's-1', createdAt: '2026-12-02T00:00:00Z' };
+
+    // 1. Delta streaming + message_end flush
+    renderEvent({ ...base, id: 1, taskId: 't-1', type: 'agent.message_end', data: { role: 'user', text: 'hi' } }, state);
+    renderEvent({ ...base, id: 2, taskId: 't-1', type: 'agent.message_start', data: { role: 'assistant', text: '' } }, state);
+    renderEvent({ ...base, id: 3, taskId: 't-1', type: 'agent.message_update', data: { textDelta: 'Hel' } }, state);
+    renderEvent({ ...base, id: 4, taskId: 't-1', type: 'agent.message_update', data: { textDelta: 'lo!' } }, state);
+    renderEvent({ ...base, id: 5, taskId: 't-1', type: 'agent.message_end', data: { role: 'assistant', text: 'Hello!' } }, state);
+
+    // 2. Cumulative streaming
+    renderEvent({ ...base, id: 6, taskId: 't-2', type: 'agent.message_start', data: { role: 'assistant', text: '' } }, state);
+    renderEvent({ ...base, id: 7, taskId: 't-2', type: 'agent.message_update', data: { text: 'Cumul' } }, state);
+    renderEvent({ ...base, id: 8, taskId: 't-2', type: 'agent.message_update', data: { text: 'Cumulative' } }, state);
+    renderEvent({ ...base, id: 9, taskId: 't-2', type: 'agent.message_end', data: { role: 'assistant', text: 'Cumulative' } }, state);
+
+    // 3. Tool, plan, and interaction events
+    renderEvent({ ...base, id: 10, taskId: 't-2', type: 'agent.tool_execution_start', data: { toolName: 'bash', args: { cmd: 'ls' } } }, state);
+    renderEvent({ ...base, id: 11, taskId: 't-2', type: 'agent.tool_execution_update', data: { delta: 'src/\n' } }, state);
+    renderEvent({ ...base, id: 12, taskId: 't-2', type: 'agent.tool_execution_end', data: { result: { content: [{ type: 'text', text: 'done' }] }, patch: '--- a/x\n+++ b/x' } }, state);
+    renderEvent({ ...base, id: 13, taskId: 't-2', type: 'agent.plan_updated', data: { steps: [{ title: 'Inspect', status: 'completed' }, { title: 'Edit', status: 'in_progress' }] } }, state);
+    renderEvent({ ...base, id: 14, taskId: 't-2', type: 'agent.interaction_requested', data: { interactionId: 'int-1', kind: 'approval', title: 'Run test?', command: 'npm test' } }, state);
+    renderEvent({ ...base, id: 15, taskId: 't-2', type: 'agent.interaction_resolved', data: { interactionId: 'int-1', resolution: 'allowed' } }, state);
+  } finally {
+    process.stdout.write = origWrite;
+  }
+
+  const output = chunks.join('');
+  assert.match(output, /You: hi/);
+  assert.equal(output.match(/Hello!/g)?.length, 1);
+  assert.equal(output.match(/Cumulative/g)?.length, 1);
+  assert.match(output, /\[bash\] \{"cmd":"ls"\}/);
+  assert.match(output, /src\/\ndone\n/);
+  assert.match(output, /\+\+\+ b\/x/);
+  assert.match(output, /\[Plan\]\n- \[completed\] Inspect\n- \[in_progress\] Edit/);
+  assert.match(output, /\[interaction:approval\] Run test\? \(id=int-1\)\n  command: npm test/);
+  assert.match(output, /\[interaction:resolved\] int-1 \(allowed\)/);
 });

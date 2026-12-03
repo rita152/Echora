@@ -25,6 +25,7 @@ import {
   type BoardGitHubSyncSummary,
 } from './BoardSidebar.js';
 import {
+  buildBoardDispatchPayload,
   buildQueueReorderEntries,
   getItemGitHubRef,
   moveIdInQueue,
@@ -369,6 +370,10 @@ export function BoardPage({
   const findItemForReviewTarget = useCallback(
     (list: readonly BoardItemSnapshot[], target: NonNullable<BoardRouteTarget['reviewTarget']>) => {
       const targetKind: 'issue' | 'pull_request' = target.kind === 'pullRequest' ? 'pull_request' : 'issue';
+      const exactSource = list.find(
+        item => !item.archived && item.githubSource?.kind === targetKind && item.githubSource.number === target.number,
+      );
+      if (exactSource) return exactSource;
       return list.find(item => {
         if (item.archived) return false;
         const gh = getItemGitHubRef(item);
@@ -547,16 +552,15 @@ export function BoardPage({
         }
       }
 
-      await window.echora.dispatchBoardItem(targetItemId, {
-        clientId,
-        title: item.title,
-        ...(cwd ? { cwd } : {}),
-        projectId: resolvedProjectId,
-        // Leave prompt omitted for unedited GitHub items so backend synthesizes rich Issue/PR prompt
-        ...(explicitPrompt ? { prompt: explicitPrompt } : hasGitHubRef ? {} : { prompt: item.title }),
-        environment: item.draftConfig?.environment ?? 'local',
-        deviceId: 'local',
-      });
+      await window.echora.dispatchBoardItem(
+        targetItemId,
+        buildBoardDispatchPayload(item, {
+          clientId,
+          ...(cwd ? { cwd } : {}),
+          projectId: resolvedProjectId,
+          hasGitHubRef,
+        }),
+      );
       notify(`已交给 Agent：${item.title}`);
       await Promise.all([loadSnapshot(), onRefresh?.()]);
     } catch (cause) {
@@ -593,7 +597,7 @@ export function BoardPage({
 
   const handleUpdateItem = useCallback(async (
     id: string,
-    patch: { title?: string; notes?: string | null },
+    patch: { title?: string; notes?: string | null; draftConfig?: BoardItemRecord['draftConfig'] },
   ) => {
     if (id.startsWith('github-preview:')) return;
     try {

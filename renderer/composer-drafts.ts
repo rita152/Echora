@@ -1,5 +1,6 @@
 import { useCallback, useSyncExternalStore } from 'react';
-import type { ComposerImage, DraftFileReference } from './model.js';
+import { fileReferenceSchema } from '../src/domain.js';
+import type { ComposerImage, DraftFileReference, FileReference } from './model.js';
 
 interface DraftContent {
   text: string;
@@ -20,11 +21,94 @@ interface DraftSubmission extends DraftContent {
 }
 
 const emptyDraft: ComposerDraft = { text: '', references: [], images: [], revision: 0, pending: false };
+const COMPOSER_DRAFTS_STORAGE_KEY = 'echora.composerDrafts.v1';
+
+interface PersistedComposerDraft {
+  text: string;
+  references: FileReference[];
+}
+
+type DraftStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+
+function defaultDraftStorage(): DraftStorage | null {
+  try {
+    return typeof sessionStorage !== 'undefined' ? sessionStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function parsePersistedFileReference(value: unknown): FileReference | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const { image: _image, ...rest } = value as Record<string, unknown>;
+  const parsed = fileReferenceSchema.safeParse(rest);
+  return parsed.success ? parsed.data : null;
+}
+
+function stripTransientReferenceFields(reference: DraftFileReference): FileReference {
+  const { image: _image, ...rest } = reference;
+  return rest;
+}
 
 /** Unsent input belongs to its conversation or destination, including while its editor is unmounted. */
 export class ComposerDraftStore {
   private readonly drafts = new Map<string, ComposerDraft>();
   private readonly listeners = new Map<string, Set<() => void>>();
+  private readonly storage: DraftStorage | null;
+
+  constructor(storage: DraftStorage | null = defaultDraftStorage()) {
+    this.storage = storage;
+    this.hydrate();
+  }
+
+  private hydrate(): void {
+    if (!this.storage) return;
+    try {
+      const raw = this.storage.getItem(COMPOSER_DRAFTS_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as unknown;
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return;
+      for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof value !== 'object' || value === null) continue;
+        const entry = value as Record<string, unknown>;
+        const text = typeof entry.text === 'string' ? entry.text : '';
+        const references = Array.isArray(entry.references)
+          ? entry.references
+              .map(parsePersistedFileReference)
+              .filter((ref): ref is FileReference => ref !== null)
+          : [];
+        if (text.length > 0 || references.length > 0) {
+          this.drafts.set(key, { text, references, images: [], revision: 0, pending: false });
+        }
+      }
+    } catch {
+      // Ignore storage read/parse errors so in-memory drafts continue working cleanly.
+    }
+  }
+
+  private syncStorage(): void {
+    if (!this.storage) return;
+    try {
+      const serialized: Record<string, PersistedComposerDraft> = {};
+      for (const [key, draft] of this.drafts.entries()) {
+        // Omit image-backed references from sessionStorage (consistent with draft.images)
+        // so base64 image payloads cannot exhaust storage quota for text drafts.
+        const references = draft.references
+          .filter(ref => ref.kind !== 'image' && ref.image === undefined)
+          .map(stripTransientReferenceFields);
+        if (draft.text.length > 0 || references.length > 0) {
+          serialized[key] = { text: draft.text, references };
+        }
+      }
+      if (Object.keys(serialized).length === 0) {
+        this.storage.removeItem(COMPOSER_DRAFTS_STORAGE_KEY);
+      } else {
+        this.storage.setItem(COMPOSER_DRAFTS_STORAGE_KEY, JSON.stringify(serialized));
+      }
+    } catch {
+      // Ignore quota/security storage errors.
+    }
+  }
 
   get(key: string): ComposerDraft {
     return this.drafts.get(key) ?? emptyDraft;
@@ -42,6 +126,7 @@ export class ComposerDraftStore {
 
   private publish(key: string, draft: ComposerDraft): void {
     this.drafts.set(key, draft);
+    this.syncStorage();
     for (const listener of this.listeners.get(key) ?? []) listener();
   }
 

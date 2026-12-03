@@ -7,18 +7,168 @@ export interface ModelSelection {
 
 export const thinkingLevelSchema = z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 export type PiThinkingLevel = z.infer<typeof thinkingLevelSchema>;
+export type ThinkingLevel = PiThinkingLevel | (string & {});
+export const thinkingLevelInputSchema = z.union([thinkingLevelSchema, z.string().trim().min(1).max(64)]);
+
+export const agentHarnessIdSchema = z.enum(['pi', 'codex', 'claude-code', 'antigravity']);
+export type AgentHarnessId = z.infer<typeof agentHarnessIdSchema>;
+
+export const harnessAuthStatusSchema = z.enum(['authenticated', 'unauthenticated', 'unknown', 'unavailable']);
+export type HarnessAuthStatus = z.infer<typeof harnessAuthStatusSchema>;
+
+export interface HarnessCapabilities {
+  streaming: boolean;
+  resume: boolean;
+  fork: boolean;
+  images: boolean;
+  embeddedResources: boolean;
+  reasoningEffort: boolean;
+  mcp: boolean;
+  subagents: boolean;
+  interactiveApprovals: boolean;
+  userInput: boolean;
+}
+
+export interface HarnessRateLimitWindow {
+  usedPercent: number;
+  windowDurationMins: number;
+  resetsAt: string | number | null;
+}
+
+export interface HarnessRateLimits {
+  limitId: string | null;
+  limitName: string | null;
+  primary: HarnessRateLimitWindow | null;
+  secondary: HarnessRateLimitWindow | null;
+  planType?: string | null;
+}
+
+export interface HarnessAccountSummary {
+  email?: string | null;
+  planType?: string | null;
+  authMethod?: string | null;
+  workspaceName?: string | null;
+}
+
+export interface HarnessLoginMethodGuide {
+  id: 'oauth' | 'device_code' | 'api_key' | 'cli';
+  label: string;
+  command?: string | null;
+  envVars?: string[];
+  description: string;
+}
+
+export interface HarnessLoginGuide {
+  methods: HarnessLoginMethodGuide[];
+  logoutCommand?: string | null;
+}
+
+export interface HarnessLoginResponse {
+  harness: AgentHarnessId;
+  status: 'started' | 'completed' | 'unsupported' | 'failed';
+  authUrl?: string | null;
+  deviceCode?: string | null;
+  instructions?: string | null;
+  message?: string | null;
+  command?: string | null;
+  guide?: HarnessLoginGuide;
+}
+
+export interface HarnessDescriptor {
+  id: AgentHarnessId;
+  displayName: string;
+  installed: boolean;
+  version: string | null;
+  executablePath: string | null;
+  authStatus: HarnessAuthStatus;
+  capabilities: HarnessCapabilities;
+  healthMessage?: string | null;
+  checkedAt: string;
+  account?: HarnessAccountSummary | null;
+  rateLimits?: HarnessRateLimits | null;
+  loginGuide?: HarnessLoginGuide | null;
+}
+
+export const agentToolCategorySchema = z.enum([
+  'read',
+  'edit',
+  'command',
+  'search',
+  'browser',
+  'mcp',
+  'subagent',
+  'other',
+]);
+export type AgentToolCategory = z.infer<typeof agentToolCategorySchema>;
+
+export const agentPlanStepSchema = z.object({
+  id: z.string().optional(),
+  title: z.string().min(1),
+  status: z.enum(['pending', 'in_progress', 'completed', 'failed', 'skipped', 'cancelled']),
+  detail: z.string().optional(),
+}).strict();
+export type AgentPlanStep = z.infer<typeof agentPlanStepSchema>;
+
+export const agentInteractionKindSchema = z.enum(['approval', 'user_input', 'elicitation']);
+export type AgentInteractionKind = z.infer<typeof agentInteractionKindSchema>;
+
+export const agentInteractionOptionSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  description: z.string().optional(),
+}).strict();
+export type AgentInteractionOption = z.infer<typeof agentInteractionOptionSchema>;
+
+export const agentInteractionQuestionSchema = z.object({
+  id: z.string().min(1),
+  prompt: z.string().min(1),
+  header: z.string().optional(),
+  options: z.array(agentInteractionOptionSchema).optional(),
+  multiSelect: z.boolean().optional(),
+  secret: z.boolean().optional(),
+  allowFreeText: z.boolean().optional(),
+  defaultValue: z.string().optional(),
+}).strict();
+export type AgentInteractionQuestion = z.infer<typeof agentInteractionQuestionSchema>;
+
+export const agentInteractionResponseSchema = z.object({
+  clientId: z.string().min(1).max(200).optional(),
+  decision: z.enum(['allow', 'allow_session', 'deny', 'cancel']).optional(),
+  answers: z.record(z.string().min(1).max(200), z.union([z.string(), z.array(z.string())])).optional(),
+  updatedInput: z.record(z.string(), z.unknown()).optional(),
+  reason: z.string().max(4000).optional(),
+  deviceId: z.string().min(1).max(200).optional(),
+}).strict().refine(
+  d => d.decision !== undefined || d.answers !== undefined || d.updatedInput !== undefined,
+  'Interaction response requires decision, answers, or updatedInput',
+);
+export type AgentInteractionResponse = z.infer<typeof agentInteractionResponseSchema>;
 
 export interface ModelOption extends ModelSelection {
   name: string;
+  displayName?: string;
+  harness?: AgentHarnessId;
   reasoning: boolean;
-  thinkingLevels: PiThinkingLevel[];
+  supportsReasoning?: boolean;
+  thinkingLevels: ThinkingLevel[];
+  effortLevels?: ThinkingLevel[];
+  defaultEffort?: ThinkingLevel | null;
   input: Array<'text' | 'image'>;
+  supportsImages?: boolean;
+  isDefault?: boolean;
+}
+
+export interface HarnessModelCatalogGroup {
+  models: ModelOption[];
+  defaultModel: (ModelSelection & { harness?: AgentHarnessId }) | null;
+  defaultThinkingLevel: ThinkingLevel;
 }
 
 export interface ModelCatalog {
   models: ModelOption[];
-  defaultModel: ModelSelection | null;
-  defaultThinkingLevel: PiThinkingLevel;
+  byHarness?: Partial<Record<AgentHarnessId, HarnessModelCatalogGroup>>;
+  defaultModel: (ModelSelection & { harness?: AgentHarnessId }) | null;
+  defaultThinkingLevel: ThinkingLevel;
 }
 
 /** Used by both the HTTP boundary and direct worker callers when a continue task has no text. */
@@ -33,9 +183,12 @@ export interface SessionRecord {
   sessionFile: string | null;
   model: ModelSelection | null;
   modelOverride: ModelSelection | null;
-  thinkingLevel: PiThinkingLevel | null;
+  thinkingLevel: ThinkingLevel | null;
   projectId?: string | null;
   worktreeId?: string | null;
+  harness?: AgentHarnessId;
+  externalSessionId?: string | null;
+  harnessConfig?: Record<string, unknown> | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -105,6 +258,7 @@ export interface UsageRecord extends UsageTotals {
   provider: string;
   model: string;
   createdAt: string;
+  harness?: AgentHarnessId;
   deviceId?: string;
   deviceName?: string;
   agentRole?: UsageAgentRole;
@@ -130,10 +284,15 @@ export interface UsageReportQuery {
   to?: string;
   deviceId?: string;
   agentRole?: UsageAgentRole;
+  harness?: AgentHarnessId;
 }
 
 export interface UsageTotalsWithRequests extends UsageTotals {
   requests: number;
+}
+
+export interface UsageHarnessBreakdown extends UsageTotalsWithRequests {
+  harness: AgentHarnessId;
 }
 
 export interface UsageRoleBreakdown extends UsageTotalsWithRequests {
@@ -174,6 +333,7 @@ export interface UsageDeviceFetchStatus {
 export interface UsageReport {
   totals: UsageTotalsWithRequests;
   byModel: UsageSummary[];
+  byHarness?: UsageHarnessBreakdown[];
   byRole: UsageRoleBreakdown[];
   byDevice: UsageDeviceBreakdown[];
   byClient: UsageClientBreakdown[];
@@ -685,6 +845,7 @@ export interface SlashCommandEntry {
   kind: SlashCommandKind;
   source: SlashCommandScope;
   sourceLabel: string;
+  harness?: AgentHarnessId;
   argumentHint?: string;
   filePath?: string;
   skillName?: string;
@@ -696,12 +857,14 @@ export interface SlashCommandSkill {
   filePath: string;
   source: SlashCommandScope;
   sourceLabel: string;
+  harness?: AgentHarnessId;
   disableModelInvocation?: boolean;
 }
 
 export interface SlashCommandCatalog {
   cwd: string;
   sessionId: string | null;
+  harness?: AgentHarnessId;
   commands: SlashCommandEntry[];
   skills: SlashCommandSkill[];
   diagnostics: Array<{ message: string; path?: string }>;
@@ -791,7 +954,8 @@ export interface ScheduledTaskRecord {
   workspaceMode: 'local' | 'worktree';
   worktreeBaseRef: string | null;
   model: ModelSelection | null;
-  thinkingLevel: PiThinkingLevel | null;
+  thinkingLevel: ThinkingLevel | null;
+  harness?: AgentHarnessId | null;
   prompt: string;
   rule: ScheduleRule;
   naturalLanguage: string | null;
@@ -907,6 +1071,7 @@ export interface WorktreeSessionLink {
   sessionId: string;
   title: string;
   kind: SessionRecord['kind'];
+  harness?: AgentHarnessId;
   parentSessionId: string | null;
   taskStatus: TaskStatus | null;
   taskTitle: string | null;
@@ -1108,6 +1273,9 @@ export interface RemoteDeviceSummary {
 export const customResourceScopeSchema = z.enum(['global', 'project']);
 export type CustomResourceScope = z.infer<typeof customResourceScopeSchema>;
 
+export const customHarnessScopeSchema = z.enum(['universal', 'pi', 'codex', 'claude-code', 'antigravity']);
+export type CustomHarnessScope = z.infer<typeof customHarnessScopeSchema>;
+
 export const customMcpExposureSchema = z.enum(['codemode', 'deferred', 'direct', 'hidden']);
 export type CustomMcpExposure = z.infer<typeof customMcpExposureSchema>;
 
@@ -1131,6 +1299,9 @@ export interface CustomSkillItem {
   filePath: string;
   baseDir: string;
   scope: CustomResourceScope;
+  harness?: CustomHarnessScope;
+  syncedHarnesses?: AgentHarnessId[];
+  symlinkTarget?: string | null;
   origin: 'auto' | 'local' | 'git' | 'package';
   source: string;
   enabled: boolean;
@@ -1166,6 +1337,10 @@ export interface CustomMcpToolInfo {
 export interface CustomMcpServerItem {
   name: string;
   scope: CustomResourceScope;
+  harness?: CustomHarnessScope;
+  syncedHarnesses?: AgentHarnessId[];
+  editable?: boolean;
+  removable?: boolean;
   hasProjectOverride: boolean;
   transport: CustomMcpTransport;
   enabled: boolean;
@@ -1192,6 +1367,7 @@ export interface CustomMcpServerItem {
 export interface CustomMcpTestResult {
   name: string;
   scope: CustomResourceScope;
+  harness?: CustomHarnessScope;
   status: Exclude<CustomMcpConnectionStatus, 'unknown' | 'disabled'>;
   latencyMs: number;
   serverName: string | null;
@@ -1220,8 +1396,10 @@ export interface CustomExtensionItem {
   description: string;
   path: string;
   source: string;
-  kind: 'npm' | 'git' | 'local' | 'auto';
+  kind: 'npm' | 'git' | 'local' | 'auto' | 'plugin' | 'hook' | 'rule';
   scope: CustomResourceScope;
+  harness?: CustomHarnessScope;
+  editable?: boolean;
   enabled: boolean;
   active: boolean;
   loadError: string | null;
@@ -1246,7 +1424,7 @@ export interface CustomPromptTemplateItem {
 }
 
 export interface CustomDiagnosticItem {
-  category: 'skills' | 'mcp' | 'extensions' | 'prompts';
+  category: 'skills' | 'mcp' | 'extensions' | 'prompts' | 'plugins' | 'hooks';
   message: string;
   path?: string;
 }
@@ -1327,13 +1505,13 @@ export const draftTaskConfigSchema = z.object({
   branchName: z.string().max(500).nullable().optional(),
   worktreePath: z.string().max(32_768).nullable().optional(),
   reusePath: z.string().max(32_768).nullable().optional(),
-  harness: z.string().max(100).nullable().optional(),
+  harness: agentHarnessIdSchema.nullable().optional(),
   model: z.object({
     provider: z.string().min(1).max(200),
     modelId: z.string().min(1).max(200),
   }).strict().nullable().optional(),
   modelLabel: z.string().max(200).nullable().optional(),
-  thinkingLevel: thinkingLevelSchema.nullable().optional(),
+  thinkingLevel: thinkingLevelInputSchema.nullable().optional(),
   fastMode: z.boolean().optional(),
   mode: z.enum(['default', 'plan', 'debug']).optional(),
   permission: z.enum(['full', 'workspace', 'read-only']).optional(),

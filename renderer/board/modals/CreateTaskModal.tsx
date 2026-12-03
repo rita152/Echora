@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, Play, Plus, X } from 'lucide-react';
-import type { BoardItemRecord } from '../../../desktop/contracts.js';
+import type { AgentHarnessId, BoardItemRecord } from '../../../desktop/contracts.js';
+import { useModelCatalog } from '../../composer-model.js';
+import { HARNESS_ORDER, harnessDisplayName, isAgentHarnessId } from '../../harness-ui-model.js';
 import { trapDialogTab } from '../../focus.js';
 import type { SidebarProject } from '../../sidebar-state.js';
 import '../board-views.css';
@@ -24,13 +26,25 @@ export function CreateTaskModal({
     ?? projects[0]?.id
     ?? null;
 
+  const { catalog } = useModelCatalog();
   const [projectId, setProjectId] = useState<string | null>(initialProject);
   const [title, setTitle] = useState('');
   const [notes, setNotes] = useState('');
+  const [harness, setHarness] = useState<AgentHarnessId>('pi');
+  const [selectedModelKey, setSelectedModelKey] = useState('');
   const [environment, setEnvironment] = useState<'local' | 'worktree'>('local');
   const [branchName, setBranchName] = useState('');
   const [submittingMode, setSubmittingMode] = useState<'queue' | 'dispatch' | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const harnessModels = useMemo(
+    () => catalog?.byHarness?.[harness]?.models ?? catalog?.models.filter((m) => (m.harness ?? 'pi') === harness) ?? [],
+    [catalog, harness],
+  );
+  const selectedModel = useMemo(
+    () => harnessModels.find((m) => `${m.provider}::${m.modelId}` === selectedModelKey) ?? null,
+    [harnessModels, selectedModelKey],
+  );
 
   const dialogRef = useRef<HTMLElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
@@ -68,9 +82,14 @@ export function CreateTaskModal({
       const promptText = cleanNotes
         ? `${cleanTitle}\n\n${cleanNotes}`
         : cleanTitle;
+      const modelSelection = selectedModel
+        ? { provider: selectedModel.provider, modelId: selectedModel.modelId }
+        : undefined;
       const draftConfig = {
         prompt: promptText,
         environment,
+        harness,
+        ...(modelSelection ? { model: modelSelection } : {}),
         ...(environment === 'worktree' && branchName.trim()
           ? { worktreeMode: 'create' as const, branchName: branchName.trim() }
           : {}),
@@ -96,6 +115,8 @@ export function CreateTaskModal({
         projectId,
         prompt: promptText,
         environment,
+        harness,
+        ...(modelSelection ? { model: modelSelection } : {}),
         ...(environment === 'worktree'
           ? {
               worktreeMode: 'create',
@@ -208,6 +229,48 @@ export function CreateTaskModal({
           <details className="ctm-advanced">
             <summary>高级选项</summary>
             <div className="ctm-advanced-body">
+              <label className="board-field">
+                <span>Agent 引擎</span>
+                <select
+                  aria-label="Agent 引擎"
+                  value={harness}
+                  disabled={submittingMode !== null}
+                  onChange={event => {
+                    const next = isAgentHarnessId(event.target.value) ? event.target.value : 'pi';
+                    setHarness(next);
+                    setSelectedModelKey('');
+                  }}
+                >
+                  {HARNESS_ORDER.map(id => (
+                    <option key={id} value={id}>
+                      {harnessDisplayName(id)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              {harnessModels.length > 0 ? (
+                <label className="board-field">
+                  <span>模型（可选）</span>
+                  <select
+                    aria-label="默认模型"
+                    value={selectedModelKey}
+                    disabled={submittingMode !== null}
+                    onChange={event => setSelectedModelKey(event.target.value)}
+                  >
+                    <option value="">引擎默认</option>
+                    {harnessModels.map(model => {
+                      const key = `${model.provider}::${model.modelId}`;
+                      return (
+                        <option key={key} value={key}>
+                          {model.displayName ?? model.name} ({model.provider})
+                        </option>
+                      );
+                    })}
+                  </select>
+                </label>
+              ) : null}
+
               <div className="board-segmented" role="radiogroup" aria-label="执行环境">
                 <button
                   type="button"

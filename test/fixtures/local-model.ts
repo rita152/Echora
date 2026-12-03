@@ -103,6 +103,7 @@ export async function startLocalModel() {
     baseUrl: `http://127.0.0.1:${port}/v1`,
     requests,
     enqueue(...values: ModelReply[]) { replies.push(...values); },
+    clearReplies() { replies.length = 0; },
     waitForRequests(count: number) {
       if (requests.length >= count) return Promise.resolve();
       return new Promise<void>((resolve, reject) => {

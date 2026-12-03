@@ -1,9 +1,18 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
-import { test } from 'node:test';
-import type { EventRecord } from '../src/domain.js';
+import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { promisify } from 'node:util';
+import type { EventRecord, ParallelWorkerSummary, TaskRecord } from '../src/domain.js';
 import { HttpError } from '../src/errors.js';
 import { SERVER_API_VERSION } from '../src/server-protocol.js';
+import { createServer as createAppServer } from '../src/server.js';
+import { DriverRegistry } from '../src/drivers/registry.js';
+import { PiSessionDriver } from '../src/pi-driver.js';
+import type { AgentSessionDriver, DriverCallbacks, DriverModelInfo, DriverReadyInfo, DriverRunResult, DriverSessionConfig } from '../src/agent-driver.js';
 import {
   aggregateUsageReport,
   desktopRequestSchema,
@@ -16,6 +25,11 @@ import {
   serverRequest,
 } from '../desktop/server-client.js';
 import { hasCompatibleServerProtocol } from '../desktop/server-launcher.js';
+import {
+  createOfflineHarnessRegistry,
+  createOfflineMockProbe,
+  createOfflineTestEnv,
+} from './fixtures/isolated-server.js';
 
 const sessionId = '5343bc51-6621-44ae-95cb-ab2cf06725c8';
 function record(id: number): EventRecord {
@@ -53,7 +67,10 @@ test('desktop boundary permits supported API routes and rejects alternate origin
     '/board/snapshot', '/board/sync-github', '/board/queue/run-next',
     '/board/items', '/board/items/item-1', '/board/items/item-1/dispatch',
     '/board/items/reorder',
+    '/harnesses', '/harnesses/codex/check',
+    '/schedules', '/schedules/sched-1', '/schedules/sched-1/run',
     '/github/pull-requests', '/github/pull-request/checkout-worktree',
+    `/sessions/${sessionId}/interactions/int-1/respond`,
     `/sessions/${sessionId}/workers`, `/sessions/${sessionId}/workers/batch`,
     `/sessions/${sessionId}/workers/${sessionId}/stop`, `/sessions/${sessionId}/workers/${sessionId}/collect`]) {
     assert.equal(desktopRequestSchema.safeParse({ method: 'GET', path }).success, true, path);
@@ -158,6 +175,7 @@ test('desktop aggregates usage reports across local and remote devices while rec
   const localReport = {
     totals: { requests: 2, input: 100, output: 50, cacheRead: 20, cacheWrite: 10, totalTokens: 180, cost: 0.04 },
     byModel: [{ provider: 'anthropic', model: 'claude', requests: 2, input: 100, output: 50, cacheRead: 20, cacheWrite: 10, totalTokens: 180, cost: 0.04 }],
+    byHarness: [{ harness: 'pi' as const, requests: 2, input: 100, output: 50, cacheRead: 20, cacheWrite: 10, totalTokens: 180, cost: 0.04 }],
     byRole: [{ agentRole: 'orchestrator' as const, requests: 2, input: 100, output: 50, cacheRead: 20, cacheWrite: 10, totalTokens: 180, cost: 0.04 }],
     byDevice: [{ deviceId: 'local', deviceName: 'MacBook', requests: 2, input: 100, output: 50, cacheRead: 20, cacheWrite: 10, totalTokens: 180, cost: 0.04 }],
     byClient: [{ clientId: 'desktop-1', sessions: 1, requests: 2, input: 100, output: 50, cacheRead: 20, cacheWrite: 10, totalTokens: 180, cost: 0.04, devices: ['MacBook'], roles: ['orchestrator' as const], lastUsedAt: '2026-11-20T10:00:00.000Z' }],
@@ -168,6 +186,7 @@ test('desktop aggregates usage reports across local and remote devices while rec
   const remoteReport = {
     totals: { requests: 1, input: 40, output: 20, cacheRead: 5, cacheWrite: 0, totalTokens: 65, cost: 0.02 },
     byModel: [{ provider: 'anthropic', model: 'claude', requests: 1, input: 40, output: 20, cacheRead: 5, cacheWrite: 0, totalTokens: 65, cost: 0.02 }],
+    byHarness: [{ harness: 'codex' as const, requests: 1, input: 40, output: 20, cacheRead: 5, cacheWrite: 0, totalTokens: 65, cost: 0.02 }],
     byRole: [{ agentRole: 'worker' as const, requests: 1, input: 40, output: 20, cacheRead: 5, cacheWrite: 0, totalTokens: 65, cost: 0.02 }],
     byDevice: [{ deviceId: 'linux-1', deviceName: 'Linux Box', requests: 1, input: 40, output: 20, cacheRead: 5, cacheWrite: 0, totalTokens: 65, cost: 0.02 }],
     byClient: [{ clientId: 'phone-1', sessions: 1, requests: 1, input: 40, output: 20, cacheRead: 5, cacheWrite: 0, totalTokens: 65, cost: 0.02, devices: ['Linux Box'], roles: ['worker' as const], lastUsedAt: '2026-11-20T11:00:00.000Z' }],
@@ -179,15 +198,22 @@ test('desktop aggregates usage reports across local and remote devices while rec
   const mergedDirect = mergeUsageReports([localReport, remoteReport]);
   assert.equal(mergedDirect.totals.totalTokens, 245);
   assert.equal(mergedDirect.byModel[0]?.requests, 3);
+  assert.deepEqual(mergedDirect.byHarness?.map(h => [h.harness, h.totalTokens]), [
+    ['pi', 180],
+    ['codex', 65],
+  ]);
   assert.equal(mergedDirect.bySession[0]?.crossClient, true);
   assert.equal(mergedDirect.bySession[0]?.multiAgent, true);
   assert.deepEqual(mergedDirect.bySession[0]?.devices, ['Linux Box', 'MacBook']);
 
-  const localSrv = createServer((_req, res) => {
+  const seenUrls: string[] = [];
+  const localSrv = createServer((req, res) => {
+    seenUrls.push(req.url ?? '');
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify(localReport));
   });
-  const remoteSrv = createServer((_req, res) => {
+  const remoteSrv = createServer((req, res) => {
+    seenUrls.push(req.url ?? '');
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify(remoteReport));
   });
@@ -206,12 +232,13 @@ test('desktop aggregates usage reports across local and remote devices while rec
     const agg = await aggregateUsageReport(
       { url: `http://127.0.0.1:${localAddr.port}`, token: tok, pid: process.pid },
       registry,
-      {},
+      { harness: 'codex' },
       'MacBook',
     );
     assert.equal(agg.totals.totalTokens, 245);
     assert.equal(agg.deviceStatuses?.length, 3);
     assert.equal(agg.deviceStatuses?.find(d => d.deviceId === 'offline-1')?.connected, false);
+    assert.ok(seenUrls.every(url => url === '/usage/report?harness=codex'));
   } finally {
     await Promise.all([
       new Promise<void>((resolve, reject) => localSrv.close(e => e ? reject(e) : resolve())),
@@ -287,4 +314,178 @@ test('desktop custom resource requests validate paths and route per-device with 
   } finally {
     await new Promise<void>((resolve, reject) => remoteSrv.close(e => e ? reject(e) : resolve()));
   }
+});
+
+test('requestForDevice forwards deviceId into POST /sessions/:id/prompts and /workers* against real server without 400', async (t: TestContext) => {
+  const execFileAsync = promisify(execFile);
+  const tmp = await realpath(await mkdtemp(join(tmpdir(), 'echora-desktop-device-')));
+  const repoDir = join(tmp, 'repo');
+  const agentDir = join(tmp, 'agent');
+  await mkdir(repoDir, { recursive: true });
+  await mkdir(agentDir, { recursive: true });
+  await execFileAsync('git', ['init', '-b', 'main', repoDir]);
+  await execFileAsync('git', ['config', 'user.name', 'Echora Test'], { cwd: repoDir });
+  await execFileAsync('git', ['config', 'user.email', 'echora@example.test'], { cwd: repoDir });
+  await writeFile(join(repoDir, 'README.md'), '# test\n');
+  await execFileAsync('git', ['add', '.'], { cwd: repoDir });
+  await execFileAsync('git', ['commit', '-m', 'init'], { cwd: repoDir });
+
+  class FakeRemoteDriver implements AgentSessionDriver {
+    readonly harness = 'codex' as const;
+    available = false;
+    modelSelection: DriverModelInfo = { model: null, thinkingLevel: null };
+    constructor(private readonly callbacks: DriverCallbacks) {}
+    async initialize(): Promise<DriverReadyInfo> {
+      this.available = true;
+      return { sessionFile: null, externalSessionId: 'ext-1', model: null, thinkingLevel: 'medium' };
+    }
+    async run(task: TaskRecord): Promise<DriverRunResult> {
+      this.callbacks.onEvent({ type: 'normalized', eventType: 'agent.message_end', data: { harness: 'codex', role: 'assistant', text: `ok: ${task.text}` } });
+      return { status: 'completed', error: null };
+    }
+    async steer(): Promise<void> {}
+    abort(): void {}
+    async compact(): Promise<DriverRunResult> { return { status: 'completed', error: null }; }
+    async setModel(): Promise<DriverModelInfo> { return this.modelSelection; }
+    async snapshot(): Promise<unknown> { return {}; }
+    async respondInteraction(): Promise<void> {}
+    async listCommands(): Promise<null> { return null; }
+    async close(): Promise<void> { this.available = false; }
+  }
+
+  const home = join(tmp, 'home');
+  await mkdir(home, { recursive: true });
+
+  const driverRegistry = new DriverRegistry();
+  driverRegistry.registerDriver('pi', callbacks => new PiSessionDriver(callbacks));
+  driverRegistry.registerDriver('codex', callbacks => new FakeRemoteDriver(callbacks));
+  driverRegistry.registerProbe('codex', createOfflineMockProbe('codex', {
+    installed: true,
+    version: '0.173.0',
+    authStatus: 'authenticated',
+    healthMessage: null,
+  }));
+  driverRegistry.registerProbe('claude-code', createOfflineMockProbe('claude-code'));
+  driverRegistry.registerProbe('antigravity', createOfflineMockProbe('antigravity'));
+
+  const tok = 'desktop-remote-device-token-32-chars';
+  const server = await createAppServer({
+    dataDir: join(tmp, 'data'),
+    agentDir,
+    token: tok,
+    homedir: home,
+    env: createOfflineTestEnv(home),
+    device: { id: 'remote-box', name: 'Remote Box', platform: 'linux', mode: 'device', allowedRoots: [tmp] },
+    driverRegistry,
+    harnessRegistry: createOfflineHarnessRegistry(agentDir, home, driverRegistry),
+  });
+  const url = await server.app.listen({ host: '127.0.0.1', port: 0 });
+  t.after(async () => {
+    await server.app.close().catch(() => {});
+    await rm(tmp, { recursive: true, force: true });
+  });
+
+  const registry = new DeviceEndpointRegistry();
+  registry.set({
+    deviceId: 'remote-box',
+    name: 'Remote Box',
+    endpoint: { url, token: tok, pid: process.pid },
+    permission: 'allow',
+  });
+  registry.set({
+    deviceId: 'wrong-box',
+    name: 'Wrong Box',
+    endpoint: { url, token: tok, pid: process.pid },
+    permission: 'allow',
+  });
+  const localEndpoint = { url: 'http://127.0.0.1:1', token: tok, pid: process.pid };
+
+  const orch = await server.runtime.createSession(repoDir, null, {
+    title: 'Remote Codex Orch',
+    kind: 'orchestrator',
+    parentSessionId: null,
+    harness: 'codex',
+  });
+
+  // Matching deviceId succeeds on prompts, workers, workers/batch, stop, collect
+  const promptTask = await requestForDevice<TaskRecord>(localEndpoint, registry, {
+    method: 'POST',
+    path: `/sessions/${orch.id}/prompts`,
+    deviceId: 'remote-box',
+    body: { clientId: 'desktop-1', text: 'Remote prompt' },
+  });
+  assert.equal(promptTask.sessionId, orch.id);
+
+  const spawned = await requestForDevice<{ worker: ParallelWorkerSummary; task: TaskRecord }>(localEndpoint, registry, {
+    method: 'POST',
+    path: `/sessions/${orch.id}/workers`,
+    deviceId: 'remote-box',
+    body: { clientId: 'desktop-1', prompt: 'Worker task', harness: 'codex' },
+  });
+  assert.equal(spawned.worker.session.harness, 'codex');
+
+  const batched = await requestForDevice<{ workers: Array<{ worker: ParallelWorkerSummary }> }>(localEndpoint, registry, {
+    method: 'POST',
+    path: `/sessions/${orch.id}/workers/batch`,
+    deviceId: 'remote-box',
+    body: { clientId: 'desktop-1', workers: [{ prompt: 'Batch task', harness: 'codex' }] },
+  });
+  assert.equal(batched.workers.length, 1);
+
+  const stopped = await requestForDevice<{ workerSessionId: string }>(localEndpoint, registry, {
+    method: 'POST',
+    path: `/sessions/${orch.id}/workers/${spawned.worker.session.id}/stop`,
+    deviceId: 'remote-box',
+    body: {},
+  });
+  assert.equal(stopped.workerSessionId, spawned.worker.session.id);
+
+  const collected = await requestForDevice<{ reportText: string }>(localEndpoint, registry, {
+    method: 'POST',
+    path: `/sessions/${orch.id}/workers/${spawned.worker.session.id}/collect`,
+    deviceId: 'remote-box',
+    body: {},
+  });
+  assert.match(collected.reportText, /Harness：codex/);
+
+  // Mismatched deviceId returns 403
+  await assert.rejects(
+    requestForDevice(localEndpoint, registry, {
+      method: 'POST',
+      path: `/sessions/${orch.id}/prompts`,
+      deviceId: 'wrong-box',
+      body: { clientId: 'desktop-1', text: 'Should be 403' },
+    }),
+    (err: unknown) => err instanceof HttpError && err.statusCode === 403,
+  );
+
+  // M6 IPC allowlist & deviceScopedPathPattern checks
+  for (const valid of [
+    { method: 'POST', path: '/harnesses/codex/login', body: { method: 'device_code' } },
+    { method: 'POST', path: '/harnesses/claude-code/logout', body: {} },
+    { method: 'GET', path: '/harnesses/codex/rate-limits?deviceId=remote-box' },
+    { method: 'GET', path: '/models?harness=codex&deviceId=remote-box' },
+    { method: 'POST', path: '/custom/skills/sync', body: { path: '/tmp/SKILL.md', targets: ['codex'] } },
+    { method: 'POST', path: '/custom/mcp/servers/demo-srv/sync', body: { targets: ['codex'] } },
+  ]) {
+    assert.equal(desktopRequestSchema.safeParse(valid).success, true, `desktopRequestSchema should allow ${valid.method} ${valid.path}`);
+  }
+  assert.equal(desktopRequestSchema.safeParse({ method: 'GET', path: '/harnesses/codex/unknown' }).success, false);
+
+  // Device-scoped forwarding works on /models and /harnesses/:id/rate-limits when device matches
+  const remoteModels = await requestForDevice<{ models: unknown[] }>(localEndpoint, registry, {
+    method: 'GET',
+    path: '/models',
+    deviceId: 'remote-box',
+  });
+  assert.equal(Array.isArray(remoteModels.models), true);
+
+  await assert.rejects(
+    requestForDevice(localEndpoint, registry, {
+      method: 'GET',
+      path: '/harnesses/codex/rate-limits',
+      deviceId: 'wrong-box',
+    }),
+    (err: unknown) => err instanceof HttpError && err.statusCode === 403,
+  );
 });

@@ -3,9 +3,11 @@ import { test } from 'node:test';
 import type { TranscriptEntry } from '../renderer/model.js';
 import {
   conversationBlocks,
+  countNestedTools,
   describeActivity,
   describeTool,
   describeToolGroup,
+  nestGroupTools,
   type ToolEntry,
 } from '../renderer/tool-groups.js';
 
@@ -159,4 +161,112 @@ test('command labels collapse whitespace and extension calls keep their original
   assert.equal(describeTool(extension).target, 'my_extension');
   assert.equal(describeToolGroup([extension]).text, '调用了工具');
   assert.equal(extension.args, 'arbitrary extension input');
+});
+
+test('Pi baseline tool group summary stays intact and multi-harness tools map cleanly without throwing on malformed JSON', () => {
+  assert.equal(
+    describeToolGroup([tool('1', 'edit'), tool('2', 'read'), tool('3', 'bash')]).text,
+    '编辑了文件读取文件运行了命令',
+  );
+
+  const malformed: ToolEntry = {
+    ...tool('bad', 'Read'),
+    args: '{broken json',
+  };
+  const readDesc = describeTool(malformed);
+  assert.equal(readDesc.category, 'read');
+  assert.equal(readDesc.prefix, '已读取');
+  assert.equal(readDesc.target, '');
+
+  assert.deepEqual(
+    describeTool({ ...tool('c1', 'Bash'), args: JSON.stringify({ command: 'pnpm test' }) }),
+    { category: 'command', command: 'pnpm test', icon: 'panel-terminal', prefix: '已运行', target: 'pnpm test', suffix: '' },
+  );
+  assert.equal(
+    describeTool({ ...tool('c2', 'run_command'), args: JSON.stringify({ CommandLine: 'git status' }) }).target,
+    'git status',
+  );
+  assert.equal(
+    describeTool({ ...tool('a1', 'edit_file'), args: JSON.stringify({ TargetFile: 'src/index.ts' }) }).target,
+    'src/index.ts',
+  );
+  assert.deepEqual(
+    describeTool({
+      ...tool('fc1', 'fileChange'),
+      category: 'other',
+      args: JSON.stringify({ changes: [{ path: 'src/runtime.ts' }] }),
+    }),
+    { category: 'edit', icon: 'message-edit', prefix: '已编辑', target: 'src/runtime.ts', suffix: '' },
+  );
+  assert.equal(
+    describeTool({ ...tool('s1', 'Grep'), args: JSON.stringify({ pattern: 'harness' }) }).target,
+    'harness',
+  );
+  assert.equal(
+    describeTool({ ...tool('m1', 'mcp__github__search_code'), args: '{}' }).prefix,
+    '已调用 MCP',
+  );
+  assert.equal(
+    describeTool({ ...tool('sub1', 'invoke_subagent'), args: JSON.stringify({ SubagentName: 'qa' }) }).target,
+    'qa',
+  );
+});
+
+test('nestGroupTools groups child tool calls under parents and keeps orphans at top level', () => {
+  const parent = tool('call-parent', 'Task');
+  const child1: ToolEntry = { ...tool('call-child-1', 'Read'), parentToolCallId: 'call-parent' };
+  const child2: ToolEntry = { ...tool('call-child-2', 'Bash'), parentToolCallId: 'call-parent' };
+  const orphan: ToolEntry = { ...tool('call-orphan', 'Grep'), parentToolCallId: 'missing-parent' };
+  const selfRef: ToolEntry = { ...tool('call-self', 'Edit'), parentToolCallId: 'call-self' };
+
+  const nested = nestGroupTools([parent, child1, child2, orphan, selfRef]);
+  assert.equal(nested.length, 3);
+  assert.equal(countNestedTools(nested), 5);
+  assert.equal(nested[0]?.tool.toolCallId, 'call-parent');
+  assert.deepEqual(nested[0]?.children.map((c) => c.tool.toolCallId), ['call-child-1', 'call-child-2']);
+  assert.equal(nested[1]?.tool.toolCallId, 'call-orphan');
+  assert.equal(nested[2]?.tool.toolCallId, 'call-self');
+});
+
+test('nestGroupTools preserves 2+ level nesting and cyclic parentToolCallId chains with zero dropped tools', () => {
+  const root = tool('call-a', 'Task');
+  const child: ToolEntry = { ...tool('call-b', 'Task'), parentToolCallId: 'call-a' };
+  const grandchild: ToolEntry = { ...tool('call-c', 'Read'), parentToolCallId: 'call-b' };
+
+  const deep = nestGroupTools([grandchild, child, root]);
+  assert.equal(deep.length, 1);
+  assert.equal(countNestedTools(deep), 3);
+  assert.equal(deep[0]?.tool.toolCallId, 'call-a');
+  assert.equal(deep[0]?.children[0]?.tool.toolCallId, 'call-b');
+  assert.equal(deep[0]?.children[0]?.children[0]?.tool.toolCallId, 'call-c');
+
+  const cycA: ToolEntry = { ...tool('cyc-a', 'Task'), parentToolCallId: 'cyc-b' };
+  const cycB: ToolEntry = { ...tool('cyc-b', 'Bash'), parentToolCallId: 'cyc-a' };
+  const cyclic = nestGroupTools([cycA, cycB]);
+  assert.equal(countNestedTools(cyclic), 2);
+  assert.equal(cyclic[0]?.tool.toolCallId, 'cyc-a');
+  assert.equal(cyclic[0]?.children[0]?.tool.toolCallId, 'cyc-b');
+});
+
+test('conversationBlocks preserves plan and interaction entries inline without collapsing them', () => {
+  const planEntry: TranscriptEntry = {
+    kind: 'plan',
+    id: 'plan-1',
+    taskId: 'task-1',
+    harness: 'codex',
+    title: '实现计划',
+    steps: [{ title: 'Step 1', status: 'completed' }],
+  };
+  const interactionEntry: TranscriptEntry = {
+    kind: 'interaction',
+    id: 'int-1',
+    interactionId: 'int-1',
+    taskId: 'task-1',
+    harness: 'claude-code',
+    interactionKind: 'approval',
+    title: '允许运行 npm test？',
+    status: 'pending',
+  };
+  const blocks = conversationBlocks([tool('t1', 'read'), planEntry, interactionEntry]);
+  assert.deepEqual(blocks.map((b) => b.kind), ['tool_group', 'plan', 'interaction']);
 });

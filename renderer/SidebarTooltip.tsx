@@ -24,7 +24,9 @@ export function SidebarTooltipLayer() {
     function blocked(anchor: HTMLElement): boolean {
       if (!anchor.isConnected || anchor.closest('[inert], [aria-hidden="true"]') || anchor.matches(':disabled')) return true;
       return [...document.querySelectorAll<HTMLElement>('[role="dialog"], [role="menu"]')]
-        .some(surface => surface.getClientRects().length && !surface.contains(anchor));
+        .some(surface => surface.getClientRects().length
+          && !surface.closest('[inert], [aria-hidden="true"]')
+          && !surface.contains(anchor));
     }
     function close() {
       if (timer) clearTimeout(timer);

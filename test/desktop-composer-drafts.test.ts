@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ComposerDraftStore } from '../renderer/composer-drafts.js';
+import { decodePromptWithReferences, promptRequest } from '../renderer/model.js';
 
 test('conversation and project destination drafts retain independent text and file references', () => {
   const drafts = new ComposerDraftStore();
@@ -75,4 +76,102 @@ test('image-only drafts can submit, retain images on failure, and clear them on 
   const succeeded = drafts.beginSubmission('home')!;
   drafts.finishSubmission('home', succeeded, true);
   assert.deepEqual(drafts.get('home').images, []);
+});
+
+test('draft text and references persist across ComposerDraftStore re-instantiation when sessionStorage is available', () => {
+  const backing = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => backing.get(key) ?? null,
+    setItem: (key: string, value: string) => { backing.set(key, value); },
+    removeItem: (key: string) => { backing.delete(key); },
+  };
+  const first = new ComposerDraftStore(storage);
+  const reference = { path: 'src/app.ts', content: 'console.log(1);' };
+  first.update('session-1', () => ({ text: 'Unsent draft for Codex A', references: [reference] }));
+  first.update('session-2', () => ({ text: 'Will be cleared', references: [] }));
+  const submitted = first.beginSubmission('session-2')!;
+  first.finishSubmission('session-2', submitted, true);
+
+  const reloaded = new ComposerDraftStore(storage);
+  assert.equal(reloaded.get('session-1').text, 'Unsent draft for Codex A');
+  assert.deepEqual(reloaded.get('session-1').references, [reference]);
+  assert.equal(reloaded.get('session-1').pending, false);
+  assert.equal(reloaded.get('session-2').text, '');
+});
+
+test('hydrate drops malformed file references so prompt submission and decoding succeed', () => {
+  const backing = new Map<string, string>();
+  backing.set(
+    'echora.composerDrafts.v1',
+    JSON.stringify({
+      s1: {
+        text: 'hello',
+        references: [
+          { path: 'missing-content.ts' },
+          { path: '' },
+          { path: 'bad-kind.ts', content: 'x', kind: 'bogus' },
+          { path: 'valid.ts', content: 'export const ok = true;' },
+        ],
+      },
+    }),
+  );
+  const storage = {
+    getItem: (key: string) => backing.get(key) ?? null,
+    setItem: (key: string, value: string) => { backing.set(key, value); },
+    removeItem: (key: string) => { backing.delete(key); },
+  };
+  const drafts = new ComposerDraftStore(storage);
+  const draft = drafts.get('s1');
+  assert.deepEqual(draft.references, [{ path: 'valid.ts', content: 'export const ok = true;' }]);
+
+  const req = promptRequest(draft.text, draft.references, draft.images);
+  const decoded = decodePromptWithReferences(req.text);
+  assert.equal(decoded.text, 'hello');
+  assert.deepEqual(decoded.references, [{ path: 'valid.ts', content: 'export const ok = true;' }]);
+});
+
+test('syncStorage omits image-backed DraftFileReference entries and writes zero base64 blobs to sessionStorage', () => {
+  const backing = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => backing.get(key) ?? null,
+    setItem: (key: string, value: string) => { backing.set(key, value); },
+    removeItem: (key: string) => { backing.delete(key); },
+  };
+  const drafts = new ComposerDraftStore(storage);
+  const base64Blob = 'B'.repeat(50_000);
+  const imageRef = {
+    path: 'screenshot.png',
+    content: '[图片引用: screenshot.png]',
+    kind: 'image' as const,
+    mimeType: 'image/png' as const,
+    image: {
+      id: 'img-ref-1',
+      name: 'screenshot.png',
+      mimeType: 'image/png' as const,
+      data: base64Blob,
+      dataUrl: `data:image/png;base64,${base64Blob}`,
+    },
+  };
+  const textRef = { path: 'src/index.ts', content: 'export {};' };
+
+  drafts.update('s-img-ref', () => ({
+    text: 'look at this',
+    references: [imageRef, textRef],
+  }));
+
+  const raw = backing.get('echora.composerDrafts.v1');
+  assert.ok(raw);
+  assert.equal(raw.includes(base64Blob), false);
+  assert.equal(raw.includes('dataUrl'), false);
+
+  const parsed = JSON.parse(raw) as Record<string, { text: string; references: Array<{ path: string }> }>;
+  assert.equal(parsed['s-img-ref']?.text, 'look at this');
+  assert.deepEqual(parsed['s-img-ref']?.references, [textRef]);
+
+  // Image-only reference with empty text should not write an empty entry to storage
+  drafts.update('s-img-ref', () => ({
+    text: '',
+    references: [imageRef],
+  }));
+  assert.equal(backing.has('echora.composerDrafts.v1'), false);
 });

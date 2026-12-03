@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent';
-import type { EventRecord, TaskRecord } from '../src/domain.js';
+import type { EventRecord, ModelCatalog, SessionRecord, TaskRecord } from '../src/domain.js';
+import {
+  isPickerModelSelected,
+  projectComposerModelState,
+} from '../renderer/harness-ui-model.js';
 import {
   checkedPromptWithReferences,
   collectPromptImages,
@@ -700,4 +704,175 @@ test('mention image references preserve metadata without serializing image bytes
   assert.equal(decoded.references[0]?.assetId, 'asset-1');
   assert.equal(decoded.references[0]?.metadata?.worktree?.branch, 'main');
   assert.equal('image' in decoded.references[0]!, false);
+});
+
+test('projectComposerModelState groups models on Home draft and locks active sessions to session.harness', () => {
+  const catalog: ModelCatalog = {
+    defaultModel: { provider: 'anthropic', modelId: 'claude-sonnet', harness: 'pi' },
+    defaultThinkingLevel: 'medium',
+    models: [
+      {
+        provider: 'anthropic',
+        modelId: 'claude-sonnet',
+        name: 'Claude Sonnet',
+        harness: 'pi',
+        reasoning: true,
+        thinkingLevels: ['low', 'medium', 'high'],
+        input: ['text', 'image'],
+      },
+      {
+        provider: 'openai',
+        modelId: 'gpt-5-codex',
+        name: 'GPT-5 Codex',
+        harness: 'codex',
+        reasoning: true,
+        thinkingLevels: ['low', 'medium', 'high'],
+        effortLevels: ['low', 'medium', 'high', 'xhigh'],
+        defaultEffort: 'xhigh',
+        input: ['text'],
+      },
+    ],
+    byHarness: {
+      pi: {
+        models: [
+          {
+            provider: 'anthropic',
+            modelId: 'claude-sonnet',
+            name: 'Claude Sonnet',
+            harness: 'pi',
+            reasoning: true,
+            thinkingLevels: ['low', 'medium', 'high'],
+            input: ['text', 'image'],
+          },
+        ],
+        defaultModel: { provider: 'anthropic', modelId: 'claude-sonnet', harness: 'pi' },
+        defaultThinkingLevel: 'medium',
+      },
+      codex: {
+        models: [
+          {
+            provider: 'openai',
+            modelId: 'gpt-5-codex',
+            name: 'GPT-5 Codex',
+            harness: 'codex',
+            reasoning: true,
+            thinkingLevels: ['low', 'medium', 'high'],
+            effortLevels: ['low', 'medium', 'high', 'xhigh'],
+            defaultEffort: 'xhigh',
+            input: ['text'],
+          },
+        ],
+        defaultModel: { provider: 'openai', modelId: 'gpt-5-codex', harness: 'codex' },
+        defaultThinkingLevel: 'xhigh',
+      },
+    },
+  };
+
+  const draft = projectComposerModelState({
+    catalog,
+    session: undefined,
+    draftHarness: 'codex',
+    optimistic: null,
+    confirmed: null,
+    stored: null,
+  });
+  assert.equal(draft.activeHarness, 'codex');
+  assert.equal(draft.groups?.length, 2);
+  assert.equal(draft.selection.model?.modelId, 'gpt-5-codex');
+  assert.deepEqual(draft.selection.model?.efforts, ['low', 'medium', 'high', 'xhigh']);
+  assert.equal(draft.selection.effort, 'xhigh');
+
+  const lockedSession: SessionRecord = {
+    id: 's1',
+    title: 'Pi Session',
+    kind: 'orchestrator',
+    parentSessionId: null,
+    cwd: '/repo',
+    sessionFile: null,
+    harness: 'pi',
+    model: { provider: 'anthropic', modelId: 'claude-sonnet' },
+    modelOverride: null,
+    thinkingLevel: 'medium',
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  };
+  const active = projectComposerModelState({
+    catalog,
+    session: lockedSession,
+    draftHarness: 'codex',
+    optimistic: null,
+    confirmed: null,
+    stored: null,
+  });
+  assert.equal(active.activeHarness, 'pi');
+  assert.equal(active.groups, undefined);
+  assert.deepEqual(active.models.map((m) => m.modelId), ['claude-sonnet']);
+});
+
+test('isPickerModelSelected prevents cross-harness highlight collisions for shared provider/modelId', () => {
+  const sharedCatalog: ModelCatalog = {
+    defaultModel: { provider: 'anthropic', modelId: 'claude-sonnet-4-6', harness: 'pi' },
+    defaultThinkingLevel: 'medium',
+    models: [
+      {
+        provider: 'anthropic',
+        modelId: 'claude-sonnet-4-6',
+        name: 'Claude Sonnet 4.6',
+        harness: 'pi',
+        reasoning: true,
+        thinkingLevels: ['low', 'medium', 'high'],
+        input: ['text'],
+      },
+      {
+        provider: 'anthropic',
+        modelId: 'claude-sonnet-4-6',
+        name: 'Claude Sonnet 4.6',
+        harness: 'claude-code',
+        reasoning: true,
+        thinkingLevels: ['low', 'medium', 'high'],
+        effortLevels: ['low', 'medium', 'high', 'max'],
+        defaultEffort: 'high',
+        input: ['text'],
+      },
+    ],
+  };
+
+  const draft = projectComposerModelState({
+    catalog: sharedCatalog,
+    session: undefined,
+    draftHarness: 'claude-code',
+    optimistic: {
+      model: { provider: 'anthropic', modelId: 'claude-sonnet-4-6' },
+      thinkingLevel: 'high',
+      explicit: true,
+      harness: 'claude-code',
+    },
+    confirmed: null,
+    stored: null,
+  });
+
+  const checkedHarnesses = draft.models
+    .filter((item) => isPickerModelSelected(draft.selection.model, item, draft.selection.explicit, draft.activeHarness))
+    .map((item) => item.harness);
+  assert.deepEqual(checkedHarnesses, ['claude-code']);
+
+  // Also works when selected model omits harness if fallbackHarness is provided
+  assert.equal(
+    isPickerModelSelected(
+      { provider: 'anthropic', modelId: 'claude-sonnet-4-6' },
+      { provider: 'anthropic', modelId: 'claude-sonnet-4-6', harness: 'pi' },
+      true,
+      'claude-code',
+    ),
+    false,
+  );
+  assert.equal(
+    isPickerModelSelected(
+      { provider: 'anthropic', modelId: 'claude-sonnet-4-6' },
+      { provider: 'anthropic', modelId: 'claude-sonnet-4-6', harness: 'claude-code' },
+      true,
+      'claude-code',
+    ),
+    true,
+  );
 });

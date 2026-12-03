@@ -3,7 +3,10 @@ import { isAbsolute } from 'node:path';
 import { promptWithReferences, readStoredPrompt } from './conversation.js';
 import { deriveBoardLifecycle } from './board-rules.js';
 import {
+  agentHarnessIdSchema,
   formatBoardGitHubSourceKey,
+  thinkingLevelSchema,
+  type AgentHarnessId,
   type BoardColumn,
   type BoardGitHubSource,
   type BoardGitHubSyncRepoResult,
@@ -19,11 +22,11 @@ import {
   type GitHubLifecycleItem,
   type GitHubSessionLinkRecord,
   type ModelSelection,
-  type PiThinkingLevel,
   type SessionRecord,
   type TaskImage,
   type TaskRecord,
   type TaskSummary,
+  type ThinkingLevel,
   type WorktreeSummary,
   type WorktreeSyncRecord,
 } from './domain.js';
@@ -143,8 +146,10 @@ export interface DispatchBoardItemInput {
   branchName?: string;
   worktreePath?: string;
   reusePath?: string;
+  harness?: AgentHarnessId | null;
+  harnessConfig?: Record<string, unknown> | null;
   model?: ModelSelection | null;
-  thinkingLevel?: PiThinkingLevel | null;
+  thinkingLevel?: ThinkingLevel | null;
   mode?: 'default' | 'plan' | 'debug';
   permission?: 'full' | 'workspace' | 'read-only';
   sendAsGoal?: boolean;
@@ -992,6 +997,45 @@ export class BoardService {
     const permission = input.permission ?? config.permission ?? 'full';
     const sendAsGoal = input.sendAsGoal ?? Boolean(item.goal);
 
+    if (input.harness !== undefined && input.harness !== null) {
+      const parsedHarness = agentHarnessIdSchema.safeParse(input.harness);
+      if (!parsedHarness.success) {
+        throw new HttpError(400, `Unsupported harness: ${String(input.harness)}`);
+      }
+    }
+    if (config.harness !== undefined && config.harness !== null) {
+      const parsedConfigHarness = agentHarnessIdSchema.safeParse(config.harness);
+      if (!parsedConfigHarness.success) {
+        throw new HttpError(400, `Unsupported harness in draftConfig: ${String(config.harness)}`);
+      }
+    }
+    const resolvedHarness: AgentHarnessId = input.harness !== undefined
+      ? (input.harness ?? 'pi')
+      : (config.harness ?? 'pi');
+    const harnessChanged = input.harness !== undefined && resolvedHarness !== (config.harness ?? 'pi');
+    const model = input.model !== undefined
+      ? input.model
+      : (harnessChanged ? null : (config.model ?? null));
+    const thinkingLevel = input.thinkingLevel !== undefined
+      ? input.thinkingLevel
+      : (harnessChanged ? null : (config.thinkingLevel ?? null));
+
+    if (thinkingLevel !== null && thinkingLevel !== undefined) {
+      if (resolvedHarness === 'pi') {
+        const parsedLevel = thinkingLevelSchema.safeParse(thinkingLevel);
+        if (!parsedLevel.success) {
+          throw new HttpError(400, `Invalid Pi thinking level: ${String(thinkingLevel)}`);
+        }
+      } else if (typeof thinkingLevel !== 'string' || !thinkingLevel.trim()) {
+        throw new HttpError(400, 'Thinking level cannot be empty');
+      }
+    }
+
+    let session = item.sessionId ? this.store.getSession(item.sessionId) ?? null : null;
+    if (session && input.harness !== undefined && input.harness !== null && input.harness !== (session.harness ?? 'pi')) {
+      throw new HttpError(400, 'Cannot change harness of an existing session; use handoff instead');
+    }
+
     let worktreeSummary: WorktreeSummary | null = null;
     let targetWorktreeId = item.worktreeId;
     let targetCwd = input.cwd?.trim() || '';
@@ -1035,10 +1079,6 @@ export class BoardService {
       this.projectCwdMap.set(projectId, targetCwd);
     }
 
-    const model = input.model !== undefined ? input.model : (config.model ?? null);
-    const thinkingLevel = input.thinkingLevel !== undefined ? input.thinkingLevel : (config.thinkingLevel ?? null);
-
-    let session = item.sessionId ? this.store.getSession(item.sessionId) ?? null : null;
     if (!session) {
       session = await this.runtime.createSession(
         targetCwd,
@@ -1049,6 +1089,8 @@ export class BoardService {
           parentSessionId: null,
           projectId,
           worktreeId: targetWorktreeId,
+          harness: resolvedHarness,
+          harnessConfig: input.harnessConfig ?? null,
         },
         {
           thinkingLevel: thinkingLevel ?? undefined,

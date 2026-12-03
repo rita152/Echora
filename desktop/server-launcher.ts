@@ -15,13 +15,32 @@ async function readEndpoint(path: string): Promise<ServerEndpoint | null> {
   return endpointSchema.parse(JSON.parse(content));
 }
 
-function connectionRefused(error: unknown): boolean {
-  let current = error;
-  while (current instanceof Error) {
-    if ((current as NodeJS.ErrnoException).code === 'ECONNREFUSED') return true;
-    current = current.cause;
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
   }
-  return false;
+}
+
+function isEndpointUnreachable(error: unknown, seen = new Set<unknown>()): boolean {
+  if (!(error instanceof Error) || seen.has(error)) return false;
+  seen.add(error);
+  const code = (error as NodeJS.ErrnoException).code;
+  if (
+    code === 'ECONNREFUSED'
+    || code === 'ECONNRESET'
+    || code === 'EPIPE'
+    || code === 'ECONNABORTED'
+    || code === 'UND_ERR_SOCKET'
+  ) {
+    return true;
+  }
+  if ('errors' in error && Array.isArray((error as AggregateError).errors)) {
+    if ((error as AggregateError).errors.some(item => isEndpointUnreachable(item, seen))) return true;
+  }
+  return error.cause !== undefined && isEndpointUnreachable(error.cause, seen);
 }
 
 const healthSchema = z.object({
@@ -60,7 +79,34 @@ async function usableEndpoint(path: string): Promise<ServerEndpoint | null> {
     return null;
   }
   catch (error) {
-    if (connectionRefused(error)) return null;
+    if (isEndpointUnreachable(error)) {
+      if (!isPidAlive(endpoint.pid)) return null;
+      const deadline = Date.now() + 3_000;
+      while (Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+        const current = await readEndpoint(path);
+        if (!current) return null;
+        if (current.token !== endpoint.token) {
+          return usableEndpoint(path);
+        }
+        if (!isPidAlive(current.pid)) return null;
+        try {
+          const health = await serverRequest(current, 'GET', '/health', undefined, AbortSignal.timeout(1_000));
+          if (hasCompatibleServerProtocol(health)) return current;
+          await stopIncompatibleServer(current, path);
+          return null;
+        } catch (retryError) {
+          if (!isEndpointUnreachable(retryError)) {
+            if (retryError instanceof Error && 'statusCode' in retryError) {
+              await stopIncompatibleServer(current, path);
+              return null;
+            }
+            throw retryError;
+          }
+        }
+      }
+      return null;
+    }
     if (error instanceof Error && 'statusCode' in error) {
       await stopIncompatibleServer(endpoint, path);
       return null;

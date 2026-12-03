@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type {
+  AgentHarnessId,
   SlashCommandCatalog,
   SlashCommandEntry,
   SlashCommandSkill,
@@ -188,12 +189,14 @@ export function resolveModelByQuery<T extends { provider: string; modelId: strin
 export function useSlashCommandCatalog(options: {
   sessionId: string | null;
   cwd: string;
+  harness?: AgentHarnessId;
   worktree?: string;
   deviceId?: string;
   enabled?: boolean;
 }) {
-  const { sessionId, cwd, worktree, deviceId, enabled = true } = options;
-  const cacheKey = JSON.stringify([sessionId, cwd, worktree ?? '', deviceId ?? '']);
+  const { sessionId, cwd, harness, worktree, deviceId, enabled = true } = options;
+  const effectiveDraftHarness = sessionId ? undefined : harness;
+  const cacheKey = JSON.stringify([sessionId, cwd, effectiveDraftHarness ?? '', worktree ?? '', deviceId ?? '']);
   const [catalog, setCatalog] = useState<SlashCommandCatalog | null>(
     () => commandCatalogCache.get(cacheKey) ?? null,
   );
@@ -213,7 +216,7 @@ export function useSlashCommandCatalog(options: {
     if (cached) setCatalog(cached);
     let disposed = false;
     setLoading(true);
-    const path = commandsRequest(sessionId, cwd, { worktree, deviceId });
+    const path = commandsRequest(sessionId, cwd, { worktree, deviceId, harness: effectiveDraftHarness });
     void window.echora
       .request<SlashCommandCatalog>('GET', path, undefined, deviceId)
       .then((result) => {
@@ -230,11 +233,12 @@ export function useSlashCommandCatalog(options: {
     return () => {
       disposed = true;
     };
-  }, [cacheKey, sessionId, cwd, worktree, deviceId, enabled, version]);
+  }, [cacheKey, sessionId, cwd, effectiveDraftHarness, worktree, deviceId, enabled, version]);
 
   return {
     commands: catalog?.commands ?? fallbackBuiltinCommands,
     skills: catalog?.skills ?? [],
+    harness: catalog?.harness ?? harness,
     loading,
   };
 }

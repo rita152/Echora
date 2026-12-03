@@ -19,6 +19,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type {
+  AgentHarnessId,
   BoardItemSnapshot,
   ScheduledNotificationRecord,
   ScheduledRunStatus,
@@ -29,7 +30,7 @@ import type {
   ScheduleRule,
   SessionRecord,
 } from '../../../desktop/contracts.js';
-import type { ModelSelection, PiThinkingLevel } from '../../../src/domain.js';
+import type { ModelSelection, ThinkingLevel } from '../../../src/domain.js';
 import {
   computeNextRunAt,
   defaultTimeZone,
@@ -40,7 +41,13 @@ import {
   parseNaturalSchedule,
   previewUpcomingRuns,
 } from '../../../src/schedule-expr.js';
-import { useComposerModel } from '../../composer-model.js';
+import { useModelCatalog } from '../../composer-model.js';
+import {
+  HARNESS_ORDER,
+  harnessDisplayName,
+  isAgentHarnessId,
+  resolveModelEfforts,
+} from '../../harness-ui-model.js';
 import type { SidebarProject } from '../../sidebar-state.js';
 
 type RuleInputMode = 'natural' | ScheduleRule['kind'];
@@ -354,6 +361,9 @@ export function ScheduledView({
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <strong style={{ fontSize: 12, flex: 1 }} className="truncate">{item.title}</strong>
+                  {item.harness ? (
+                    <span className="qb-harness-chip">{harnessDisplayName(item.harness)}</span>
+                  ) : null}
                   <span className={`board-pill ${item.status === 'error' ? 'tone-danger' : item.status === 'active' ? 'tone-success' : ''}`}>
                     {item.status === 'active' ? '调度中' : item.status === 'paused' ? '已暂停' : item.status === 'error' ? '异常' : '已完成'}
                   </span>
@@ -390,7 +400,12 @@ export function ScheduledView({
             <>
               <header style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
                 <div>
-                  <h2 style={{ margin: 0, fontSize: 16 }}>{activeSchedule.title}</h2>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <h2 style={{ margin: 0, fontSize: 16 }}>{activeSchedule.title}</h2>
+                    {activeSchedule.harness ? (
+                      <span className="qb-harness-chip">{harnessDisplayName(activeSchedule.harness)}</span>
+                    ) : null}
+                  </div>
                   <div style={{ fontSize: 12, color: 'var(--board-muted)', marginTop: 2 }}>
                     {describeScheduleRule(activeSchedule.rule, activeSchedule.timezone)} · 下次执行：{formatDateTimeInZoneSafe(activeSchedule.nextRunAt, activeSchedule.timezone)}
                   </div>
@@ -549,6 +564,7 @@ function ScheduleEditorModal({
   const [cwd, setCwd] = useState(editing?.cwd ?? defaultProject?.path ?? '');
   const [workspaceMode, setWorkspaceMode] = useState<'local' | 'worktree'>(editing?.workspaceMode ?? 'local');
   const [worktreeBaseRef, setWorktreeBaseRef] = useState(editing?.worktreeBaseRef ?? 'HEAD');
+  const [harness, setHarness] = useState<AgentHarnessId>(editing?.harness ?? 'pi');
   const [modelKey, setModelKey] = useState(editing?.model ? `${editing.model.provider}/${editing.model.modelId}` : '');
   const [thinkingLevel, setThinkingLevel] = useState<string>(editing?.thinkingLevel ?? '');
 
@@ -579,7 +595,32 @@ function ScheduleEditorModal({
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const composerModel = useComposerModel(undefined, setError);
+  const { catalog } = useModelCatalog();
+  const harnessModels = useMemo(
+    () => catalog?.byHarness?.[harness]?.models ?? catalog?.models.filter(m => (m.harness ?? 'pi') === harness) ?? [],
+    [catalog, harness],
+  );
+  const selectedCatalogModel = useMemo(
+    () => harnessModels.find(m => `${m.provider}/${m.modelId}` === modelKey) ?? null,
+    [harnessModels, modelKey],
+  );
+  const availableEfforts = useMemo<readonly ThinkingLevel[]>(() => {
+    const base: readonly ThinkingLevel[] = selectedCatalogModel
+      ? (resolveModelEfforts(selectedCatalogModel).length > 0
+          ? resolveModelEfforts(selectedCatalogModel)
+          : ['off', 'low', 'medium', 'high', 'xhigh', 'max'])
+      : harness === 'claude-code'
+        ? ['low', 'medium', 'high', 'max']
+        : harness === 'antigravity'
+          ? ['low', 'medium', 'high', 'xhigh', 'max']
+          : harness === 'codex'
+            ? ['low', 'medium', 'high', 'xhigh']
+            : ['off', 'low', 'medium', 'high', 'xhigh', 'max'];
+    if (thinkingLevel && !base.includes(thinkingLevel)) {
+      return [...base, thinkingLevel];
+    }
+    return base;
+  }, [harness, selectedCatalogModel, thinkingLevel]);
 
   const preview = useMemo(() => {
     try {
@@ -641,8 +682,9 @@ function ScheduleEditorModal({
         deviceId: device.id,
         deviceName: device.name,
         initialContext: initialContext.trim() || null,
+        harness,
         model: selectedModel,
-        thinkingLevel: (thinkingLevel || null) as PiThinkingLevel | null,
+        thinkingLevel: (thinkingLevel || null) as ThinkingLevel | null,
       }),
       prompt: prompt.trim(),
       ...(inputMode === 'natural' ? { naturalLanguage: naturalText.trim() } : { rule: preview.rule, naturalLanguage: null }),
@@ -807,23 +849,40 @@ function ScheduleEditorModal({
                     <input type="text" value={worktreeBaseRef} onChange={e => setWorktreeBaseRef(e.target.value)} />
                   </label>
                 ) : null}
+                <label className="board-field">
+                  <span>Agent 引擎</span>
+                  <select
+                    aria-label="定时任务 Agent 引擎"
+                    value={harness}
+                    onChange={e => {
+                      const next = isAgentHarnessId(e.target.value) ? e.target.value : 'pi';
+                      setHarness(next);
+                      setModelKey('');
+                      setThinkingLevel('');
+                    }}
+                  >
+                    {HARNESS_ORDER.map(id => (
+                      <option key={id} value={id}>{harnessDisplayName(id)}</option>
+                    ))}
+                  </select>
+                </label>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                   <label className="board-field">
                     <span>模型（可选）</span>
-                    <select value={modelKey} onChange={e => setModelKey(e.target.value)}>
+                    <select value={modelKey} onChange={e => { setModelKey(e.target.value); setThinkingLevel(''); }}>
                       <option value="">默认模型</option>
-                      {composerModel.picker.models.map(m => (
-                        <option key={`${m.provider}/${m.modelId}`} value={`${m.provider}/${m.modelId}`}>{m.name}</option>
+                      {harnessModels.map(m => (
+                        <option key={`${m.provider}/${m.modelId}`} value={`${m.provider}/${m.modelId}`}>{m.displayName ?? m.name}</option>
                       ))}
                     </select>
                   </label>
                   <label className="board-field">
-                    <span>思考强度</span>
+                    <span>思考 / 推理强度</span>
                     <select value={thinkingLevel} onChange={e => setThinkingLevel(e.target.value)}>
                       <option value="">默认</option>
-                      <option value="low">Low</option>
-                      <option value="medium">Medium</option>
-                      <option value="high">High</option>
+                      {availableEfforts.map(level => (
+                        <option key={level} value={level}>{level}</option>
+                      ))}
                     </select>
                   </label>
                 </div>

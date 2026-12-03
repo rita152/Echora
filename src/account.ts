@@ -204,6 +204,7 @@ export class Accounts {
   private pendingPrompt: PendingPrompt | null = null;
   private login: AccountLogin = { phase: 'idle' };
   private loginTarget: AccountLoginTarget | null = null;
+  private stateEpoch = 0;
   private vaultOp: Promise<void> = Promise.resolve();
 
   constructor(agentDir: string, private readonly dependencies: AccountsDependencies = {}) {
@@ -233,241 +234,261 @@ export class Accounts {
   async snapshot(): Promise<AccountSnapshot> {
     try {
       const options = { signal: this.lifecycle.signal };
-      const runtime = await this.runtime;
-      const stored = await runtime.listCredentials(options);
-      const storedByProvider = new Map<string, { type: Credential['type']; raw: Credential | undefined }>();
-      for (const entry of stored) {
-        // Never resolve configured API-key commands (!cmd) when reading display snapshots.
-        const raw = this.dependencies.credentials
-          ? await this.dependencies.credentials.read(entry.providerId, options)
-          : readStoredCredential(entry.providerId, this.authPath);
-        storedByProvider.set(entry.providerId, { type: entry.type, raw });
-      }
+      const maxRetries = 64;
+      for (let attempt = 0; ; attempt++) {
+        options.signal.throwIfAborted();
+        // Capture login state and epoch before reading settings/vault/checkAuth so we never
+        // pair a post-transition login phase with pre-transition disk state (or vice versa).
+        const epochRef = this.stateEpoch;
+        const loginRef = this.login;
+        const loginTargetRef = this.loginTarget;
+        const login = structuredClone(loginRef);
+        const loginTarget = structuredClone(loginTargetRef);
 
-      const settings = await this.readSettings();
-      const defaultProvider = settings.defaultProvider ?? null;
-      const defaultModel = settings.defaultModel ?? null;
-
-      const vault = await this.readVault();
-      const profiles: AccountProfileSummary[] = [];
-      const seenProvidersWithStored = new Set<string>();
-      const now = Date.now();
-
-      // 1. Emit tracked profiles from vault, reconciling with live auth.json entries
-      for (const profile of vault.profiles) {
-        const provider = runtime.getProvider(profile.providerId);
-        const providerName = provider?.name ?? profile.providerId;
-        const activeId = vault.activeByProvider[profile.providerId];
-        const liveEntry = storedByProvider.get(profile.providerId);
-        const isActive = activeId === profile.id
-          && liveEntry !== undefined
-          && liveEntry.type === profile.authType;
-        if (isActive) seenProvidersWithStored.add(profile.providerId);
-
-        const effectiveCredential = isActive && liveEntry.raw ? liveEntry.raw : profile.credential;
-        let status: AccountProfileStatus = 'signed_out';
-        let email = profile.email;
-        let plan = profile.plan;
-        let expiresAt: number | null = null;
-        let accountHint: string | null = null;
-
-        if (effectiveCredential?.type === 'oauth') {
-          const parsed = oauthTokenSchema.safeParse(effectiveCredential);
-          if (parsed.success) {
-            const claims = accountClaims(parsed.data.access);
-            email = claims.email ?? email;
-            plan = claims.plan ?? plan;
-            expiresAt = parsed.data.expires;
-            status = parsed.data.expires > now ? 'connected' : 'expired';
-            accountHint = [email, plan].filter(Boolean).join(' · ') || 'OAuth 订阅';
-          } else {
-            status = 'expired';
-          }
-        } else if (effectiveCredential?.type === 'api_key') {
-          status = 'connected';
-          accountHint = maskApiKeyValue(effectiveCredential.key, effectiveCredential.env);
+        const runtime = await this.runtime;
+        const stored = await runtime.listCredentials(options);
+        const storedByProvider = new Map<string, { type: Credential['type']; raw: Credential | undefined }>();
+        for (const entry of stored) {
+          // Never resolve configured API-key commands (!cmd) when reading display snapshots.
+          const raw = this.dependencies.credentials
+            ? await this.dependencies.credentials.read(entry.providerId, options)
+            : readStoredCredential(entry.providerId, this.authPath);
+          storedByProvider.set(entry.providerId, { type: entry.type, raw });
         }
 
-        profiles.push({
-          id: profile.id,
-          providerId: profile.providerId,
-          providerName,
-          name: profile.name,
-          authType: profile.authType,
-          isSubscription: profile.authType === 'oauth' && provider?.auth.oauth?.isSubscription === true,
-          deviceId: this.device.id,
-          deviceName: this.device.name,
-          status,
-          activeForProvider: isActive,
-          isDefaultProvider: defaultProvider === profile.providerId,
-          email,
-          plan,
-          accountHint,
-          expiresAt,
-          updatedAt: profile.updatedAt,
-          removable: true,
-        });
-      }
+        const settings = await this.readSettings();
+        const defaultProvider = settings.defaultProvider ?? null;
+        const defaultModel = settings.defaultModel ?? null;
 
-      // 2. Emit untracked credentials found directly in auth.json (e.g. via Pi CLI /login)
-      for (const entry of stored) {
-        if (seenProvidersWithStored.has(entry.providerId)) continue;
-        const provider = runtime.getProvider(entry.providerId);
-        const providerName = provider?.name ?? entry.providerId;
-        const raw = storedByProvider.get(entry.providerId)?.raw;
+        const vault = await this.readVault();
+        const profiles: AccountProfileSummary[] = [];
+        const seenProvidersWithStored = new Set<string>();
+        const now = Date.now();
 
-        if (entry.type === 'oauth') {
-          const parsed = oauthTokenSchema.safeParse(raw);
-          if (entry.providerId === 'openai-codex' && !parsed.success) {
-            throw new HttpError(500, '存储的 ChatGPT 账户信息格式错误');
+        // 1. Emit tracked profiles from vault, reconciling with live auth.json entries
+        for (const profile of vault.profiles) {
+          const provider = runtime.getProvider(profile.providerId);
+          const providerName = provider?.name ?? profile.providerId;
+          const activeId = vault.activeByProvider[profile.providerId];
+          const liveEntry = storedByProvider.get(profile.providerId);
+          const isActive = activeId === profile.id
+            && liveEntry !== undefined
+            && liveEntry.type === profile.authType;
+          if (isActive) seenProvidersWithStored.add(profile.providerId);
+
+          const effectiveCredential = isActive && liveEntry.raw ? liveEntry.raw : profile.credential;
+          let status: AccountProfileStatus = 'signed_out';
+          let email = profile.email;
+          let plan = profile.plan;
+          let expiresAt: number | null = null;
+          let accountHint: string | null = null;
+
+          if (effectiveCredential?.type === 'oauth') {
+            const parsed = oauthTokenSchema.safeParse(effectiveCredential);
+            if (parsed.success) {
+              const claims = accountClaims(parsed.data.access);
+              email = claims.email ?? email;
+              plan = claims.plan ?? plan;
+              expiresAt = parsed.data.expires;
+              status = parsed.data.expires > now ? 'connected' : 'expired';
+              accountHint = [email, plan].filter(Boolean).join(' · ') || 'OAuth 订阅';
+            } else {
+              status = 'expired';
+            }
+          } else if (effectiveCredential?.type === 'api_key') {
+            status = 'connected';
+            accountHint = maskApiKeyValue(effectiveCredential.key, effectiveCredential.env);
           }
-          const claims = parsed.success ? accountClaims(parsed.data.access) : { email: null, plan: null };
-          const expiresAt = parsed.success ? parsed.data.expires : null;
-          const status: AccountProfileStatus = expiresAt !== null && expiresAt > now ? 'connected' : 'expired';
-          const isSubscription = provider?.auth.oauth?.isSubscription === true;
+
           profiles.push({
-            id: `stored:${entry.providerId}`,
-            providerId: entry.providerId,
+            id: profile.id,
+            providerId: profile.providerId,
             providerName,
-            name: claims.email ?? (provider?.auth.oauth?.name ?? `${providerName} OAuth`),
-            authType: 'oauth',
-            isSubscription,
+            name: profile.name,
+            authType: profile.authType,
+            isSubscription: profile.authType === 'oauth' && provider?.auth.oauth?.isSubscription === true,
             deviceId: this.device.id,
             deviceName: this.device.name,
             status,
-            activeForProvider: true,
-            isDefaultProvider: defaultProvider === entry.providerId,
-            email: claims.email,
-            plan: claims.plan,
-            accountHint: [claims.email, claims.plan].filter(Boolean).join(' · ') || 'OAuth 已授权',
+            activeForProvider: isActive,
+            isDefaultProvider: defaultProvider === profile.providerId,
+            email,
+            plan,
+            accountHint,
             expiresAt,
-            updatedAt: null,
-            removable: true,
-          });
-        } else {
-          const apiKeyRaw = raw?.type === 'api_key' ? raw : undefined;
-          profiles.push({
-            id: `stored:${entry.providerId}`,
-            providerId: entry.providerId,
-            providerName,
-            name: provider?.auth.apiKey?.name ?? `${providerName} API Key`,
-            authType: 'api_key',
-            isSubscription: false,
-            deviceId: this.device.id,
-            deviceName: this.device.name,
-            status: 'connected',
-            activeForProvider: true,
-            isDefaultProvider: defaultProvider === entry.providerId,
-            email: null,
-            plan: null,
-            accountHint: maskApiKeyValue(apiKeyRaw?.key, apiKeyRaw?.env) ?? 'API Key',
-            expiresAt: null,
-            updatedAt: null,
+            updatedAt: profile.updatedAt,
             removable: true,
           });
         }
-      }
 
-      // 3. Detect ambient environment credentials ONLY for providers without stored auth.json entries
-      //    so we never invoke !command API-key resolvers in auth.json.
-      const envAuthByProvider = new Map<string, string>();
-      const allProviders = runtime.getProviders();
-      await Promise.all(allProviders.map(async (provider) => {
-        if (storedByProvider.has(provider.id)) return;
-        try {
-          const check = await runtime.checkAuth(provider.id, options);
-          if (!check) return;
-          const label = check.source ?? '环境变量';
-          envAuthByProvider.set(provider.id, label);
-          profiles.push({
-            id: `env:${provider.id}`,
-            providerId: provider.id,
-            providerName: provider.name,
-            name: `${provider.name}（环境变量）`,
-            authType: 'environment',
-            isSubscription: false,
-            deviceId: this.device.id,
-            deviceName: this.device.name,
-            status: 'environment',
-            activeForProvider: true,
+        // 2. Emit untracked credentials found directly in auth.json (e.g. via Pi CLI /login)
+        for (const entry of stored) {
+          if (seenProvidersWithStored.has(entry.providerId)) continue;
+          const provider = runtime.getProvider(entry.providerId);
+          const providerName = provider?.name ?? entry.providerId;
+          const raw = storedByProvider.get(entry.providerId)?.raw;
+
+          if (entry.type === 'oauth') {
+            const parsed = oauthTokenSchema.safeParse(raw);
+            if (entry.providerId === 'openai-codex' && !parsed.success) {
+              throw new HttpError(500, '存储的 ChatGPT 账户信息格式错误');
+            }
+            const claims = parsed.success ? accountClaims(parsed.data.access) : { email: null, plan: null };
+            const expiresAt = parsed.success ? parsed.data.expires : null;
+            const status: AccountProfileStatus = expiresAt !== null && expiresAt > now ? 'connected' : 'expired';
+            const isSubscription = provider?.auth.oauth?.isSubscription === true;
+            profiles.push({
+              id: `stored:${entry.providerId}`,
+              providerId: entry.providerId,
+              providerName,
+              name: claims.email ?? (provider?.auth.oauth?.name ?? `${providerName} OAuth`),
+              authType: 'oauth',
+              isSubscription,
+              deviceId: this.device.id,
+              deviceName: this.device.name,
+              status,
+              activeForProvider: true,
+              isDefaultProvider: defaultProvider === entry.providerId,
+              email: claims.email,
+              plan: claims.plan,
+              accountHint: [claims.email, claims.plan].filter(Boolean).join(' · ') || 'OAuth 已授权',
+              expiresAt,
+              updatedAt: null,
+              removable: true,
+            });
+          } else {
+            const apiKeyRaw = raw?.type === 'api_key' ? raw : undefined;
+            profiles.push({
+              id: `stored:${entry.providerId}`,
+              providerId: entry.providerId,
+              providerName,
+              name: provider?.auth.apiKey?.name ?? `${providerName} API Key`,
+              authType: 'api_key',
+              isSubscription: false,
+              deviceId: this.device.id,
+              deviceName: this.device.name,
+              status: 'connected',
+              activeForProvider: true,
+              isDefaultProvider: defaultProvider === entry.providerId,
+              email: null,
+              plan: null,
+              accountHint: maskApiKeyValue(apiKeyRaw?.key, apiKeyRaw?.env) ?? 'API Key',
+              expiresAt: null,
+              updatedAt: null,
+              removable: true,
+            });
+          }
+        }
+
+        // 3. Detect ambient environment credentials ONLY for providers without stored auth.json entries
+        //    so we never invoke !command API-key resolvers in auth.json.
+        const envAuthByProvider = new Map<string, string>();
+        const allProviders = runtime.getProviders();
+        await Promise.all(allProviders.map(async (provider) => {
+          if (storedByProvider.has(provider.id)) return;
+          try {
+            const check = await runtime.checkAuth(provider.id, options);
+            if (!check) return;
+            const label = check.source ?? '环境变量';
+            envAuthByProvider.set(provider.id, label);
+            profiles.push({
+              id: `env:${provider.id}`,
+              providerId: provider.id,
+              providerName: provider.name,
+              name: `${provider.name}（环境变量）`,
+              authType: 'environment',
+              isSubscription: false,
+              deviceId: this.device.id,
+              deviceName: this.device.name,
+              status: 'environment',
+              activeForProvider: true,
+              isDefaultProvider: defaultProvider === provider.id,
+              email: null,
+              plan: null,
+              accountHint: label,
+              expiresAt: null,
+              updatedAt: null,
+              removable: false,
+            });
+          } catch {
+            // Ignore ambient check errors for individual providers so snapshot stays resilient.
+          }
+        }));
+
+        // Sort profiles: default provider first, then active, then connected, then provider rank/name
+        profiles.sort((left, right) => {
+          if (left.isDefaultProvider !== right.isDefaultProvider) return left.isDefaultProvider ? -1 : 1;
+          if (left.activeForProvider !== right.activeForProvider) return left.activeForProvider ? -1 : 1;
+          const rankDiff = providerSortRank(left.providerId) - providerSortRank(right.providerId);
+          if (rankDiff !== 0) return rankDiff;
+          return left.providerName.localeCompare(right.providerName) || left.name.localeCompare(right.name);
+        });
+
+        // 4. Build provider catalog for UI selection
+        const providerMap = new Map<string, ProviderCatalogEntry>();
+        for (const provider of allProviders) {
+          const storedEntry = storedByProvider.get(provider.id);
+          const hasEnv = envAuthByProvider.has(provider.id);
+          const activeAuthType = storedEntry
+            ? storedEntry.type
+            : hasEnv ? 'environment' : null;
+          providerMap.set(provider.id, {
+            id: provider.id,
+            name: provider.name,
+            supportsOAuth: Boolean(provider.auth.oauth),
+            oauthLabel: provider.auth.oauth?.loginLabel ?? provider.auth.oauth?.name ?? null,
+            oauthIsSubscription: provider.auth.oauth?.isSubscription === true,
+            supportsApiKey: Boolean(provider.auth.apiKey),
+            apiKeyLabel: provider.auth.apiKey?.name ?? null,
+            modelCount: runtime.getModels(provider.id).length,
+            configured: activeAuthType !== null,
+            activeAuthType,
             isDefaultProvider: defaultProvider === provider.id,
-            email: null,
-            plan: null,
-            accountHint: label,
-            expiresAt: null,
-            updatedAt: null,
-            removable: false,
           });
-        } catch {
-          // Ignore ambient check errors for individual providers so snapshot stays resilient.
         }
-      }));
-
-      // Sort profiles: default provider first, then active, then connected, then provider rank/name
-      profiles.sort((left, right) => {
-        if (left.isDefaultProvider !== right.isDefaultProvider) return left.isDefaultProvider ? -1 : 1;
-        if (left.activeForProvider !== right.activeForProvider) return left.activeForProvider ? -1 : 1;
-        const rankDiff = providerSortRank(left.providerId) - providerSortRank(right.providerId);
-        if (rankDiff !== 0) return rankDiff;
-        return left.providerName.localeCompare(right.providerName) || left.name.localeCompare(right.name);
-      });
-
-      // 4. Build provider catalog for UI selection
-      const providerMap = new Map<string, ProviderCatalogEntry>();
-      for (const provider of allProviders) {
-        const storedEntry = storedByProvider.get(provider.id);
-        const hasEnv = envAuthByProvider.has(provider.id);
-        const activeAuthType = storedEntry
-          ? storedEntry.type
-          : hasEnv ? 'environment' : null;
-        providerMap.set(provider.id, {
-          id: provider.id,
-          name: provider.name,
-          supportsOAuth: Boolean(provider.auth.oauth),
-          oauthLabel: provider.auth.oauth?.loginLabel ?? provider.auth.oauth?.name ?? null,
-          oauthIsSubscription: provider.auth.oauth?.isSubscription === true,
-          supportsApiKey: Boolean(provider.auth.apiKey),
-          apiKeyLabel: provider.auth.apiKey?.name ?? null,
-          modelCount: runtime.getModels(provider.id).length,
-          configured: activeAuthType !== null,
-          activeAuthType,
-          isDefaultProvider: defaultProvider === provider.id,
+        for (const profile of profiles) {
+          if (providerMap.has(profile.providerId)) continue;
+          providerMap.set(profile.providerId, {
+            id: profile.providerId,
+            name: profile.providerName,
+            supportsOAuth: profile.authType === 'oauth',
+            oauthLabel: null,
+            oauthIsSubscription: profile.isSubscription,
+            supportsApiKey: true,
+            apiKeyLabel: `${profile.providerName} API key`,
+            modelCount: runtime.getModels(profile.providerId).length,
+            configured: profile.activeForProvider,
+            activeAuthType: profile.activeForProvider ? profile.authType : null,
+            isDefaultProvider: defaultProvider === profile.providerId,
+          });
+        }
+        const providers = [...providerMap.values()].sort((left, right) => {
+          if (left.isDefaultProvider !== right.isDefaultProvider) return left.isDefaultProvider ? -1 : 1;
+          if (left.configured !== right.configured) return left.configured ? -1 : 1;
+          const rankDiff = providerSortRank(left.id) - providerSortRank(right.id);
+          if (rankDiff !== 0) return rankDiff;
+          if (left.supportsOAuth !== right.supportsOAuth) return left.supportsOAuth ? -1 : 1;
+          return left.name.localeCompare(right.name);
         });
-      }
-      for (const profile of profiles) {
-        if (providerMap.has(profile.providerId)) continue;
-        providerMap.set(profile.providerId, {
-          id: profile.providerId,
-          name: profile.providerName,
-          supportsOAuth: profile.authType === 'oauth',
-          oauthLabel: null,
-          oauthIsSubscription: profile.isSubscription,
-          supportsApiKey: true,
-          apiKeyLabel: `${profile.providerName} API key`,
-          modelCount: runtime.getModels(profile.providerId).length,
-          configured: profile.activeForProvider,
-          activeAuthType: profile.activeForProvider ? profile.authType : null,
-          isDefaultProvider: defaultProvider === profile.providerId,
-        });
-      }
-      const providers = [...providerMap.values()].sort((left, right) => {
-        if (left.isDefaultProvider !== right.isDefaultProvider) return left.isDefaultProvider ? -1 : 1;
-        if (left.configured !== right.configured) return left.configured ? -1 : 1;
-        const rankDiff = providerSortRank(left.id) - providerSortRank(right.id);
-        if (rankDiff !== 0) return rankDiff;
-        if (left.supportsOAuth !== right.supportsOAuth) return left.supportsOAuth ? -1 : 1;
-        return left.name.localeCompare(right.name);
-      });
 
-      return {
-        login: this.login,
-        device: this.device,
-        defaultProvider,
-        defaultModel,
-        loginTarget: this.loginTarget,
-        profiles,
-        providers,
-      };
+        // If login/account state transitioned while awaiting I/O above, retry so login, settings, and vault stay consistent.
+        if (
+          (this.stateEpoch !== epochRef || this.login !== loginRef || this.loginTarget !== loginTargetRef)
+          && attempt < maxRetries
+        ) {
+          continue;
+        }
+
+        return {
+          login,
+          device: this.device,
+          defaultProvider,
+          defaultModel,
+          loginTarget,
+          profiles,
+          providers,
+        };
+      }
     } catch (cause) {
       // JSON parser messages include a source fragment, which can contain a credential.
       if (cause instanceof SyntaxError) throw new HttpError(500, '账户配置文件格式错误');
@@ -504,13 +525,15 @@ export class Accounts {
       promise: Promise.resolve(),
     };
     this.active = operation;
-    this.loginTarget = {
-      providerId,
-      providerName: provider.name,
-      profileId,
-      profileName,
-    };
-    this.login = { phase: 'pending', id: operation.id, challenge: null, prompt: null, progress: null };
+    this.setLoginState(
+      { phase: 'pending', id: operation.id, challenge: null, prompt: null, progress: null },
+      {
+        providerId,
+        providerName: provider.name,
+        profileId,
+        profileName,
+      },
+    );
     operation.promise = this.runLogin(operation);
     return this.snapshot();
   }
@@ -529,7 +552,7 @@ export class Accounts {
     }
     this.pendingPrompt.resolve(value);
     this.pendingPrompt = null;
-    if (this.login.phase === 'pending') this.login = { ...this.login, prompt: null };
+    if (this.login.phase === 'pending') this.setLoginState({ ...this.login, prompt: null });
     return this.snapshot();
   }
 
@@ -721,10 +744,10 @@ export class Accounts {
 
     if (shouldLogoutRuntime) {
       await (await this.runtime).logout(targetProvider);
+      this.stateEpoch += 1;
       await this.notifyChanged(targetProvider);
     }
-    this.login = { phase: 'idle' };
-    this.loginTarget = null;
+    this.setLoginState({ phase: 'idle' }, null);
     return this.snapshot();
   }
 
@@ -740,6 +763,7 @@ export class Accounts {
       const providerId = profileId.slice(7);
       if (this.active?.providerId === providerId) await this.cancelLogin(this.active.id);
       await (await this.runtime).logout(providerId);
+      this.stateEpoch += 1;
       await this.notifyChanged(providerId);
       return this.snapshot();
     }
@@ -769,6 +793,7 @@ export class Accounts {
     if (removedProviderId && wasActive) {
       if (this.active?.providerId === removedProviderId) await this.cancelLogin(this.active.id);
       await (await this.runtime).logout(removedProviderId);
+      this.stateEpoch += 1;
       await this.notifyChanged(removedProviderId);
     }
     return this.snapshot();
@@ -785,6 +810,14 @@ export class Accounts {
     this.lifecycle.abort(new Error('Server closed'));
   }
 
+  private setLoginState(login: AccountLogin, loginTarget?: AccountLoginTarget | null): void {
+    this.login = login;
+    if (loginTarget !== undefined) {
+      this.loginTarget = loginTarget;
+    }
+    this.stateEpoch += 1;
+  }
+
   private async runLogin(operation: LoginOperation): Promise<void> {
     try {
       const runtime = await this.runtime;
@@ -794,21 +827,21 @@ export class Accounts {
         notify: event => {
           if (this.login.phase !== 'pending' || this.login.id !== operation.id) return;
           if (event.type === 'auth_url') {
-            this.login = {
+            this.setLoginState({
               ...this.login,
               challenge: {
                 kind: 'url',
                 url: event.url,
                 ...(event.instructions ? { instructions: event.instructions } : {}),
               },
-            };
+            });
           } else if (event.type === 'device_code') {
-            this.login = {
+            this.setLoginState({
               ...this.login,
               challenge: { kind: 'device_code', url: event.verificationUri, code: event.userCode },
-            };
+            });
           } else if (event.type === 'info' || event.type === 'progress') {
-            this.login = { ...this.login, progress: event.message };
+            this.setLoginState({ ...this.login, progress: event.message });
           }
         },
       }, {
@@ -864,11 +897,11 @@ export class Accounts {
         await this.updateDefaultSettings(operation.providerId, undefined);
       }
       await this.notifyChanged(operation.providerId);
-      this.login = { phase: 'completed' };
+      this.setLoginState({ phase: 'completed' });
     } catch (cause) {
-      this.login = operation.controller.signal.aborted
+      this.setLoginState(operation.controller.signal.aborted
         ? { phase: 'cancelled' }
-        : { phase: 'failed', error: accountError(cause) };
+        : { phase: 'failed', error: accountError(cause) });
     } finally {
       this.pendingPrompt = null;
       this.active = null;
@@ -903,12 +936,12 @@ export class Accounts {
             placeholder: prompt.placeholder ?? '',
             ...(prompt.type !== 'manual_code' ? { kind: prompt.type } : {}),
           };
-      this.login = { ...this.login, prompt: uiPrompt };
+      this.setLoginState({ ...this.login, prompt: uiPrompt });
     }
     return new Promise<string>((resolve, reject) => {
       const abort = () => {
         this.pendingPrompt = null;
-        if (this.login.phase === 'pending') this.login = { ...this.login, prompt: null };
+        if (this.login.phase === 'pending') this.setLoginState({ ...this.login, prompt: null });
         reject(signal.reason);
       };
       signal.addEventListener('abort', abort, { once: true });
@@ -940,6 +973,7 @@ export class Accounts {
   private async writeProviderCredential(providerId: string, credential: Credential): Promise<void> {
     if (this.dependencies.credentials) {
       await this.dependencies.credentials.modify(providerId, async () => credential, { signal: this.lifecycle.signal });
+      this.stateEpoch += 1;
       return;
     }
     await mkdir(dirname(this.authPath), { recursive: true, mode: 0o700 });
@@ -965,6 +999,7 @@ export class Accounts {
       }
       current[providerId] = credential;
       await writeFile(this.authPath, `${JSON.stringify(current, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+      this.stateEpoch += 1;
     } finally {
       await release();
     }
@@ -1014,6 +1049,7 @@ export class Accounts {
     }
 
     await writeJsonAtomic(this.settingsPath, next);
+    this.stateEpoch += 1;
   }
 
   private async readVault(): Promise<StoredAuthVault> {
@@ -1032,6 +1068,7 @@ export class Accounts {
 
   private async writeVault(vault: StoredAuthVault): Promise<void> {
     await writeJsonAtomic(this.profilesPath, vault);
+    this.stateEpoch += 1;
   }
 
   private mutateVault<T>(fn: (vault: StoredAuthVault) => Promise<T>): Promise<T> {

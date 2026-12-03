@@ -1,6 +1,16 @@
 import { z } from 'zod';
 import {
+  agentHarnessIdSchema,
+  agentInteractionKindSchema,
+  agentInteractionQuestionSchema,
+  agentPlanStepSchema,
+  agentToolCategorySchema,
   fileReferenceSchema,
+  type AgentHarnessId,
+  type AgentInteractionKind,
+  type AgentInteractionQuestion,
+  type AgentPlanStep,
+  type AgentToolCategory,
   type EventRecord,
   type TaskRecord,
   type TaskStatus,
@@ -63,6 +73,103 @@ const compactionEnd = z
     'Compaction end must contain a summary, cancellation, or error',
   );
 
+const agentMessageEvent = z
+  .object({
+    harness: agentHarnessIdSchema.optional(),
+    messageId: z.string().optional(),
+    role: z.enum(['user', 'assistant', 'system']).optional(),
+    text: z.string().optional(),
+    thinking: z.string().optional(),
+    delta: z.string().optional(),
+    textDelta: z.string().optional(),
+    thinkingDelta: z.string().optional(),
+    content: z.union([z.string(), z.array(contentBlock)]).optional(),
+    images: z
+      .array(
+        z
+          .object({
+            mimeType: z.string(),
+            data: z.string(),
+          })
+          .passthrough(),
+      )
+      .optional(),
+    errorMessage: z.string().optional(),
+  })
+  .passthrough();
+
+const agentToolStart = z
+  .object({
+    harness: agentHarnessIdSchema.optional(),
+    toolCallId: z.string(),
+    toolName: z.string(),
+    category: agentToolCategorySchema.optional(),
+    args: z.unknown(),
+    patch: z.string().optional(),
+    parentToolCallId: z.string().optional(),
+  })
+  .passthrough();
+
+const agentToolUpdate = z
+  .object({
+    harness: agentHarnessIdSchema.optional(),
+    toolCallId: z.string(),
+    partialResult: z.unknown().optional(),
+    category: agentToolCategorySchema.optional(),
+    patch: z.string().optional(),
+    parentToolCallId: z.string().optional(),
+  })
+  .passthrough();
+
+const agentToolEnd = z
+  .object({
+    harness: agentHarnessIdSchema.optional(),
+    toolCallId: z.string(),
+    result: z.unknown(),
+    isError: z.boolean(),
+    category: agentToolCategorySchema.optional(),
+    patch: z.string().optional(),
+    parentToolCallId: z.string().optional(),
+  })
+  .passthrough();
+
+const agentPlanUpdated = z
+  .object({
+    harness: agentHarnessIdSchema.optional(),
+    planId: z.string().optional(),
+    title: z.string().optional(),
+    steps: z.array(agentPlanStepSchema),
+  })
+  .passthrough();
+
+const agentInteractionRequested = z
+  .object({
+    harness: agentHarnessIdSchema.optional(),
+    interactionId: z.string().min(1),
+    kind: agentInteractionKindSchema,
+    title: z.string(),
+    description: z.string().optional(),
+    toolName: z.string().optional(),
+    command: z.string().optional(),
+    filePath: z.string().optional(),
+    patch: z.string().optional(),
+    diff: z.string().optional(),
+    questions: z.array(agentInteractionQuestionSchema).optional(),
+  })
+  .passthrough();
+
+const agentInteractionResolved = z
+  .object({
+    harness: agentHarnessIdSchema.optional(),
+    interactionId: z.string().min(1),
+    resolution: z.enum(['allowed', 'allowed_session', 'denied', 'answered', 'cancelled']).optional(),
+    status: z.enum(['resolved', 'aborted', 'expired']).optional(),
+    decision: z.string().optional(),
+    answers: z.record(z.string(), z.union([z.string(), z.array(z.string())])).optional(),
+    reason: z.string().optional(),
+  })
+  .passthrough();
+
 export interface TranscriptImage {
   mimeType: string;
   data: string;
@@ -81,6 +188,7 @@ export type TranscriptEntry =
       kind: 'assistant';
       id: string;
       taskId: string | null;
+      harness?: AgentHarnessId;
       text: string;
       thinking: string;
       streaming: boolean;
@@ -92,6 +200,10 @@ export type TranscriptEntry =
       id: string;
       toolCallId: string;
       taskId: string | null;
+      harness?: AgentHarnessId;
+      category?: AgentToolCategory;
+      patch?: string;
+      parentToolCallId?: string;
       name: string;
       args: string;
       result: string;
@@ -99,13 +211,59 @@ export type TranscriptEntry =
       startedAt: number;
       finishedAt: number | null;
     }
+  | {
+      kind: 'plan';
+      id: string;
+      planId?: string;
+      taskId: string | null;
+      harness?: AgentHarnessId;
+      title?: string;
+      steps: AgentPlanStep[];
+    }
+  | {
+      kind: 'interaction';
+      id: string;
+      interactionId: string;
+      taskId: string | null;
+      harness?: AgentHarnessId;
+      interactionKind: AgentInteractionKind;
+      title: string;
+      description?: string;
+      toolName?: string;
+      command?: string;
+      filePath?: string;
+      patch?: string;
+      questions?: AgentInteractionQuestion[];
+      status: 'pending' | 'resolved';
+      resolution?: string;
+      decision?: string;
+      answers?: Record<string, string | string[]>;
+      reason?: string;
+    }
   | { kind: 'notice'; id: string; text: string; error: boolean };
 
 function displayValue(value: unknown): string {
+  if (value === undefined || value === null) return '';
   if (typeof value === 'string') return value;
   const result = displayContent.safeParse(value);
   if (result.success) return result.data.content.map((block) => block.text ?? '').join('\n');
   return JSON.stringify(value, null, 2) ?? '';
+}
+
+function extractBlocksText(content: string | Array<z.infer<typeof contentBlock>>): string {
+  if (typeof content === 'string') return content;
+  return content
+    .filter((block) => block.type === 'text')
+    .map((block) => block.text ?? '')
+    .join('');
+}
+
+function extractBlocksThinking(content: string | Array<z.infer<typeof contentBlock>>): string {
+  if (typeof content === 'string') return '';
+  return content
+    .filter((block) => block.type === 'thinking')
+    .map((block) => block.thinking ?? '')
+    .join('');
 }
 
 export interface ConversationView {
@@ -133,6 +291,8 @@ export class ConversationProjector {
   private readonly tasks: Map<string, TaskRecord>;
   private readonly activeMessages: Map<string | null, number>;
   private readonly activeTools: Map<string, number>;
+  private readonly activePlans = new Map<string, number>();
+  private readonly activeInteractions = new Map<string, number>();
   private readonly taskEntries = new Map<string | null, number[]>();
 
   constructor(snapshot?: ConversationSnapshot) {
@@ -141,7 +301,19 @@ export class ConversationProjector {
     this.activeMessages = new Map(snapshot?.activeMessages);
     this.activeTools = new Map(snapshot?.activeTools);
     this.entries.forEach((entry, index) => {
-      if (entry.kind === 'assistant' || entry.kind === 'tool') this.trackTaskEntry(entry.taskId, index);
+      if (
+        entry.kind === 'assistant'
+        || entry.kind === 'tool'
+        || entry.kind === 'plan'
+        || entry.kind === 'interaction'
+      ) {
+        this.trackTaskEntry(entry.taskId, index);
+      }
+      if (entry.kind === 'plan') {
+        this.activePlans.set(JSON.stringify([entry.taskId, entry.planId ?? null]), index);
+      } else if (entry.kind === 'interaction' && entry.status === 'pending') {
+        this.activeInteractions.set(entry.interactionId, index);
+      }
     });
   }
 
@@ -189,6 +361,14 @@ export class ConversationProjector {
               result: [entry.result, reason].filter(Boolean).join('\n\n'),
               finishedAt: Date.parse(event.createdAt),
             };
+          }
+          if (entry.kind === 'interaction' && entry.status === 'pending') {
+            entries[index] = {
+              ...entry,
+              status: 'resolved',
+              resolution: 'cancelled',
+            };
+            this.activeInteractions.delete(entry.interactionId);
           }
         }
       }
@@ -256,6 +436,85 @@ export class ConversationProjector {
       else this.activeMessages.delete(event.taskId);
       return true;
     }
+    if (['agent.message_start', 'agent.message_update', 'agent.message_end'].includes(event.type)) {
+      const raw = agentMessageEvent.parse(event.data);
+      const role = raw.role ?? 'assistant';
+      if (role === 'user') {
+        if (!event.taskId) return false;
+        const images: TranscriptImage[] = [
+          ...(raw.images ?? []).map(img => ({ mimeType: img.mimeType, data: img.data })),
+          ...(Array.isArray(raw.content)
+            ? raw.content.flatMap((block) =>
+                block.type === 'image' && block.data && block.mimeType
+                  ? [{ mimeType: block.mimeType, data: block.data }]
+                  : [],
+              )
+            : []),
+        ];
+        if (!images.length) return false;
+        const userIndex = entries.findIndex(
+          (entry) => entry.kind === 'user' && entry.id === `task:${event.taskId}`,
+        );
+        if (userIndex < 0) return false;
+        const existing = entries[userIndex]!;
+        if (existing.kind !== 'user' || existing.images?.length === images.length) return false;
+        entries[userIndex] = { ...existing, images };
+        return true;
+      }
+      if (role !== 'assistant') return false;
+      const previousIndex = event.type === 'agent.message_start' ? undefined : this.activeMessages.get(event.taskId);
+      const index = previousIndex ?? entries.length;
+      const previous = entries[index];
+      const prevAssistant = previous?.kind === 'assistant' ? previous : undefined;
+      const timestamp = Date.parse(event.createdAt);
+
+      let text: string;
+      if (typeof raw.text === 'string') {
+        text = raw.text;
+      } else if (raw.content !== undefined) {
+        text = extractBlocksText(raw.content);
+      } else if (typeof raw.textDelta === 'string' || typeof raw.delta === 'string') {
+        text = (prevAssistant?.text ?? '') + (raw.textDelta ?? raw.delta ?? '');
+      } else {
+        text = prevAssistant?.text ?? '';
+      }
+
+      let thinking: string;
+      if (typeof raw.thinking === 'string') {
+        thinking = raw.thinking;
+      } else if (raw.content !== undefined && Array.isArray(raw.content)) {
+        thinking = extractBlocksThinking(raw.content);
+      } else if (typeof raw.thinkingDelta === 'string') {
+        thinking = (prevAssistant?.thinking ?? '') + raw.thinkingDelta;
+      } else {
+        thinking = prevAssistant?.thinking ?? '';
+      }
+
+      const streaming = event.type !== 'agent.message_end';
+      const harness = raw.harness ?? prevAssistant?.harness;
+      const entry: TranscriptEntry = {
+        kind: 'assistant',
+        id: prevAssistant ? prevAssistant.id : `assistant:${event.id}`,
+        taskId: event.taskId,
+        ...(harness ? { harness } : {}),
+        text,
+        thinking,
+        streaming,
+        startedAt: prevAssistant ? prevAssistant.startedAt : timestamp,
+        activityEndedAt:
+          (prevAssistant ? prevAssistant.activityEndedAt : null) ??
+          (text.trim() || !streaming ? timestamp : null),
+      };
+      if (previousIndex === undefined) {
+        this.trackTaskEntry(event.taskId, index);
+        entries.push(entry);
+      } else {
+        entries[index] = entry;
+      }
+      if (streaming) this.activeMessages.set(event.taskId, index);
+      else this.activeMessages.delete(event.taskId);
+      return true;
+    }
     if (event.type === 'pi.tool_execution_start') {
       const tool = toolStart.parse(event.data);
       const key = JSON.stringify([event.taskId, tool.toolCallId]);
@@ -293,6 +552,130 @@ export class ConversationProjector {
         finishedAt: ended ? Date.parse(event.createdAt) : null,
       };
       if (ended) this.activeTools.delete(key);
+    } else if (event.type === 'agent.tool_execution_start') {
+      const tool = agentToolStart.parse(event.data);
+      const key = JSON.stringify([event.taskId, tool.toolCallId]);
+      this.activeTools.set(key, entries.length);
+      this.trackTaskEntry(event.taskId, entries.length);
+      entries.push({
+        kind: 'tool',
+        id: `tool:${event.id}`,
+        toolCallId: tool.toolCallId,
+        taskId: event.taskId,
+        ...(tool.harness ? { harness: tool.harness } : {}),
+        ...(tool.category ? { category: tool.category } : {}),
+        ...(tool.patch !== undefined ? { patch: tool.patch } : {}),
+        ...(tool.parentToolCallId ? { parentToolCallId: tool.parentToolCallId } : {}),
+        name: tool.toolName,
+        args: displayValue(tool.args),
+        result: '',
+        status: 'running',
+        startedAt: Date.parse(event.createdAt),
+        finishedAt: null,
+      });
+    } else if (
+      event.type === 'agent.tool_execution_update' ||
+      event.type === 'agent.tool_execution_end'
+    ) {
+      const tool =
+        event.type === 'agent.tool_execution_end'
+          ? agentToolEnd.parse(event.data)
+          : agentToolUpdate.parse(event.data);
+      const key = JSON.stringify([event.taskId, tool.toolCallId]);
+      const index = this.activeTools.get(key);
+      if (index === undefined) return false;
+      const entry = entries[index] as Extract<TranscriptEntry, { kind: 'tool' }>;
+      const ended = 'isError' in tool;
+      const nextResult = ended
+        ? displayValue(tool.result)
+        : (tool.partialResult !== undefined ? displayValue(tool.partialResult) : entry.result);
+      entries[index] = {
+        ...entry,
+        ...(tool.harness ? { harness: tool.harness } : {}),
+        ...(tool.category ? { category: tool.category } : {}),
+        ...(tool.patch !== undefined ? { patch: tool.patch } : {}),
+        ...(tool.parentToolCallId ? { parentToolCallId: tool.parentToolCallId } : {}),
+        result: nextResult,
+        status: ended ? (tool.isError ? 'failed' : 'completed') : 'running',
+        finishedAt: ended ? Date.parse(event.createdAt) : null,
+      };
+      if (ended) this.activeTools.delete(key);
+    } else if (event.type === 'agent.plan_updated') {
+      const plan = agentPlanUpdated.parse(event.data);
+      const key = JSON.stringify([event.taskId, plan.planId ?? null]);
+      const existingIndex = this.activePlans.get(key);
+      if (existingIndex !== undefined) {
+        const previous = entries[existingIndex];
+        if (previous?.kind === 'plan') {
+          entries[existingIndex] = {
+            ...previous,
+            ...(plan.harness ? { harness: plan.harness } : {}),
+            ...(plan.title !== undefined ? { title: plan.title } : {}),
+            steps: plan.steps,
+          };
+          return true;
+        }
+      }
+      const index = entries.length;
+      this.activePlans.set(key, index);
+      this.trackTaskEntry(event.taskId, index);
+      entries.push({
+        kind: 'plan',
+        id: `plan:${event.id}`,
+        ...(plan.planId ? { planId: plan.planId } : {}),
+        taskId: event.taskId,
+        ...(plan.harness ? { harness: plan.harness } : {}),
+        ...(plan.title !== undefined ? { title: plan.title } : {}),
+        steps: plan.steps,
+      });
+    } else if (event.type === 'agent.interaction_requested') {
+      const req = agentInteractionRequested.parse(event.data);
+      const patch = req.patch ?? req.diff;
+      const index = entries.length;
+      this.activeInteractions.set(req.interactionId, index);
+      this.trackTaskEntry(event.taskId, index);
+      entries.push({
+        kind: 'interaction',
+        id: `interaction:${event.id}`,
+        interactionId: req.interactionId,
+        taskId: event.taskId,
+        ...(req.harness ? { harness: req.harness } : {}),
+        interactionKind: req.kind,
+        title: req.title,
+        ...(req.description !== undefined ? { description: req.description } : {}),
+        ...(req.toolName !== undefined ? { toolName: req.toolName } : {}),
+        ...(req.command !== undefined ? { command: req.command } : {}),
+        ...(req.filePath !== undefined ? { filePath: req.filePath } : {}),
+        ...(patch !== undefined ? { patch } : {}),
+        ...(req.questions !== undefined ? { questions: req.questions } : {}),
+        status: 'pending',
+      });
+    } else if (event.type === 'agent.interaction_resolved') {
+      const res = agentInteractionResolved.parse(event.data);
+      let index = this.activeInteractions.get(res.interactionId);
+      if (index === undefined) {
+        const found = entries.findIndex(
+          (entry) => entry.kind === 'interaction' && entry.interactionId === res.interactionId,
+        );
+        if (found >= 0) index = found;
+      }
+      if (index === undefined) return false;
+      const previous = entries[index];
+      if (!previous || previous.kind !== 'interaction') return false;
+      const resolution = res.resolution ?? (
+        res.status === 'aborted' || res.status === 'expired'
+          ? 'cancelled'
+          : (res.decision === 'deny' ? 'denied' : 'allowed')
+      );
+      entries[index] = {
+        ...previous,
+        status: 'resolved',
+        resolution,
+        ...(res.decision !== undefined ? { decision: res.decision } : {}),
+        ...(res.answers !== undefined ? { answers: res.answers } : {}),
+        ...(res.reason !== undefined ? { reason: res.reason } : {}),
+      };
+      this.activeInteractions.delete(res.interactionId);
     } else if (event.type === 'pi.compaction_end') {
       const data = compactionEnd.parse(event.data);
       entries.push({
@@ -444,4 +827,3 @@ export function readStoredPrompt(text: string): ReturnType<typeof decodePromptWi
     return { text, references: [] };
   }
 }
-

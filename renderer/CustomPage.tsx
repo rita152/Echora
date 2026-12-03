@@ -5,9 +5,10 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import type { SessionRecord } from '../src/domain.js';
+import type { AgentHarnessId, SessionRecord } from '../src/domain.js';
 import type {
   CustomExtensionItem,
+  CustomHarnessScope,
   CustomMcpExposure,
   CustomMcpServerItem,
   CustomMcpTestResult,
@@ -18,6 +19,27 @@ import type {
   CustomSkillItem,
   RemoteDeviceSummary,
 } from '../desktop/contracts.js';
+import {
+  CUSTOM_HARNESS_FILTERS,
+  MCP_SYNC_TARGET_HARNESSES,
+  SYNC_TARGET_HARNESSES,
+  customExtensionKindLabel,
+  defaultMcpSyncTargets,
+  defaultSkillSyncTargets,
+  filterCustomExtensions,
+  filterCustomMcpServers,
+  filterCustomSkills,
+  filterCustomTemplates,
+  isExtensionMutable,
+  isMcpServerMutable,
+  isMcpServerRemovable,
+  isMcpServerSyncable,
+  isSkillToggleable,
+  mcpServerKey,
+  resolveSkillSubmitSyncTargets,
+  type CustomHarnessFilter,
+} from './custom-model';
+import { HARNESS_ORDER, harnessDisplayName } from './harness-ui-model';
 import { Icon } from './Icon';
 import { notifyCommandCatalogInvalidated } from './composer-commands';
 import './pages.css';
@@ -187,10 +209,7 @@ function skillOriginLabel(origin: CustomSkillItem['origin']): string {
 }
 
 function extensionKindLabel(kind: CustomExtensionItem['kind']): string {
-  if (kind === 'npm') return 'npm 包';
-  if (kind === 'git') return 'Git 仓库';
-  if (kind === 'local') return '本地路径';
-  return '自动发现';
+  return customExtensionKindLabel(kind);
 }
 
 function mcpExposureLabel(exposure: CustomMcpExposure): string {
@@ -238,6 +257,7 @@ export function CustomPage({
   const [selectedProjectCwd, setSelectedProjectCwd] = useState<string>(() => session?.cwd ?? activeCwd ?? '');
   const [remoteCwdDraft, setRemoteCwdDraft] = useState<string>('');
   const [scopeFilter, setScopeFilter] = useState<ScopeFilter>('all');
+  const [harnessFilter, setHarnessFilter] = useState<CustomHarnessFilter>('all');
   const [extensionFilter, setExtensionFilter] = useState<'all' | 'enabled'>('all');
   const [query, setQuery] = useState('');
 
@@ -248,10 +268,17 @@ export function CustomPage({
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [expandedItems, setExpandedItems] = useState<Record<string, boolean>>({});
+  const [syncDialog, setSyncDialog] = useState<
+    | { kind: 'skill'; skill: CustomSkillItem; targets: AgentHarnessId[] }
+    | { kind: 'mcp'; server: CustomMcpServerItem; targets: AgentHarnessId[] }
+    | null
+  >(null);
 
   // Skills panels
   const [skillPanelMode, setSkillPanelMode] = useState<'none' | 'import' | 'create'>('none');
   const [skillScope, setSkillScope] = useState<CustomResourceScope>('global');
+  const [skillHarness, setSkillHarness] = useState<CustomHarnessScope>('universal');
+  const [skillSyncTargets, setSkillSyncTargets] = useState<AgentHarnessId[]>(() => [...HARNESS_ORDER]);
   const [skillSourceType, setSkillSourceType] = useState<'local' | 'git'>('local');
   const [skillSourceInput, setSkillSourceInput] = useState('');
   const [skillImportName, setSkillImportName] = useState('');
@@ -365,58 +392,54 @@ export function CustomPage({
     [devices, selectedDeviceId],
   );
 
-  const normalizedQuery = query.trim().toLowerCase();
-  const matchesScope = (scope: CustomResourceScope) => scopeFilter === 'all' || scopeFilter === scope;
+  const visibleSkills = useMemo(
+    () =>
+      snapshot
+        ? filterCustomSkills(snapshot.skills, {
+            scope: scopeFilter,
+            harness: harnessFilter,
+            query,
+          })
+        : [],
+    [snapshot, scopeFilter, harnessFilter, query],
+  );
 
-  const visibleSkills = useMemo(() => {
-    if (!snapshot) return [];
-    return snapshot.skills.filter((item) => {
-      if (!matchesScope(item.scope)) return false;
-      if (!normalizedQuery) return true;
-      return `${item.name} ${item.description} ${item.filePath} ${item.source}`
-        .toLowerCase()
-        .includes(normalizedQuery);
-    });
-  }, [snapshot, scopeFilter, normalizedQuery]);
+  const visibleMcpServers = useMemo(
+    () =>
+      snapshot
+        ? filterCustomMcpServers(snapshot.mcpServers, {
+            scope: scopeFilter,
+            harness: harnessFilter,
+            query,
+          })
+        : [],
+    [snapshot, scopeFilter, harnessFilter, query],
+  );
 
-  const visibleMcpServers = useMemo(() => {
-    if (!snapshot) return [];
-    return snapshot.mcpServers.filter((item) => {
-      if (!matchesScope(item.scope)) return false;
-      if (!normalizedQuery) return true;
-      const toolText = item.tools.map((t) => `${t.name} ${t.description}`).join(' ');
-      return `${item.name} ${item.description ?? ''} ${item.command ?? ''} ${item.url ?? ''} ${toolText}`
-        .toLowerCase()
-        .includes(normalizedQuery);
-    });
-  }, [snapshot, scopeFilter, normalizedQuery]);
+  const visibleExtensions = useMemo(
+    () =>
+      snapshot
+        ? filterCustomExtensions(snapshot.extensions, {
+            scope: scopeFilter,
+            harness: harnessFilter,
+            onlyEnabled: extensionFilter === 'enabled',
+            query,
+          })
+        : [],
+    [snapshot, scopeFilter, harnessFilter, extensionFilter, query],
+  );
 
-  const visibleExtensions = useMemo(() => {
-    if (!snapshot) return [];
-    return snapshot.extensions.filter((item) => {
-      if (!matchesScope(item.scope)) return false;
-      if (extensionFilter === 'enabled' && !item.enabled) return false;
-      if (!normalizedQuery) return true;
-      const extras = [
-        ...item.tools.map((t) => `${t.name} ${t.description}`),
-        ...item.commands.map((c) => `${c.name} ${c.description}`),
-      ].join(' ');
-      return `${item.name} ${item.description} ${item.path} ${item.source} ${extras}`
-        .toLowerCase()
-        .includes(normalizedQuery);
-    });
-  }, [snapshot, scopeFilter, extensionFilter, normalizedQuery]);
-
-  const visibleTemplates = useMemo(() => {
-    if (!snapshot) return [];
-    return snapshot.promptTemplates.filter((item) => {
-      if (!matchesScope(item.scope)) return false;
-      if (!normalizedQuery) return true;
-      return `${item.name} ${item.description} ${item.filePath}`
-        .toLowerCase()
-        .includes(normalizedQuery);
-    });
-  }, [snapshot, scopeFilter, normalizedQuery]);
+  const visibleTemplates = useMemo(
+    () =>
+      snapshot
+        ? filterCustomTemplates(snapshot.promptTemplates, {
+            scope: scopeFilter,
+            harness: harnessFilter,
+            query,
+          })
+        : [],
+    [snapshot, scopeFilter, harnessFilter, query],
+  );
 
   async function runResourceAction(key: string, action: () => Promise<void>, clearNotice = true) {
     setBusyKey(key);
@@ -433,6 +456,11 @@ export function CustomPage({
 
   // ---- Skill handlers ----
 
+  function handleSkillHarnessChange(next: CustomHarnessScope) {
+    setSkillHarness(next);
+    setSkillSyncTargets(next === 'universal' ? [...HARNESS_ORDER] : [next]);
+  }
+
   async function handleImportSkill() {
     if (!skillSourceInput.trim()) {
       setError('请输入本地路径或 Git 仓库地址。');
@@ -442,12 +470,15 @@ export function CustomPage({
       setError('项目作用域需要先选择当前项目目录。');
       return;
     }
+    const resolvedSyncTargets = resolveSkillSubmitSyncTargets(skillHarness, skillSyncTargets);
     await runResourceAction('skill:import', async () => {
       const result = await window.echora.request<{ imported: string[]; snapshot: CustomResourcesSnapshot }>(
         'POST',
         '/custom/skills/import',
         {
           scope: skillScope,
+          harness: skillHarness,
+          ...(resolvedSyncTargets ? { syncTargets: resolvedSyncTargets } : {}),
           source: skillSourceInput.trim(),
           sourceType: skillSourceType,
           ...(skillImportName.trim() ? { name: skillImportName.trim() } : {}),
@@ -473,6 +504,7 @@ export function CustomPage({
       setError('项目作用域需要先选择当前项目目录。');
       return;
     }
+    const resolvedSyncTargets = resolveSkillSubmitSyncTargets(skillHarness, skillSyncTargets);
     await runResourceAction('skill:create', async () => {
       const createdName = skillCreateName.trim();
       const next = await window.echora.request<CustomResourcesSnapshot>(
@@ -480,6 +512,8 @@ export function CustomPage({
         '/custom/skills/create',
         {
           scope: skillScope,
+          harness: skillHarness,
+          ...(resolvedSyncTargets ? { syncTargets: resolvedSyncTargets } : {}),
           name: createdName,
           description: skillCreateDesc.trim(),
           content: skillCreateBody,
@@ -520,7 +554,30 @@ export function CustomPage({
     }, false);
   }
 
+  async function handleSyncSkill(skill: CustomSkillItem, targets: AgentHarnessId[]) {
+    if (targets.length === 0) {
+      setError('请至少选择一个同步目标引擎。');
+      return;
+    }
+    await runResourceAction(`skill:sync:${skill.id}`, async () => {
+      const next = await window.echora.request<CustomResourcesSnapshot>(
+        'POST',
+        '/custom/skills/sync',
+        {
+          path: skill.filePath,
+          targets,
+          scope: skill.scope,
+          ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
+        },
+        requestDeviceId,
+      );
+      setSyncDialog(null);
+      applyUpdatedSnapshot(next, `已同步技能「${skill.name}」到 ${targets.map(harnessDisplayName).join('、')}。`);
+    });
+  }
+
   async function handleToggleSkill(skill: CustomSkillItem) {
+    if (!isSkillToggleable(skill)) return;
     await runResourceAction(`skill:toggle:${skill.id}`, async () => {
       const next = await window.echora.request<CustomResourcesSnapshot>(
         'POST',
@@ -632,7 +689,9 @@ export function CustomPage({
   }
 
   async function handleToggleMcp(server: CustomMcpServerItem) {
-    await runResourceAction(`mcp:toggle:${server.scope}:${server.name}`, async () => {
+    if (!isMcpServerMutable(server)) return;
+    const serverKey = mcpServerKey(server);
+    await runResourceAction(`mcp:toggle:${serverKey}`, async () => {
       const next = await window.echora.request<CustomResourcesSnapshot>(
         'POST',
         `/custom/mcp/servers/${encodeURIComponent(server.name)}/toggle`,
@@ -648,13 +707,15 @@ export function CustomPage({
   }
 
   async function handleTestMcp(server: CustomMcpServerItem) {
-    const key = `mcp:${server.scope}:${server.name}`;
-    await runResourceAction(`mcp:test:${server.scope}:${server.name}`, async () => {
+    const serverKey = mcpServerKey(server);
+    const key = `mcp:${serverKey}`;
+    await runResourceAction(`mcp:test:${serverKey}`, async () => {
       const response = await window.echora.request<{ result: CustomMcpTestResult; snapshot: CustomResourcesSnapshot }>(
         'POST',
         `/custom/mcp/servers/${encodeURIComponent(server.name)}/test`,
         {
           scope: server.scope,
+          ...(server.harness && server.harness !== 'universal' ? { harness: server.harness } : {}),
           ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
         },
         requestDeviceId,
@@ -667,8 +728,33 @@ export function CustomPage({
     });
   }
 
+  async function handleSyncMcp(server: CustomMcpServerItem, targets: AgentHarnessId[]) {
+    if (!isMcpServerSyncable(server)) return;
+    if (targets.length === 0) {
+      setError('请至少选择一个同步目标引擎。');
+      return;
+    }
+    const serverKey = mcpServerKey(server);
+    await runResourceAction(`mcp:sync:${serverKey}`, async () => {
+      const next = await window.echora.request<CustomResourcesSnapshot>(
+        'POST',
+        `/custom/mcp/servers/${encodeURIComponent(server.name)}/sync`,
+        {
+          scope: server.scope,
+          targets,
+          ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
+        },
+        requestDeviceId,
+      );
+      setSyncDialog(null);
+      applyUpdatedSnapshot(next, `已同步 MCP 服务器「${server.name}」到 ${targets.map(harnessDisplayName).join('、')}。`);
+    });
+  }
+
   async function handleRemoveMcp(server: CustomMcpServerItem) {
-    await runResourceAction(`mcp:remove:${server.scope}:${server.name}`, async () => {
+    if (!isMcpServerRemovable(server)) return;
+    const serverKey = mcpServerKey(server);
+    await runResourceAction(`mcp:remove:${serverKey}`, async () => {
       const next = await window.echora.request<CustomResourcesSnapshot>(
         'POST',
         `/custom/mcp/servers/${encodeURIComponent(server.name)}/remove`,
@@ -713,6 +799,7 @@ export function CustomPage({
   }
 
   async function handleToggleExtension(ext: CustomExtensionItem) {
+    if (!isExtensionMutable(ext)) return;
     await runResourceAction(`ext:toggle:${ext.id}`, async () => {
       const next = await window.echora.request<CustomResourcesSnapshot>(
         'POST',
@@ -730,6 +817,7 @@ export function CustomPage({
   }
 
   async function handleUpdateExtension(ext: CustomExtensionItem) {
+    if (!isExtensionMutable(ext)) return;
     await runResourceAction(`ext:update:${ext.id}`, async () => {
       const result = await window.echora.request<{ updated: boolean; message: string; snapshot: CustomResourcesSnapshot }>(
         'POST',
@@ -746,6 +834,7 @@ export function CustomPage({
   }
 
   async function handleRemoveExtension(ext: CustomExtensionItem) {
+    if (!isExtensionMutable(ext)) return;
     await runResourceAction(`ext:remove:${ext.id}`, async () => {
       const next = await window.echora.request<CustomResourcesSnapshot>(
         'POST',
@@ -1130,6 +1219,19 @@ export function CustomPage({
                 </button>
               ))}
             </div>
+            <div className="reference-directory-scopes" role="group" aria-label="Agent 引擎筛选">
+              {CUSTOM_HARNESS_FILTERS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={harnessFilter === item.id ? 'selected' : ''}
+                  aria-pressed={harnessFilter === item.id}
+                  onClick={() => setHarnessFilter(item.id)}
+                >
+                  <span className="reference-directory-scope-label">{item.label}</span>
+                </button>
+              ))}
+            </div>
             {tab === 'extensions' && (
               <div className="reference-directory-scopes" role="group" aria-label="插件状态筛选">
                 <button
@@ -1203,6 +1305,47 @@ export function CustomPage({
                     </option>
                   </select>
                 </div>
+                <div className="custom-form-field">
+                  <label htmlFor="custom-skill-harness">目标引擎 / 同步模式</label>
+                  <select
+                    id="custom-skill-harness"
+                    className="custom-select"
+                    value={skillHarness}
+                    onChange={(event) => handleSkillHarnessChange(event.target.value as CustomHarnessScope)}
+                  >
+                    <option value="universal">Universal Sync（跨引擎同步）</option>
+                    <option value="pi">Pi</option>
+                    <option value="codex">Codex</option>
+                    <option value="claude-code">Claude Code</option>
+                    <option value="antigravity">Antigravity</option>
+                  </select>
+                </div>
+                {skillHarness === 'universal' && (
+                  <div className="custom-form-field full">
+                    <span className="custom-field-label">同步目标引擎（可选）</span>
+                    <div className="custom-sync-targets-row">
+                      {SYNC_TARGET_HARNESSES.map((target) => {
+                        const checked = skillSyncTargets.includes(target.id);
+                        return (
+                          <label key={target.id} className="custom-checkbox-row">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                setSkillSyncTargets((prev) =>
+                                  e.target.checked
+                                    ? Array.from(new Set([...prev, target.id]))
+                                    : prev.filter((id) => id !== target.id),
+                                );
+                              }}
+                            />
+                            <span>{target.label}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
                 <div className="custom-form-field">
                   <label htmlFor="custom-skill-source-type">来源类型</label>
                   <select
@@ -1299,6 +1442,47 @@ export function CustomPage({
                     <option value="project" disabled={!effectiveCwd}>项目</option>
                   </select>
                 </div>
+                <div className="custom-form-field">
+                  <label htmlFor="custom-new-skill-harness">目标引擎 / 同步模式</label>
+                  <select
+                    id="custom-new-skill-harness"
+                    className="custom-select"
+                    value={skillHarness}
+                    onChange={(event) => handleSkillHarnessChange(event.target.value as CustomHarnessScope)}
+                  >
+                    <option value="universal">Universal Sync（跨引擎同步）</option>
+                    <option value="pi">Pi</option>
+                    <option value="codex">Codex</option>
+                    <option value="claude-code">Claude Code</option>
+                    <option value="antigravity">Antigravity</option>
+                  </select>
+                </div>
+                {skillHarness === 'universal' && (
+                  <div className="custom-form-field full">
+                    <span className="custom-field-label">同步目标引擎（可选）</span>
+                    <div className="custom-sync-targets-row">
+                      {SYNC_TARGET_HARNESSES.map((target) => {
+                        const checked = skillSyncTargets.includes(target.id);
+                        return (
+                          <label key={target.id} className="custom-checkbox-row">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                setSkillSyncTargets((prev) =>
+                                  e.target.checked
+                                    ? Array.from(new Set([...prev, target.id]))
+                                    : prev.filter((id) => id !== target.id),
+                                );
+                              }}
+                            />
+                            <span>{target.label}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
                 <div className="custom-form-field">
                   <label htmlFor="custom-new-skill-name">技能名称</label>
                   <input
@@ -1826,6 +2010,14 @@ export function CustomPage({
                             <span className={`custom-badge ${skill.scope === 'project' ? 'scope-project' : ''}`}>
                               {scopeLabel(skill.scope)}
                             </span>
+                            <span className="custom-badge">
+                              {harnessDisplayName(skill.harness ?? 'pi')}
+                            </span>
+                            {skill.syncedHarnesses && skill.syncedHarnesses.length > 0 && (
+                              <span className="custom-badge ok">
+                                已同步: {skill.syncedHarnesses.map(harnessDisplayName).join(', ')}
+                              </span>
+                            )}
                             <span className="custom-badge">{skillOriginLabel(skill.origin)}</span>
                             <span className={`custom-badge ${skill.active ? 'ok' : ''}`}>
                               {skill.active ? '已生效' : skill.enabled ? '未加载' : '已停用'}
@@ -1835,7 +2027,10 @@ export function CustomPage({
                             )}
                           </div>
                           {skill.description && <p className="custom-item-desc">{skill.description}</p>}
-                          <span className="custom-item-path">{skill.filePath}</span>
+                          <span className="custom-item-path">
+                            {skill.filePath}
+                            {skill.symlinkTarget ? ` -> ${skill.symlinkTarget}` : ''}
+                          </span>
                         </div>
                       </div>
                       <div className="custom-item-controls">
@@ -1846,6 +2041,20 @@ export function CustomPage({
                           onClick={() => void handleOpenSkillEditor(skill)}
                         >
                           {skill.editable ? '编辑' : '查看'}
+                        </button>
+                        <button
+                          type="button"
+                          className="custom-secondary-btn custom-btn-sm"
+                          disabled={busyKey === `skill:sync:${skill.id}`}
+                          onClick={() =>
+                            setSyncDialog({
+                              kind: 'skill',
+                              skill,
+                              targets: defaultSkillSyncTargets(skill),
+                            })
+                          }
+                        >
+                          同步
                         </button>
                         {skill.updatable && (
                           <button
@@ -1886,15 +2095,17 @@ export function CustomPage({
                             </button>
                           )
                         )}
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={skill.enabled}
-                          aria-label={`启用技能 ${skill.name}`}
-                          className={`reference-switch ${skill.enabled ? 'selected' : ''}`}
-                          disabled={busyKey === `skill:toggle:${skill.id}`}
-                          onClick={() => void handleToggleSkill(skill)}
-                        />
+                        {isSkillToggleable(skill) && (
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={skill.enabled}
+                            aria-label={`启用技能 ${skill.name}`}
+                            className={`reference-switch ${skill.enabled ? 'selected' : ''}`}
+                            disabled={busyKey === `skill:toggle:${skill.id}`}
+                            onClick={() => void handleToggleSkill(skill)}
+                          />
+                        )}
                       </div>
                     </div>
                   </article>
@@ -1910,16 +2121,20 @@ export function CustomPage({
             <div className="custom-card-list" aria-label="MCP 服务器列表">
               {visibleMcpServers.map((server) => {
                 const status = mcpStatusInfo(server);
-                const expandKey = `mcp:${server.scope}:${server.name}`;
+                const serverKey = mcpServerKey(server);
+                const expandKey = `mcp:${serverKey}`;
                 const expanded = Boolean(expandedItems[expandKey]);
-                const deleteKey = `mcp:${server.scope}:${server.name}`;
+                const deleteKey = `mcp:${serverKey}`;
+                const mutable = isMcpServerMutable(server);
+                const removable = isMcpServerRemovable(server);
+                const syncable = isMcpServerSyncable(server);
                 const endpointPreview = server.transport === 'http'
                   ? (server.url ?? '')
                   : [server.command ?? '', ...server.args].filter(Boolean).join(' ');
 
                 return (
                   <article
-                    key={`${server.scope}:${server.name}`}
+                    key={serverKey}
                     className={`custom-item-card ${!server.enabled ? 'disabled' : ''}`}
                   >
                     <div className="custom-item-head">
@@ -1934,6 +2149,17 @@ export function CustomPage({
                               {scopeLabel(server.scope)}
                               {server.hasProjectOverride ? ' · 项目覆盖' : ''}
                             </span>
+                            <span className="custom-badge">
+                              {harnessDisplayName(server.harness ?? 'pi')}
+                            </span>
+                            {server.syncedHarnesses && server.syncedHarnesses.length > 0 && (
+                              <span className="custom-badge ok">
+                                已同步: {server.syncedHarnesses.map(harnessDisplayName).join(', ')}
+                              </span>
+                            )}
+                            {!mutable && (
+                              <span className="custom-badge">只读 (原生)</span>
+                            )}
                             <span className="custom-badge">{server.transport === 'http' ? 'HTTP' : 'stdio'}</span>
                             <span className="custom-badge">{mcpExposureLabel(server.exposure)}</span>
                             <span className={`custom-badge ${status.tone === 'neutral' ? '' : status.tone}`}>
@@ -1948,10 +2174,10 @@ export function CustomPage({
                         <button
                           type="button"
                           className="custom-secondary-btn custom-btn-sm"
-                          disabled={busyKey === `mcp:test:${server.scope}:${server.name}`}
+                          disabled={busyKey === `mcp:test:${serverKey}`}
                           onClick={() => void handleTestMcp(server)}
                         >
-                          {busyKey === `mcp:test:${server.scope}:${server.name}` ? '测试中…' : '测试连接'}
+                          {busyKey === `mcp:test:${serverKey}` ? '测试中…' : '测试连接'}
                         </button>
                         <button
                           type="button"
@@ -1960,49 +2186,71 @@ export function CustomPage({
                         >
                           {expanded ? '收起工具' : `工具 (${server.tools.length})`}
                         </button>
-                        <button
-                          type="button"
-                          className="custom-secondary-btn custom-btn-sm"
-                          onClick={() => setMcpForm(mcpFormFromServer(server))}
-                        >
-                          编辑
-                        </button>
-                        {confirmDeleteKey === deleteKey ? (
-                          <>
+                        {syncable && (
+                          <button
+                            type="button"
+                            className="custom-secondary-btn custom-btn-sm"
+                            disabled={busyKey === `mcp:sync:${serverKey}`}
+                            onClick={() =>
+                              setSyncDialog({
+                                kind: 'mcp',
+                                server,
+                                targets: defaultMcpSyncTargets(server.syncedHarnesses),
+                              })
+                            }
+                          >
+                            同步
+                          </button>
+                        )}
+                        {mutable && (
+                          <button
+                            type="button"
+                            className="custom-secondary-btn custom-btn-sm"
+                            onClick={() => setMcpForm(mcpFormFromServer(server))}
+                          >
+                            编辑
+                          </button>
+                        )}
+                        {removable && (
+                          confirmDeleteKey === deleteKey ? (
+                            <>
+                              <button
+                                type="button"
+                                className="custom-danger-btn custom-btn-sm"
+                                disabled={busyKey === `mcp:remove:${serverKey}`}
+                                onClick={() => void handleRemoveMcp(server)}
+                              >
+                                确认移除
+                              </button>
+                              <button
+                                type="button"
+                                className="custom-secondary-btn custom-btn-sm"
+                                onClick={() => setConfirmDeleteKey(null)}
+                              >
+                                取消
+                              </button>
+                            </>
+                          ) : (
                             <button
                               type="button"
                               className="custom-danger-btn custom-btn-sm"
-                              disabled={busyKey === `mcp:remove:${server.scope}:${server.name}`}
-                              onClick={() => void handleRemoveMcp(server)}
+                              onClick={() => setConfirmDeleteKey(deleteKey)}
                             >
-                              确认移除
+                              移除
                             </button>
-                            <button
-                              type="button"
-                              className="custom-secondary-btn custom-btn-sm"
-                              onClick={() => setConfirmDeleteKey(null)}
-                            >
-                              取消
-                            </button>
-                          </>
-                        ) : (
+                          )
+                        )}
+                        {mutable && (
                           <button
                             type="button"
-                            className="custom-danger-btn custom-btn-sm"
-                            onClick={() => setConfirmDeleteKey(deleteKey)}
-                          >
-                            移除
-                          </button>
+                            role="switch"
+                            aria-checked={server.enabled}
+                            aria-label={`启用 MCP ${server.name}`}
+                            className={`reference-switch ${server.enabled ? 'selected' : ''}`}
+                            disabled={busyKey === `mcp:toggle:${serverKey}`}
+                            onClick={() => void handleToggleMcp(server)}
+                          />
                         )}
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={server.enabled}
-                          aria-label={`启用 MCP ${server.name}`}
-                          className={`reference-switch ${server.enabled ? 'selected' : ''}`}
-                          disabled={busyKey === `mcp:toggle:${server.scope}:${server.name}`}
-                          onClick={() => void handleToggleMcp(server)}
-                        />
                       </div>
                     </div>
 
@@ -2068,6 +2316,8 @@ export function CustomPage({
                       ? { label: '未激活', tone: 'warn' as const }
                       : { label: '已停用', tone: 'neutral' as const };
 
+                const mutable = isExtensionMutable(ext);
+
                 return (
                   <article
                     key={ext.id}
@@ -2085,6 +2335,12 @@ export function CustomPage({
                             <span className={`custom-badge ${ext.scope === 'project' ? 'scope-project' : ''}`}>
                               {scopeLabel(ext.scope)}
                             </span>
+                            <span className="custom-badge">
+                              {harnessDisplayName(ext.harness ?? 'pi')}
+                            </span>
+                            {!mutable && (
+                              <span className="custom-badge">只读 (原生)</span>
+                            )}
                             <span className="custom-badge">{extensionKindLabel(ext.kind)}</span>
                             <span className={`custom-badge ${statusBadge.tone === 'neutral' ? '' : statusBadge.tone}`}>
                               {statusBadge.label}
@@ -2107,7 +2363,7 @@ export function CustomPage({
                         >
                           {expanded ? '收起详情' : '工具与命令'}
                         </button>
-                        {ext.updatable && (
+                        {mutable && ext.updatable && (
                           <button
                             type="button"
                             className="custom-secondary-btn custom-btn-sm"
@@ -2117,7 +2373,7 @@ export function CustomPage({
                             {busyKey === `ext:update:${ext.id}` ? '更新中…' : '更新'}
                           </button>
                         )}
-                        {ext.removable && (
+                        {mutable && ext.removable && (
                           confirmDeleteKey === deleteKey ? (
                             <>
                               <button
@@ -2146,15 +2402,17 @@ export function CustomPage({
                             </button>
                           )
                         )}
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={ext.enabled}
-                          aria-label={`启用扩展 ${ext.name}`}
-                          className={`reference-switch ${ext.enabled ? 'selected' : ''}`}
-                          disabled={busyKey === `ext:toggle:${ext.id}`}
-                          onClick={() => void handleToggleExtension(ext)}
-                        />
+                        {mutable && (
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={ext.enabled}
+                            aria-label={`启用扩展 ${ext.name}`}
+                            className={`reference-switch ${ext.enabled ? 'selected' : ''}`}
+                            disabled={busyKey === `ext:toggle:${ext.id}`}
+                            onClick={() => void handleToggleExtension(ext)}
+                          />
+                        )}
                       </div>
                     </div>
 
@@ -2225,6 +2483,7 @@ export function CustomPage({
                             <span className={`custom-badge ${template.scope === 'project' ? 'scope-project' : ''}`}>
                               {scopeLabel(template.scope)}
                             </span>
+                            <span className="custom-badge">Pi</span>
                             <span className={`custom-badge ${template.active ? 'ok' : ''}`}>
                               {template.active ? '已生效' : '未激活'}
                             </span>
@@ -2333,6 +2592,81 @@ export function CustomPage({
                   {editor.saving ? '保存中…' : '保存更改'}
                 </button>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Sync Target Modal (Skills & MCP) */}
+      {syncDialog && (
+        <div
+          className="custom-editor-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={syncDialog.kind === 'skill' ? `同步技能 ${syncDialog.skill.name}` : `同步 MCP ${syncDialog.server.name}`}
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !busyKey) setSyncDialog(null);
+          }}
+        >
+          <div className="custom-editor-modal custom-sync-modal">
+            <div className="custom-form-header">
+              <div>
+                <h2>
+                  {syncDialog.kind === 'skill'
+                    ? `跨引擎同步技能：${syncDialog.skill.name}`
+                    : `跨引擎同步 MCP：${syncDialog.server.name}`}
+                </h2>
+                <span className="custom-item-desc">
+                  将配置写入所选目标 Coding Agent 的独立配置目录（不会修改全局非托管配置）。
+                </span>
+              </div>
+            </div>
+            <div className="custom-sync-targets-list">
+              {(syncDialog.kind === 'mcp' ? MCP_SYNC_TARGET_HARNESSES : SYNC_TARGET_HARNESSES).map((target) => {
+                const checked = syncDialog.targets.includes(target.id);
+                return (
+                  <label key={target.id} className="custom-checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) => {
+                        setSyncDialog((prev) => {
+                          if (!prev) return null;
+                          const nextTargets = e.target.checked
+                            ? Array.from(new Set([...prev.targets, target.id]))
+                            : prev.targets.filter((id) => id !== target.id);
+                          return { ...prev, targets: nextTargets };
+                        });
+                      }}
+                    />
+                    <span>{target.label}</span>
+                  </label>
+                );
+              })}
+            </div>
+            <div className="custom-form-footer">
+              <button
+                type="button"
+                className="custom-secondary-btn"
+                disabled={Boolean(busyKey)}
+                onClick={() => setSyncDialog(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="custom-primary-btn"
+                disabled={Boolean(busyKey) || syncDialog.targets.length === 0}
+                onClick={() => {
+                  if (syncDialog.kind === 'skill') {
+                    void handleSyncSkill(syncDialog.skill, syncDialog.targets);
+                  } else {
+                    void handleSyncMcp(syncDialog.server, syncDialog.targets);
+                  }
+                }}
+              >
+                {busyKey ? '同步中…' : '执行同步'}
+              </button>
             </div>
           </div>
         </div>

@@ -1,6 +1,7 @@
 import type {
   AccountProfileSummary,
   AccountSnapshot,
+  AgentHarnessId,
   BoardAttentionReason,
   BoardColumn,
   BoardGitHubSource,
@@ -12,6 +13,7 @@ import type {
   BoardStreamEvent,
   CreatePullRequestResult,
   CustomExtensionItem,
+  CustomHarnessScope,
   CustomMcpExposure,
   CustomMcpServerItem,
   CustomMcpTestResult,
@@ -29,10 +31,20 @@ import type {
   GitHubLifecycleItem,
   GitHubLifecycleStage,
   GitHubTransportPreference,
+  HarnessAccountSummary,
+  HarnessDescriptor,
+  HarnessLoginGuide,
+  HarnessLoginMethodGuide,
+  HarnessLoginResponse,
+  HarnessModelCatalogGroup,
+  HarnessRateLimits,
+  HarnessRateLimitWindow,
   ImageAssetDetail,
   ImageAssetSummary,
   ImageDeviceMetadata,
   ImageSourceMetadata,
+  ModelCatalog,
+  ModelOption,
   ModelSelection,
   PiThinkingLevel,
   PullRequestDetail,
@@ -49,10 +61,12 @@ import type {
   SessionEnvironmentSnapshot,
   SessionImagesSnapshot,
   SessionRecord,
+  SlashCommandCatalog,
   SlashCommandEntry,
   SlashCommandSkill,
   TaskRecord,
   TaskSummary,
+  ThinkingLevel,
   WorkspaceWorktreeEntry,
   WorktreeCommitResult,
   WorktreeCreateResult,
@@ -78,6 +92,7 @@ import type { ConversationHistory } from '../src/conversation.js';
 export type {
   AccountProfileSummary,
   AccountSnapshot,
+  AgentHarnessId,
   BoardAttentionReason,
   BoardColumn,
   BoardGitHubSource,
@@ -88,6 +103,7 @@ export type {
   BoardQueueRunNextResult,
   CreatePullRequestResult,
   CustomExtensionItem,
+  CustomHarnessScope,
   CustomMcpExposure,
   CustomMcpServerItem,
   CustomMcpTestResult,
@@ -104,10 +120,20 @@ export type {
   GitHubLifecycleItem,
   GitHubLifecycleStage,
   GitHubTransportPreference,
+  HarnessAccountSummary,
+  HarnessDescriptor,
+  HarnessLoginGuide,
+  HarnessLoginMethodGuide,
+  HarnessLoginResponse,
+  HarnessModelCatalogGroup,
+  HarnessRateLimits,
+  HarnessRateLimitWindow,
   ImageAssetDetail,
   ImageAssetSummary,
   ImageDeviceMetadata,
   ImageSourceMetadata,
+  ModelCatalog,
+  ModelOption,
   PullRequestDetail,
   PullRequestDiff,
   PullRequestMergeMethod,
@@ -121,10 +147,12 @@ export type {
   SessionEnvironmentSnapshot,
   SessionImagesSnapshot,
   SessionRecord,
+  SlashCommandCatalog,
   SlashCommandEntry,
   SlashCommandSkill,
   TaskRecord,
   TaskSummary,
+  ThinkingLevel,
   WorkspaceWorktreeEntry,
   WorktreeCommitResult,
   WorktreeCreateResult,
@@ -377,8 +405,10 @@ export interface DesktopBridge {
       branchName?: string;
       worktreePath?: string;
       reusePath?: string;
+      harness?: AgentHarnessId | null;
+      harnessConfig?: Record<string, unknown> | null;
       model?: ModelSelection | null;
-      thinkingLevel?: PiThinkingLevel | null;
+      thinkingLevel?: ThinkingLevel | null;
       mode?: 'default' | 'plan' | 'debug';
       permission?: 'full' | 'workspace' | 'read-only';
       sendAsGoal?: boolean;

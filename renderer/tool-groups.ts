@@ -1,4 +1,3 @@
-import { z } from 'zod';
 import type { TranscriptEntry } from './model.js';
 
 export type ToolEntry = Extract<TranscriptEntry, { kind: 'tool' }>;
@@ -73,18 +72,7 @@ export function conversationBlocks(
   );
 }
 
-const toolArguments = z
-  .object({
-    path: z.string().optional(),
-    command: z.string().optional(),
-    pattern: z.string().optional(),
-    action: z.string().optional(),
-    url: z.string().optional(),
-    selector: z.string().optional(),
-  })
-  .passthrough();
-
-type ToolDescription = {
+export type ToolDescription = {
   icon: string;
   prefix: string;
   target: string;
@@ -119,53 +107,127 @@ export function describeTool(tool: ToolEntry): ToolDescription {
   return description;
 }
 
-function computeToolDescription(tool: ToolEntry): ToolDescription {
-  // Extension arguments may be scalars. Only the known Pi fields get a label;
-  // the full original arguments and result remain available in the disclosure.
-  let json: unknown;
-  try {
-    json = JSON.parse(tool.args);
-  } catch {
-    json = null;
+function parseToolArgs(raw: unknown): Record<string, unknown> {
+  if (!raw) return {};
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>;
   }
-  const parsed = toolArguments.safeParse(json);
-  const args = parsed.success ? parsed.data : {};
+  if (typeof raw !== 'string') return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return {};
+  } catch {
+    return {};
+  }
+}
+
+function strField(args: Record<string, unknown>, ...keys: string[]): string {
+  for (const key of keys) {
+    const value = args[key];
+    if (typeof value === 'string' && value.length > 0) return value;
+  }
+  return '';
+}
+
+function firstArrayPath(args: Record<string, unknown>, key: string): { path: string; extra: number } {
+  const arr = args[key];
+  if (!Array.isArray(arr) || arr.length === 0) return { path: '', extra: 0 };
+  const first = arr[0];
+  const path = first && typeof first === 'object' && !Array.isArray(first)
+    ? strField(first as Record<string, unknown>, 'path', 'file_path')
+    : '';
+  return { path, extra: Math.max(0, arr.length - 1) };
+}
+
+function computeToolDescription(tool: ToolEntry): ToolDescription {
+  const args = parseToolArgs(tool.args);
   const active = tool.status === 'running';
   const failed = tool.status === 'failed';
-  if (tool.name === 'read')
+  const key = tool.name.toLowerCase();
+
+  // Read operations (Pi, Claude, Codex, Antigravity)
+  if (key === 'read' || key === 'read_file' || key === 'image_view') {
+    const target = strField(args, 'file_path', 'path', 'target', 'TargetFile', 'AbsolutePath', 'File')
+      || firstArrayPath(args, 'locations').path;
     return {
       category: 'read',
       icon: 'activity-read',
       prefix: failed ? '读取失败' : active ? '正在读取' : '已读取',
-      target: args.path ?? '',
+      target,
       suffix: '',
     };
-  if (tool.name === 'write' || tool.name === 'edit')
+  }
+
+  // Edit / write / patch operations (Pi, Claude, Codex, Antigravity)
+  if (
+    key === 'write'
+    || key === 'edit'
+    || key === 'multiedit'
+    || key === 'notebookedit'
+    || key === 'apply_patch'
+    || key === 'write_file'
+    || key === 'edit_file'
+    || key === 'filechange'
+  ) {
+    const changes = firstArrayPath(args, 'changes');
+    const locations = firstArrayPath(args, 'locations');
+    const target = strField(args, 'file_path', 'notebook_path', 'path', 'target', 'TargetFile', 'AbsolutePath')
+      || changes.path
+      || locations.path;
+    const suffix = changes.extra > 0 ? ` (+${changes.extra})` : '';
     return {
       category: 'edit',
       icon: 'message-edit',
       prefix: failed ? '编辑失败' : active ? '正在编辑' : '已编辑',
-      target: args.path ?? '',
-      suffix: '',
+      target,
+      suffix,
     };
-  if (tool.name === 'ls')
+  }
+
+  if (key === 'ls') {
+    const path = strField(args, 'path', 'file_path', 'DirectoryPath');
     return {
       category: 'read',
       icon: 'folder',
       prefix: failed ? '列出文件失败' : active ? '正在列出' : '已列出',
-      target: args.path ?? '',
-      suffix: args.path ? ' 中的文件' : '文件',
+      target: path,
+      suffix: path ? ' 中的文件' : '文件',
     };
-  if (tool.name === 'grep' || tool.name === 'find')
+  }
+
+  // Search / grep / glob / web search & fetch
+  if (
+    key === 'grep'
+    || key === 'find'
+    || key === 'glob'
+    || key === 'websearch'
+    || key === 'web_search'
+    || key === 'webfetch'
+  ) {
+    const primary = strField(args, 'pattern', 'query', 'Query', 'url', 'path', 'SearchPath');
+    const path = strField(args, 'path', 'SearchPath');
+    const suffix = path && path !== primary ? ` · ${path}` : '';
     return {
       category: 'read',
       icon: 'search',
       prefix: failed ? '搜索失败' : active ? '正在搜索' : '已搜索',
-      target: args.pattern ?? '',
-      suffix: args.path ? ` · ${args.path}` : '',
+      target: primary,
+      suffix,
     };
-  if (tool.name === 'bash') {
-    const command = args.command ?? 'bash';
+  }
+
+  // Shell / command execution
+  if (
+    key === 'bash'
+    || key === 'run_command'
+    || key === 'killshell'
+    || key === 'bashoutput'
+    || key === 'commandexecution'
+  ) {
+    const command = strField(args, 'command', 'cmd', 'CommandLine') || (key === 'bash' ? 'bash' : tool.name);
     return {
       category: 'command',
       command,
@@ -175,8 +237,11 @@ function computeToolDescription(tool: ToolEntry): ToolDescription {
       suffix: '',
     };
   }
-  if (tool.name === 'browser') {
-    const label = args.action ? browserActionLabels[args.action] : undefined;
+
+  // Browser Host MCP
+  if (key === 'browser') {
+    const action = strField(args, 'action');
+    const label = action ? browserActionLabels[action] : undefined;
     const prefix = label
       ? (failed ? label[2] : active ? label[0] : label[1])
       : (failed ? '浏览器操作失败' : active ? '正在操作浏览器' : '已操作浏览器');
@@ -184,13 +249,102 @@ function computeToolDescription(tool: ToolEntry): ToolDescription {
       category: 'other',
       icon: 'panel-browser',
       prefix,
-      target: args.url ?? args.selector ?? '',
+      target: strField(args, 'url', 'selector'),
       suffix: '',
     };
   }
+
+  // Subagent / delegation
+  if (
+    key === 'agent'
+    || key === 'task'
+    || key === 'invoke_subagent'
+    || key === 'collabagenttoolcall'
+    || key === 'subagent'
+    || key.startsWith('subagent:')
+    || tool.category === 'subagent'
+  ) {
+    const target = strField(args, 'description', 'subagent_type', 'SubagentName', 'agentPath', 'prompt', 'Task', 'model')
+      || tool.name;
+    return {
+      category: 'other',
+      icon: 'skill-cube',
+      prefix: failed ? '子代理失败' : active ? '正在调用子代理' : '已调用子代理',
+      target: target.replace(/\s+/g, ' ').trim().slice(0, 120),
+      suffix: '',
+    };
+  }
+
+  // TodoWrite
+  if (key === 'todowrite') {
+    return {
+      category: 'other',
+      icon: 'activity-read',
+      prefix: failed ? '更新待办失败' : active ? '正在更新待办' : '已更新待办',
+      target: '',
+      suffix: '',
+    };
+  }
+
+  // MCP tools (Claude mcp__* / Codex mcpToolCall / normalized mcp category)
+  if (key.startsWith('mcp__') || key === 'mcptoolcall' || tool.category === 'mcp') {
+    const serverName = strField(args, 'server', 'serverName');
+    const remoteTool = strField(args, 'tool', 'toolName', 'name');
+    const formattedName = tool.name.startsWith('mcp__')
+      ? tool.name.slice(5).replace(/__/g, ' / ')
+      : serverName && remoteTool
+        ? `${serverName} / ${remoteTool}`
+        : remoteTool || serverName || tool.name;
+    return {
+      category: 'other',
+      icon: 'mcp-tool-call',
+      prefix: failed ? '调用 MCP 失败' : active ? '正在调用 MCP' : '已调用 MCP',
+      target: formattedName,
+      suffix: '',
+    };
+  }
+
+  // Normalized category fallbacks for unrecognized tool names
+  if (tool.category === 'edit') {
+    const changes = firstArrayPath(args, 'changes');
+    const target = strField(args, 'file_path', 'path', 'target') || changes.path || tool.name;
+    return {
+      category: 'edit',
+      icon: 'message-edit',
+      prefix: failed ? '编辑失败' : active ? '正在编辑' : '已编辑',
+      target,
+      suffix: '',
+    };
+  }
+  if (tool.category === 'read' || tool.category === 'search') {
+    const target = strField(args, 'file_path', 'path', 'pattern', 'query', 'url') || tool.name;
+    return {
+      category: 'read',
+      icon: tool.category === 'search' ? 'search' : 'activity-read',
+      prefix: failed
+        ? (tool.category === 'search' ? '搜索失败' : '读取失败')
+        : active
+          ? (tool.category === 'search' ? '正在搜索' : '正在读取')
+          : (tool.category === 'search' ? '已搜索' : '已读取'),
+      target,
+      suffix: '',
+    };
+  }
+  if (tool.category === 'command') {
+    const command = strField(args, 'command', 'cmd') || tool.name;
+    return {
+      category: 'command',
+      command,
+      icon: 'panel-terminal',
+      prefix: failed ? '运行失败' : active ? '正在运行' : '已运行',
+      target: command.replace(/\s+/g, ' ').trim(),
+      suffix: '',
+    };
+  }
+
   return {
     category: 'other',
-    icon: 'mcp-tool-call',
+    icon: tool.category === 'browser' ? 'panel-browser' : 'mcp-tool-call',
     prefix: failed ? '调用失败' : active ? '正在调用' : '已调用',
     target: tool.name,
     suffix: '',
@@ -258,4 +412,64 @@ export function describeActivity(group: ToolGroupBlock): {
     : null;
   const summary = tools.length ? describeToolGroup(tools) : { icon: null, text: '思考完成' };
   return { ...summary, active: false, duration };
+}
+
+export interface ToolNode {
+  tool: ToolEntry;
+  children: ToolNode[];
+}
+
+export type NestedToolItem = ToolNode;
+
+export function countNestedTools(nodes: readonly ToolNode[]): number {
+  let total = 0;
+  for (const node of nodes) {
+    total += 1 + countNestedTools(node.children);
+  }
+  return total;
+}
+
+export function nestGroupTools(tools: readonly ToolEntry[]): ToolNode[] {
+  const ids = new Set(tools.map((item) => item.toolCallId));
+  const childrenByParent = new Map<string, ToolEntry[]>();
+  const initialRoots: ToolEntry[] = [];
+
+  for (const item of tools) {
+    if (item.parentToolCallId && item.parentToolCallId !== item.toolCallId && ids.has(item.parentToolCallId)) {
+      const list = childrenByParent.get(item.parentToolCallId) ?? [];
+      list.push(item);
+      childrenByParent.set(item.parentToolCallId, list);
+    } else {
+      initialRoots.push(item);
+    }
+  }
+
+  const visited = new Set<ToolEntry>();
+  const buildNode = (entry: ToolEntry): ToolNode => {
+    visited.add(entry);
+    const directChildren = childrenByParent.get(entry.toolCallId) ?? [];
+    const childNodes: ToolNode[] = [];
+    for (const child of directChildren) {
+      if (visited.has(child)) continue;
+      childNodes.push(buildNode(child));
+    }
+    return {
+      tool: entry,
+      children: childNodes,
+    };
+  };
+
+  const result: ToolNode[] = [];
+  for (const root of initialRoots) {
+    if (visited.has(root)) continue;
+    result.push(buildNode(root));
+  }
+
+  // Promote any remaining cycle members that were unreachable from initialRoots
+  for (const item of tools) {
+    if (visited.has(item)) continue;
+    result.push(buildNode(item));
+  }
+
+  return result;
 }

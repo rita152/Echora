@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type {
   AccountSnapshot,
+  AgentHarnessId,
   BoardStreamEvent,
   EventRecord,
   ScheduleStreamEvent,
@@ -8,6 +9,7 @@ import type {
   UsageClientBreakdown,
   UsageDeviceBreakdown,
   UsageDeviceFetchStatus,
+  UsageHarnessBreakdown,
   UsageReport,
   UsageReportQuery,
   UsageRoleBreakdown,
@@ -49,7 +51,7 @@ export const desktopRequestSchema = z.object({
   path: z.string().max(40_000).refine(path => {
     if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\') || path.includes('#')) return false;
     const url = new URL(path, 'http://localhost');
-    return /^\/(sessions(?:\/[^/]+(?:\/(?:tasks|prompts|continue|compact|handoff|delete|model|commands|environment|images|workers(?:\/(?:batch|[^/]+\/(?:stop|collect)))?|github\/links(?:\/[^/]+\/unlink)?|terminal(?:\/[^/]+\/stop)?|events|workspace\/(?:tree|summary|file|search|diff|worktrees)))?)?|board\/(?:snapshot|sync-github|queue\/run-next|items(?:\/(?:reorder|[^/]+(?:\/dispatch)?))?)|workspace\/(?:tree|summary|file|search|worktrees|commands)|worktrees(?:\/(?:config|refs|list|inspect|diff|commit|merge|retention|remove|sync\/(?:export|import|verify|records)))?|custom\/(?:resources|skills\/(?:content|create|import|update|toggle|remove)|mcp\/servers(?:\/[^/]+(?:\/(?:toggle|remove|test))?)?|extensions\/(?:install|update|toggle|remove)|templates\/(?:content|create|remove))|images(?:\/[^/]+)?|tasks(?:\/[^/]+(?:\/abort)?)?|schedules(?:\/(?:parse|notifications(?:\/(?:read-all|[^/]+\/read))?|[^/]+(?:\/(?:pause|resume|delete|run|runs(?:\/[^/]+)?))?))?|account(?:\/(?:login(?:\/(?:cancel|respond))?|logout|api-key|default|profiles\/(?:activate|remove)))?|github\/(?:accounts(?:\/(?:token|import-gh|logout))?|preferences|inbox|pull-requests|pull-request(?:\/(?:diff|action|checkout-worktree))?|issue|comment|review\/(?:submit|reply|thread|request)|links)|models|usage(?:\/report)?|health)$/.test(url.pathname);
+    return /^\/(harnesses(?:\/[^/]+\/(?:check|login|logout|rate-limits))?|sessions(?:\/[^/]+(?:\/(?:tasks|prompts|continue|compact|handoff|delete|model|commands|environment|images|interactions\/[^/]+\/respond|workers(?:\/(?:batch|[^/]+\/(?:stop|collect)))?|github\/links(?:\/[^/]+\/unlink)?|terminal(?:\/[^/]+\/stop)?|events|workspace\/(?:tree|summary|file|search|diff|worktrees)))?)?|board\/(?:snapshot|sync-github|queue\/run-next|items(?:\/(?:reorder|[^/]+(?:\/dispatch)?))?)|workspace\/(?:tree|summary|file|search|worktrees|commands)|worktrees(?:\/(?:config|refs|list|inspect|diff|commit|merge|retention|remove|sync\/(?:export|import|verify|records)))?|custom\/(?:resources|skills\/(?:content|create|import|update|toggle|remove|sync)|mcp\/servers(?:\/[^/]+(?:\/(?:toggle|remove|test|sync))?)?|extensions\/(?:install|update|toggle|remove)|templates\/(?:content|create|remove))|images(?:\/[^/]+)?|tasks(?:\/[^/]+(?:\/abort)?)?|schedules(?:\/(?:parse|notifications(?:\/(?:read-all|[^/]+\/read))?|[^/]+(?:\/(?:pause|resume|delete|run|runs(?:\/[^/]+)?))?))?|account(?:\/(?:login(?:\/(?:cancel|respond))?|logout|api-key|default|profiles\/(?:activate|remove)))?|github\/(?:accounts(?:\/(?:token|import-gh|logout))?|preferences|inbox|pull-requests|pull-request(?:\/(?:diff|action|checkout-worktree))?|issue|comment|review\/(?:submit|reply|thread|request)|links)|models|usage(?:\/report)?|health)$/.test(url.pathname);
   }, 'Unsupported desktop API path'),
   body: z.unknown().optional(),
   deviceId: z.string().min(1).max(200).optional(),
@@ -85,7 +87,7 @@ export class DeviceEndpointRegistry {
   }
 }
 
-const deviceScopedPathPattern = /^\/(?:workspace\/(?:tree|summary|file|search|worktrees|commands)|worktrees(?:\/(?:config|refs|list|inspect|diff|commit|merge|retention|remove|sync\/(?:export|import|verify)))?|custom\/(?:resources|skills\/(?:content|create|import|update|toggle|remove)|mcp\/servers(?:\/[^/]+(?:\/(?:toggle|remove|test))?)?|extensions\/(?:install|update|toggle|remove)|templates\/(?:content|create|remove))|sessions(?:\/[^/]+\/(?:prompts|commands|workers(?:\/(?:batch|[^/]+\/(?:stop|collect)))?|workspace\/(?:tree|summary|file|search|worktrees)))?|images(?:\/[^/]+)?|sessions\/[^/]+\/images)$/;
+const deviceScopedPathPattern = /^\/(?:harnesses(?:\/[^/]+\/(?:check|login|logout|rate-limits))?|models|workspace\/(?:tree|summary|file|search|worktrees|commands)|worktrees(?:\/(?:config|refs|list|inspect|diff|commit|merge|retention|remove|sync\/(?:export|import|verify)))?|custom\/(?:resources|skills\/(?:content|create|import|update|toggle|remove|sync)|mcp\/servers(?:\/[^/]+(?:\/(?:toggle|remove|test|sync))?)?|extensions\/(?:install|update|toggle|remove)|templates\/(?:content|create|remove))|sessions(?:\/[^/]+\/(?:prompts|commands|interactions\/[^/]+\/respond|workers(?:\/(?:batch|[^/]+\/(?:stop|collect)))?|workspace\/(?:tree|summary|file|search|worktrees)))?|images(?:\/[^/]+)?|sessions\/[^/]+\/images)$/;
 
 function resolveDeviceEndpoint(
   localEndpoint: ServerEndpoint,
@@ -223,6 +225,7 @@ export function mergeUsageReports(
 ): UsageReport {
   const totals: UsageCounters = { requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: 0 };
   const modelMap = new Map<string, UsageSummary>();
+  const harnessMap = new Map<AgentHarnessId, UsageHarnessBreakdown>();
   const roleMap = new Map<UsageAgentRole, UsageRoleBreakdown>();
   const deviceMap = new Map<string, UsageDeviceBreakdown>();
   const clientMap = new Map<string, UsageClientBreakdown>();
@@ -238,6 +241,12 @@ export function mergeUsageReports(
       const existing = modelMap.get(key);
       if (existing) addUsageCounters(existing, row);
       else modelMap.set(key, { ...row });
+    }
+
+    for (const row of report.byHarness ?? []) {
+      const existing = harnessMap.get(row.harness);
+      if (existing) addUsageCounters(existing, row);
+      else harnessMap.set(row.harness, { ...row });
     }
 
     for (const row of report.byRole) {
@@ -297,6 +306,8 @@ export function mergeUsageReports(
     totals,
     byModel: [...modelMap.values()].sort((a, b) =>
       b.totalTokens - a.totalTokens || a.provider.localeCompare(b.provider) || a.model.localeCompare(b.model)),
+    byHarness: [...harnessMap.values()].sort((a, b) =>
+      b.totalTokens - a.totalTokens || a.harness.localeCompare(b.harness)),
     byRole: [...roleMap.values()].sort((a, b) =>
       b.totalTokens - a.totalTokens || a.agentRole.localeCompare(b.agentRole)),
     byDevice: [...deviceMap.values()].sort((a, b) =>
@@ -320,6 +331,7 @@ function usageReportQueryPath(query: UsageReportQuery): string {
   if (query.from) params.set('from', query.from);
   if (query.to) params.set('to', query.to);
   if (query.agentRole) params.set('agentRole', query.agentRole);
+  if (query.harness) params.set('harness', query.harness);
   const qs = params.toString();
   return qs ? `/usage/report?${qs}` : '/usage/report';
 }

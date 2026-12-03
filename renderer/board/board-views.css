@@ -938,3 +938,33 @@
   color: var(--board-muted);
   font-weight: 400;
 }
+
+.qb-harness-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--board-border);
+  background: color-mix(in srgb, var(--ref-sidebar-surface) 80%, var(--ref-surface));
+  color: var(--board-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.td-harness-select {
+  height: 32px;
+  border: 1px solid var(--board-border);
+  border-radius: 8px;
+  background: var(--ref-settings-control);
+  color: var(--board-text);
+  padding: 0 10px;
+  font-size: 12.5px;
+}
+
+.wt-batch-harness-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 8px;
+}

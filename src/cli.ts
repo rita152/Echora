@@ -1,23 +1,34 @@
 #!/usr/bin/env node
 import { fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import { mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { createInterface } from 'node:readline/promises';
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { isInitializeRequest, isJSONRPCRequest } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import lockfile from 'proper-lockfile';
 import { createServer } from './server.js';
 import { errorMessage } from './errors.js';
-import type { EventRecord, SessionRecord, TaskRecord } from './domain.js';
+import { agentHarnessIdSchema, type EventRecord, type SessionRecord, type TaskRecord } from './domain.js';
 
 const localUrl = z.url().refine((value) => {
   const url = new URL(value);
   return url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
     && url.pathname === '/' && !url.username && !url.password && !url.search && !url.hash;
 }, 'Server URL must be a local HTTP address');
+const mcpHostUrlSchema = z.url().refine((value) => {
+  const url = new URL(value);
+  return url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
+    && (url.pathname === '/mcp/host' || url.pathname === '/')
+    && !url.username && !url.password && !url.search && !url.hash;
+}, 'ECHORA_MCP_URL must be a local HTTP MCP endpoint URL');
 const endpointSchema = z.object({ url: localUrl, token: z.string().min(32), pid: z.number().int().positive() });
 type Endpoint = z.infer<typeof endpointSchema>;
 function parseOptions() {
@@ -26,10 +37,10 @@ function parseOptions() {
     options: {
       'data-dir': { type: 'string' }, 'agent-dir': { type: 'string' }, port: { type: 'string', default: '0' },
       cwd: { type: 'string' }, session: { type: 'string' }, provider: { type: 'string' }, model: { type: 'string' },
-      prompt: { type: 'string' }, 'client-id': { type: 'string' }, help: { type: 'boolean', short: 'h' },
+      harness: { type: 'string' }, prompt: { type: 'string' }, 'client-id': { type: 'string' }, help: { type: 'boolean', short: 'h' },
     },
   });
-  for (const name of ['data-dir', 'agent-dir', 'cwd', 'session', 'provider', 'model', 'client-id', 'port'] as const) {
+  for (const name of ['data-dir', 'agent-dir', 'cwd', 'session', 'provider', 'model', 'harness', 'client-id', 'port'] as const) {
     if (values[name] !== undefined && !values[name]!.trim()) throw new Error(`--${name} must not be empty`);
   }
   if (values['client-id'] && values['client-id'].length > 200) throw new Error('--client-id must be at most 200 characters');
@@ -86,8 +97,19 @@ async function serve(options: CliOptions): Promise<void> {
   const server = await createServer({ dataDir, agentDir });
   let published = false;
   const close = () => { void server.app.close().catch((error) => { console.error(errorMessage(error)); process.exitCode = 1; }); };
+  server.app.addHook('preClose', async () => {
+    if (published) {
+      await removeEndpoint(endpointPath, server.token).catch((error) => {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      });
+    }
+  });
   server.app.addHook('onClose', async () => {
-    if (published) await removeEndpoint(endpointPath, server.token);
+    if (published) {
+      await removeEndpoint(endpointPath, server.token).catch((error) => {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      });
+    }
     process.off('SIGINT', close);
     process.off('SIGTERM', close);
   });
@@ -206,12 +228,32 @@ async function clientId(options: CliOptions): Promise<string> {
   }
 }
 
-function renderEvent(event: EventRecord): void {
+export interface CliRenderState {
+  printedByTask: Map<string, string>;
+}
+
+export function createCliRenderState(): CliRenderState {
+  return { printedByTask: new Map() };
+}
+
+function extractCliMessageText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .flatMap(item => {
+      if (typeof item !== 'object' || item === null) return [];
+      const block = item as { type?: unknown; text?: unknown };
+      return block.type === 'text' && typeof block.text === 'string' ? [block.text] : [];
+    })
+    .join('\n');
+}
+
+export function renderEvent(event: EventRecord, state: CliRenderState = createCliRenderState()): void {
   const data = event.data as Record<string, unknown>;
+  const taskKey = event.taskId ?? event.sessionId;
   if (event.type === 'pi.message_end' && (data.message as { role: string }).role === 'user') {
     const message = data.message as { content: string | Array<{ type: string; text?: string }> };
-    const text = typeof message.content === 'string' ? message.content
-      : message.content.filter((content) => content.type === 'text').map((content) => content.text).join('\n');
+    const text = extractCliMessageText(message.content);
     process.stdout.write(`\nYou: ${text}\n`);
   } else if (event.type === 'pi.message_update') {
     const delta = data.assistantMessageEvent as { type: string; delta?: string };
@@ -225,6 +267,125 @@ function renderEvent(event: EventRecord): void {
     }
   } else if (event.type === 'pi.extension_error' || event.type === 'pi.model_warning') {
     console.error(`\n${JSON.stringify(data)}`);
+  } else if (event.type === 'agent.message_start') {
+    const role = typeof data.role === 'string' ? data.role : 'assistant';
+    if (role === 'user') return;
+    const text = typeof data.text === 'string'
+      ? data.text
+      : extractCliMessageText(data.content);
+    state.printedByTask.set(taskKey, text);
+    if (text) process.stdout.write(text);
+  } else if (event.type === 'agent.message_update') {
+    const role = typeof data.role === 'string' ? data.role : 'assistant';
+    if (role === 'user') return;
+    const prev = state.printedByTask.get(taskKey) ?? '';
+    const cumulative = typeof data.text === 'string'
+      ? data.text
+      : (typeof data.content === 'string' ? data.content : null);
+    const delta = typeof data.textDelta === 'string'
+      ? data.textDelta
+      : (typeof data.delta === 'string' ? data.delta : null);
+    if (cumulative !== null) {
+      if (cumulative.startsWith(prev)) {
+        const suffix = cumulative.slice(prev.length);
+        if (suffix) process.stdout.write(suffix);
+        state.printedByTask.set(taskKey, cumulative);
+      } else if (delta !== null) {
+        if (delta) process.stdout.write(delta);
+        state.printedByTask.set(taskKey, prev + delta);
+      } else if (cumulative !== prev) {
+        process.stdout.write(cumulative);
+        state.printedByTask.set(taskKey, cumulative);
+      }
+    } else if (delta !== null && delta.length > 0) {
+      process.stdout.write(delta);
+      state.printedByTask.set(taskKey, prev + delta);
+    }
+  } else if (event.type === 'agent.message_end') {
+    const nested = data.message as { role?: unknown; content?: unknown } | undefined;
+    const role = typeof data.role === 'string'
+      ? data.role
+      : (typeof nested?.role === 'string' ? nested.role : 'assistant');
+    const text = typeof data.text === 'string'
+      ? data.text
+      : (data.content !== undefined ? extractCliMessageText(data.content) : extractCliMessageText(nested?.content));
+    if (role === 'user') {
+      process.stdout.write(`\nYou: ${text}\n`);
+    } else {
+      const prev = state.printedByTask.get(taskKey) ?? '';
+      if (text) {
+        if (text.startsWith(prev)) {
+          const suffix = text.slice(prev.length);
+          if (suffix) process.stdout.write(suffix);
+        } else if (!prev) {
+          process.stdout.write(text);
+        }
+      }
+      state.printedByTask.delete(taskKey);
+    }
+  } else if (event.type === 'agent.tool_execution_start') {
+    const toolName = typeof data.toolName === 'string' ? data.toolName : 'tool';
+    const argsText = data.args !== undefined ? JSON.stringify(data.args) : '{}';
+    process.stdout.write(`\n[${toolName}] ${argsText}\n`);
+  } else if (event.type === 'agent.tool_execution_update') {
+    const chunk = typeof data.delta === 'string'
+      ? data.delta
+      : (typeof data.text === 'string'
+        ? data.text
+        : (typeof data.output === 'string' ? data.output : ''));
+    if (chunk) process.stdout.write(chunk);
+  } else if (event.type === 'agent.tool_execution_end') {
+    const result = data.result;
+    if (typeof result === 'string') {
+      if (result) process.stdout.write(`${result}\n`);
+    } else if (result && typeof result === 'object') {
+      const record = result as { content?: unknown; text?: unknown; output?: unknown };
+      if (Array.isArray(record.content)) {
+        for (const item of record.content) {
+          if (item && typeof item === 'object' && (item as { type?: unknown }).type === 'text' && typeof (item as { text?: unknown }).text === 'string') {
+            process.stdout.write(`${(item as { text: string }).text}\n`);
+          }
+        }
+      } else if (typeof record.text === 'string' && record.text) {
+        process.stdout.write(`${record.text}\n`);
+      } else if (typeof record.output === 'string' && record.output) {
+        process.stdout.write(`${record.output}\n`);
+      } else {
+        process.stdout.write(`${JSON.stringify(result)}\n`);
+      }
+    }
+    if (typeof data.patch === 'string' && data.patch) {
+      process.stdout.write(`${data.patch}\n`);
+    }
+  } else if (event.type === 'agent.plan_updated') {
+    const steps = Array.isArray(data.steps) ? data.steps : [];
+    const lines = steps.map((step) => {
+      const s = (step && typeof step === 'object' ? step : {}) as { status?: unknown; title?: unknown };
+      return `- [${typeof s.status === 'string' ? s.status : 'pending'}] ${typeof s.title === 'string' ? s.title : ''}`;
+    });
+    process.stdout.write(`\n[Plan]\n${lines.join('\n')}${lines.length ? '\n' : ''}`);
+  } else if (event.type === 'agent.interaction_requested') {
+    const kind = typeof data.kind === 'string' ? data.kind : 'interaction';
+    const title = typeof data.title === 'string' ? data.title : 'Interaction requested';
+    const interactionId = typeof data.interactionId === 'string' ? data.interactionId : '';
+    process.stdout.write(`\n[interaction:${kind}] ${title}${interactionId ? ` (id=${interactionId})` : ''}\n`);
+    if (typeof data.command === 'string' && data.command) {
+      process.stdout.write(`  command: ${data.command}\n`);
+    }
+    if (typeof data.filePath === 'string' && data.filePath) {
+      process.stdout.write(`  file: ${data.filePath}\n`);
+    }
+    if (Array.isArray(data.questions)) {
+      for (const question of data.questions) {
+        const q = (question && typeof question === 'object' ? question : {}) as { prompt?: unknown; header?: unknown };
+        const label = typeof q.prompt === 'string' ? q.prompt : (typeof q.header === 'string' ? q.header : '');
+        if (label) process.stdout.write(`  question: ${label}\n`);
+      }
+    }
+  } else if (event.type === 'agent.interaction_resolved') {
+    const interactionId = typeof data.interactionId === 'string' ? data.interactionId : '';
+    const resolution = typeof data.resolution === 'string' ? data.resolution : 'resolved';
+    process.stdout.write(`\n[interaction:resolved] ${interactionId} (${resolution})\n`);
   }
 }
 
@@ -240,14 +401,20 @@ function reportTaskResult(task: TaskRecord): void {
   if (task.status === 'failed' || task.status === 'interrupted') throw new Error(task.error ?? task.status);
 }
 
-async function replayHistory(endpoint: Endpoint, sessionId: string, through: number, cursor: EventCursor): Promise<Set<string>> {
+async function replayHistory(
+  endpoint: Endpoint,
+  sessionId: string,
+  through: number,
+  cursor: EventCursor,
+  renderState: CliRenderState,
+): Promise<Set<string>> {
   const completed = new Set<string>();
   while (cursor.id < through) {
     const batch = await api<EventRecord[]>(endpoint, `/sessions/${sessionId}/events?after=${cursor.id}&limit=500`);
     if (batch.length === 0) throw new Error('Session event history ended before its saved cursor');
     for (const event of batch) {
       if (event.id > through) break;
-      renderEvent(event);
+      renderEvent(event, renderState);
       if (terminalTaskEvent.test(event.type)) {
         completed.add(event.taskId!);
         process.stdout.write(`\n[${(event.data as TaskRecord).status}]\n`);
@@ -258,7 +425,12 @@ async function replayHistory(endpoint: Endpoint, sessionId: string, through: num
   return completed;
 }
 
-async function followTask(endpoint: Endpoint, task: TaskRecord, cursor: EventCursor): Promise<void> {
+async function followTask(
+  endpoint: Endpoint,
+  task: TaskRecord,
+  cursor: EventCursor,
+  renderState: CliRenderState,
+): Promise<void> {
   const savedResult = cursor.terminalTasks.get(task.id);
   if (savedResult) {
     cursor.terminalTasks.delete(task.id);
@@ -295,7 +467,7 @@ async function followTask(endpoint: Endpoint, task: TaskRecord, cursor: EventCur
             if (event.taskId && terminalTaskEvent.test(event.type)) cursor.terminalTasks.set(event.taskId, event.data as TaskRecord);
             continue;
           }
-          renderEvent(event);
+          renderEvent(event, renderState);
           if (terminalTaskEvent.test(event.type)) {
             const result = event.data as TaskRecord;
             reportTaskResult(result);
@@ -322,15 +494,27 @@ async function local(options: CliOptions): Promise<void> {
   if (values.session && values.cwd) throw new Error('Use either --cwd or --session');
   if (Boolean(values.provider) !== Boolean(values.model)) throw new Error('--provider and --model must be supplied together');
   if (values.session && values.model) throw new Error('A restored session uses its saved model');
+  if (values.harness !== undefined) {
+    const parsedHarness = agentHarnessIdSchema.safeParse(values.harness);
+    if (!parsedHarness.success) {
+      throw new Error(`Invalid --harness value: ${values.harness}. Expected one of pi, codex, claude-code, antigravity`);
+    }
+    if (values.session) {
+      throw new Error('A restored session uses its saved harness');
+    }
+  }
   const endpoint = await ensureServer(options);
   const origin = await clientId(options);
   const session = values.session ? { id: values.session } : await api<SessionRecord>(endpoint, '/sessions', {
-    cwd: resolve(values.cwd!), ...(values.model ? { model: { provider: values.provider, modelId: values.model } } : {}),
+    cwd: resolve(values.cwd!),
+    ...(values.harness ? { harness: values.harness } : {}),
+    ...(values.model ? { model: { provider: values.provider, modelId: values.model } } : {}),
   });
   const snapshot = await api<{ lastEventId: number; session: SessionRecord }>(endpoint, `/sessions/${session.id}`);
   const cursor: EventCursor = { id: values.session ? 0 : snapshot.lastEventId, terminalTasks: new Map() };
+  const renderState = createCliRenderState();
   console.log(`Session: ${session.id}\nDirectory: ${snapshot.session.cwd}`);
-  const completed = values.session ? await replayHistory(endpoint, session.id, snapshot.lastEventId, cursor) : new Set<string>();
+  const completed = values.session ? await replayHistory(endpoint, session.id, snapshot.lastEventId, cursor, renderState) : new Set<string>();
   const pending = values.session ? (await api<TaskRecord[]>(endpoint, `/sessions/${session.id}/tasks`))
     .filter((task) => !completed.has(task.id)) : [];
   let activeTask: TaskRecord | undefined;
@@ -345,14 +529,14 @@ async function local(options: CliOptions): Promise<void> {
       : route === 'continue' ? { clientId: origin, ...(argument ? { text: argument } : {}) }
       : { clientId: origin, text };
     activeTask = await api<TaskRecord>(endpoint, `/sessions/${session.id}/${route}`, body);
-    try { await followTask(endpoint, activeTask, cursor); }
+    try { await followTask(endpoint, activeTask, cursor, renderState); }
     finally { activeTask = undefined; }
   };
   const followPending = async () => {
     for (const task of pending) {
       activeTask = task;
       console.log(`\nFollowing task: ${task.id}`);
-      try { await followTask(endpoint, task, cursor); }
+      try { await followTask(endpoint, task, cursor, renderState); }
       catch (error) { console.error(errorMessage(error)); }
       finally { activeTask = undefined; }
     }
@@ -389,17 +573,151 @@ async function local(options: CliOptions): Promise<void> {
   }
 }
 
+async function runMcpHost(): Promise<void> {
+  const rawUrl = process.env.ECHORA_MCP_URL?.trim() ?? '';
+  const parsedUrl = mcpHostUrlSchema.safeParse(rawUrl);
+  if (!parsedUrl.success) {
+    throw new Error('ECHORA_MCP_URL must be a local HTTP MCP endpoint URL');
+  }
+  const token = process.env.ECHORA_MCP_TOKEN?.trim() ?? '';
+  if (!token) {
+    throw new Error('ECHORA_MCP_TOKEN is required');
+  }
+
+  const stdio = new StdioServerTransport(process.stdin, process.stdout);
+  const http = new StreamableHTTPClientTransport(new URL(parsedUrl.data), {
+    requestInit: {
+      headers: {
+        authorization: `Bearer ${token}`,
+      },
+    },
+  });
+
+  let closed = false;
+  let initialized = false;
+  let initPromise: Promise<void> | null = null;
+  let inFlightCount = 0;
+  let stdinEnded = false;
+  let resolveDone!: () => void;
+  const done = new Promise<void>(resolveDoneFn => { resolveDone = resolveDoneFn; });
+
+  const closeBridge = async (immediate: boolean) => {
+    if (closed) return;
+    if (!immediate && inFlightCount > 0) return;
+    closed = true;
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
+    process.stdin.off('end', onStdinEnd);
+    process.stdin.off('close', onStdinClose);
+    await http.terminateSession().catch(() => undefined);
+    await Promise.allSettled([
+      http.close().catch(() => undefined),
+      stdio.close().catch(() => undefined),
+    ]);
+    resolveDone();
+  };
+
+  const onSignal = () => {
+    void closeBridge(true);
+  };
+  const onStdinEnd = () => {
+    stdinEnded = true;
+    void closeBridge(false);
+  };
+  const onStdinClose = () => {
+    stdinEnded = true;
+    void closeBridge(false);
+  };
+
+  http.onmessage = (message) => {
+    if (closed) return;
+    void stdio.send(message).catch((error) => {
+      console.error(errorMessage(error));
+    });
+  };
+  http.onerror = (error) => {
+    if (!closed) console.error(errorMessage(error));
+  };
+  http.onclose = () => {
+    void closeBridge(true);
+  };
+
+  stdio.onerror = (error) => {
+    if (!closed) console.error(errorMessage(error));
+  };
+  stdio.onclose = () => {
+    void closeBridge(true);
+  };
+
+  stdio.onmessage = (message) => {
+    if (closed) return;
+    inFlightCount += 1;
+    const handle = async () => {
+      try {
+        if (isInitializeRequest(message)) {
+          const currentInit = (async () => {
+            await http.send(message);
+            initialized = true;
+          })();
+          initPromise = currentInit;
+          await currentInit;
+          return;
+        }
+        if (initPromise && !initialized) {
+          await initPromise;
+        }
+        await http.send(message);
+      } catch (error) {
+        if (isJSONRPCRequest(message) && !closed) {
+          await stdio.send({
+            jsonrpc: '2.0',
+            id: message.id,
+            error: {
+              code: -32000,
+              message: errorMessage(error),
+            },
+          }).catch((sendErr) => console.error(errorMessage(sendErr)));
+        } else if (!closed) {
+          console.error(errorMessage(error));
+        }
+      } finally {
+        inFlightCount -= 1;
+        if (stdinEnded && inFlightCount === 0) {
+          void closeBridge(true);
+        }
+      }
+    };
+    void handle();
+  };
+
+  process.once('SIGINT', onSignal);
+  process.once('SIGTERM', onSignal);
+  process.stdin.once('end', onStdinEnd);
+  process.stdin.once('close', onStdinClose);
+
+  await http.start();
+  await stdio.start();
+  await done;
+}
+
 async function main(): Promise<void> {
   const options = parseOptions();
   const { values, positionals, endpointPath } = options;
   const command = positionals[0] ?? 'serve';
   if (values.help) {
-    console.log('echora serve [--port 0] [--data-dir PATH] [--agent-dir PATH]\nechora local --cwd PATH [--provider NAME --model ID] [--prompt TEXT]\nechora local --session ID [--prompt TEXT]\nechora status | list | stop [--data-dir PATH]');
+    console.log([
+      'echora serve [--port 0] [--data-dir PATH] [--agent-dir PATH]',
+      'echora local --cwd PATH [--harness pi|codex|claude-code|antigravity] [--provider NAME --model ID] [--prompt TEXT]',
+      'echora local --session ID [--prompt TEXT]',
+      'echora mcp-host',
+      'echora status | list | stop [--data-dir PATH]',
+    ].join('\n'));
     return;
   }
   if (positionals.length > 1) throw new Error('Unexpected positional arguments');
   if (command === 'serve') return serve(options);
   if (command === 'local') return local(options);
+  if (command === 'mcp-host') return runMcpHost();
   if (command === 'status' || command === 'list' || command === 'stop') {
     const endpoint = await readEndpoint(endpointPath);
     if (!endpoint) throw new Error(`No server connection file at ${endpointPath}`);
@@ -424,10 +742,22 @@ async function main(): Promise<void> {
   throw new Error(`Unknown command: ${command}`);
 }
 
-void main().catch((error) => {
-  console.error(errorMessage(error));
-  if (process.send && process.connected && (error as NodeJS.ErrnoException).code === 'ELOCKED') {
-    process.send({ type: 'startup_failed', code: 'ELOCKED' });
+function isCliEntrypoint(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
   }
-  process.exitCode = 1;
-});
+}
+
+if (isCliEntrypoint()) {
+  void main().catch((error) => {
+    console.error(errorMessage(error));
+    if (process.send && process.connected && (error as NodeJS.ErrnoException).code === 'ELOCKED') {
+      process.send({ type: 'startup_failed', code: 'ELOCKED' });
+    }
+    process.exitCode = 1;
+  });
+}

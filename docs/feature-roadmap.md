@@ -20,7 +20,7 @@
 | 8 | Worktree 并行开发 | 已完成 | 多设备 Worktree 创建/复用与默认根目录配置、并行 Worker 隔离工作树协同、跨设备 Commit/Patch 同步与同版本跨平台验证及统一 Worktree 管理界面 |
 | 9 | 设置页：订阅 / API 管理与 Token 统计 | 已完成 | 多 Provider 订阅 OAuth 与 API Key 配置库管理、多设备同步切换、设置页 Token 明细统计及多设备/多 Agent/跨端接续归属视图 |
 | 10 | Custom 页面 | 已完成 | 按设备及全局 / 项目作用范围管理 Skills（导入/创建/编辑/更新/启停/移除）、MCP（本地 stdio 与远程 HTTP 连接配置/测试/可用工具查看）与 Pi Extensions（安装/更新/启停/卸载及工具与命令展示），并实时生效于 Pi 会话 |
-| 11 | 原生多 Coding Agent 接入 | 未实现 | 原生接入 Codex、Claude Code 与 Antigravity CLI，统一 Agent Harness 运行时、宿主 MCP 工具桥接、权限审批、资源与用量管理 |
+| 11 | 原生多 Coding Agent 接入 | 已完成 | 原生接入 Codex、Claude Code 与 Antigravity CLI，统一 Agent Harness 运行时（`PiSessionDriver` / `CodexSessionDriver` / `ClaudeCodeSessionDriver` / `AntigravitySessionDriver`）、`HarnessRegistry`、`Echora Host MCP Bridge`、权限审批、跨引擎 `CustomResourceService`、用量统计及桌面端多引擎 UI / 异构 Worktree 编排 |
 | 12 | Sandbox / Permission | 未实现 | 文件与网络隔离、按需审批与命令授权规则 |
 | 13 | Pi CLI 扩展 UI 的 GUI 适配 | 未实现 | 自定义 `ExtensionUIContext`、TUI 兼容渲染与对话框映射 |
 | 14 | Bash 后台执行 | 未实现 | 长命令后台转入、事件唤醒与实时日志查看 |
@@ -181,7 +181,14 @@
 
 ## 11. 原生多 Coding Agent 接入（Codex / Claude Code / Antigravity CLI）
 
-未实现（已完成技术调研与架构设计，紧接已完成的前 10 节在 `local` Server 与桌面端先行落地，再向下贯穿权限隔离、异构多 Agent 编排并延伸至第 18/19 节远端设备与手机端）。
+已完成（`apiVersion: 11`、`user_version = 15`；`local` Server 运行时、协议与 Electron 桌面端渲染进程多引擎 UI 已全部落地，接口与事件定义见 [本地 Server 协议](local-server.md)）。
+
+**已实现**
+
+- **四引擎原生驱动与默认注册**：通过 `registerDefaultDrivers()` 默认注册 `PiSessionDriver`、`CodexSessionDriver`、`ClaudeCodeSessionDriver` 与 `AntigravitySessionDriver`，并由 `HarnessRegistry` 提供版本探测、账号摘要/限额快照（`/harnesses`、`/harnesses/:id/check`、`/harnesses/:id/login`、`/harnesses/:id/logout`、`/harnesses/:id/rate-limits`）与原生 CLI 登录引导。
+- **Echora Host MCP Bridge & 交互协议**：内置 `/mcp/host`（Streamable HTTP + `echora mcp-host` stdio 代理）按会话角色隔离暴露 `schedule`、`worktree_worker` 与 `browser` 工具；提供 `POST /sessions/:id/interactions/:interactionId/respond` 处理跨引擎审批、用户输入与表单问答；`POST /sessions/:id/handoff` 支持跨 `targetHarness` 会话交接。
+- **统一事件投影、命令目录、用量统计与跨引擎资源同步**：`ConversationProjector` 统一持久化与重放 `agent.*` 归一化事件；`GET /models` 与 `GET /workspace/commands` / `GET /sessions/:id/commands` 聚合多引擎模型（含推理强度档位）与原生命令/`$` 技能；`GET /usage/report` 支持按 `harness` 过滤与 `byHarness` 聚合；`CustomResourceService` 支持 Codex TOML / Claude JSON / Antigravity JSON 原生 MCP 检测与同步、跨 `.pi`/`.agents`/`.claude`/`.agent` 的 `SKILL.md` Universal 符号链接同步、只读插件/Hook 诊断与配置/凭据变更后的空闲 Worker 自动回收。
+- **桌面端多引擎 UI 与异构 Worktree 编排**：`HomeContextBar` 与 `NewSessionDialog` 支持新建会话时选择目标 Harness；`ModelPicker` 按 Harness 分组并联动推理/思考强度档位；`Composer` 统一内置 `/` 命令并按当前 Harness 合并原生 Slash 命令、`$` 技能、`@` 引用与图片附件；`ChatEnvironmentBar`（`EnvironmentPanel`）与跨 Agent 交接弹窗（`App.tsx` `HandoffDialog`）支持引擎标识展示与跨 Harness 分支交接；`Conversation` 与 `renderer/tool-groups.ts` 支持渲染跨引擎工具分组/Diff、实时执行计划卡片（`agent-plan-card`）、交互式审批与问答表单卡片（`agent-interaction-card`）及子 Agent 嵌套工具轨迹；设置页 `CodingAgentsPanel` 与 `TokenUsagePanel` 分别提供四引擎健康诊断/原生登录引导/限额查看与按 `harness` 筛选的用量归属统计；`CustomPage` 与 `BoardPage`（含 `CreateTaskModal`、`TaskDetailDrawer`、`QueueBoardView`、`ScheduledView`、`WorktreesView`）全面支持跨引擎资源同步及看板/定时任务/异构 Worktree 批量派发、汇总与合并。
 
 ### 11.1 设计目标与核心边界
 

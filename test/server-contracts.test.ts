@@ -7,6 +7,7 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { EventRecord, SessionRecord, TaskRecord, UsageSummary } from '../src/domain.js';
 import { createServer } from '../src/server.js';
+import { createOfflineTestEnv } from './fixtures/isolated-server.js';
 import { modelConfiguration, startLocalModel } from './fixtures/local-model.js';
 import { consumeSseFrames } from './fixtures/sse.js';
 
@@ -17,9 +18,18 @@ async function fixture(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), 'echora-contract-'));
   const cwd = join(dir, 'workspace');
   const agentDir = join(dir, 'agent');
+  const home = join(dir, 'home');
   await mkdir(cwd);
   await mkdir(agentDir);
-  const server = await createServer({ dataDir: join(dir, 'data'), agentDir, token, logger: false });
+  await mkdir(home);
+  const server = await createServer({
+    dataDir: join(dir, 'data'),
+    agentDir,
+    token,
+    homedir: home,
+    env: createOfflineTestEnv(home),
+    logger: false,
+  });
   t.after(async () => {
     await server.app.close();
     await rm(dir, { recursive: true, force: true });

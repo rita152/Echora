@@ -1,10 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { UsageAgentRole, UsageReport, UsageReportQuery } from '../desktop/contracts.js';
+import { HARNESS_ORDER, harnessDisplayName } from './harness-ui-model';
+import {
+  buildUsageReportQuery,
+  projectHarnessUsageRows,
+  type UsageBreakdownTab,
+  type UsageHarnessFilter,
+  type UsageTimeRangePreset,
+} from './usage-model';
 import { Icon } from './Icon';
 import './settings-accounts-usage.css';
 
-type TimeRangePreset = 'all' | 'today' | '7d' | '30d' | 'custom';
-type BreakdownTab = 'roles' | 'devices' | 'clients' | 'sessions';
+type TimeRangePreset = UsageTimeRangePreset;
+type BreakdownTab = UsageBreakdownTab;
 
 const ROLE_LABELS: Record<UsageAgentRole, string> = {
   orchestrator: '主会话 (Orchestrator)',
@@ -80,6 +88,7 @@ export function TokenUsagePanel({
   const [customTo, setCustomTo] = useState(() => toLocalDateInput(new Date()));
   const [deviceFilter, setDeviceFilter] = useState<string>('all');
   const [roleFilter, setRoleFilter] = useState<'all' | UsageAgentRole>('all');
+  const [harnessFilter, setHarnessFilter] = useState<UsageHarnessFilter>('all');
   const [breakdownTab, setBreakdownTab] = useState<BreakdownTab>('roles');
 
   const [report, setReport] = useState<UsageReport | null>(null);
@@ -88,19 +97,18 @@ export function TokenUsagePanel({
 
   const query = useMemo<UsageReportQuery>(() => {
     const bounds = rangeBounds(timePreset, customFrom, customTo);
-    const effectiveClientId = clientScope === 'current'
-      ? currentClientId
-      : clientScope === 'specific'
-        ? specificClientId
-        : undefined;
-    return {
-      ...(effectiveClientId ? { clientId: effectiveClientId } : {}),
-      ...(bounds.from ? { from: bounds.from } : {}),
-      ...(bounds.to ? { to: bounds.to } : {}),
-      ...(deviceFilter !== 'all' ? { deviceId: deviceFilter } : {}),
-      ...(roleFilter !== 'all' ? { agentRole: roleFilter } : {}),
-    };
-  }, [clientScope, currentClientId, specificClientId, timePreset, customFrom, customTo, deviceFilter, roleFilter]);
+    return buildUsageReportQuery({
+      clientScope,
+      currentClientId,
+      specificClientId,
+      from: bounds.from,
+      to: bounds.to,
+      deviceFilter,
+      roleFilter,
+      harnessFilter,
+    });
+  }, [clientScope, currentClientId, specificClientId, timePreset, customFrom, customTo, deviceFilter, roleFilter, harnessFilter]);
+  const harnessRows = useMemo(() => projectHarnessUsageRows(report), [report]);
 
   const reportRequestId = useRef(0);
 
@@ -262,6 +270,23 @@ export function TokenUsagePanel({
           <div className="reference-select-wrap">
             <select
               className="settings-inline-select"
+              aria-label="按 Agent 引擎筛选"
+              value={harnessFilter}
+              onChange={event => setHarnessFilter(event.target.value as UsageHarnessFilter)}
+            >
+              <option value="all">全部 Agent 引擎</option>
+              {HARNESS_ORDER.map(id => (
+                <option key={id} value={id}>
+                  {harnessDisplayName(id)}
+                </option>
+              ))}
+            </select>
+            <Icon name="chevron-down" size={12} className="reference-select-chevron" />
+          </div>
+
+          <div className="reference-select-wrap">
+            <select
+              className="settings-inline-select"
               aria-label="按 Agent 角色筛选"
               value={roleFilter}
               onChange={event => setRoleFilter(event.target.value as 'all' | UsageAgentRole)}
@@ -347,6 +372,22 @@ export function TokenUsagePanel({
         </div>
       </section>
 
+      {harnessRows.length > 0 && (
+        <section className="usage-harness-strip" aria-label="Agent 引擎用量分布">
+          {harnessRows.map(row => (
+            <div key={row.harness} className="usage-harness-chip">
+              <div className="usage-model-name">{row.displayName}</div>
+              <div>
+                <strong>{formatTokens(row.totalTokens)}</strong> tokens · {formatTokens(row.requests)} 次请求
+              </div>
+              <div className="usage-model-provider">
+                {row.sharePercent.toFixed(1)}% · {formatCost(row.cost)}
+              </div>
+            </div>
+          ))}
+        </section>
+      )}
+
       {/* Provider + Model Breakdown */}
       <section className="reference-settings-section">
         <h2>按 Provider 与模型明细</h2>
@@ -420,6 +461,7 @@ export function TokenUsagePanel({
             {(
               [
                 { id: 'roles', label: 'Agent 角色' },
+                { id: 'harnesses', label: 'Agent 引擎' },
                 { id: 'devices', label: '执行设备' },
                 { id: 'clients', label: '来源客户端' },
                 { id: 'sessions', label: '跨端会话' },
@@ -481,6 +523,48 @@ export function TokenUsagePanel({
                         </tr>
                       );
                     })}
+                  </tbody>
+                </table>
+              </div>
+            )
+          ) : breakdownTab === 'harnesses' ? (
+            harnessRows.length === 0 ? (
+              <div className="reference-settings-row">
+                <div><span>暂无各 Agent 引擎用量数据</span></div>
+              </div>
+            ) : (
+              <div className="usage-table-wrap">
+                <table className="usage-table" aria-label="按 Agent 引擎归属统计">
+                  <thead>
+                    <tr>
+                      <th>Agent 引擎</th>
+                      <th className="num">请求</th>
+                      <th className="num">输入</th>
+                      <th className="num">输出</th>
+                      <th className="num">缓存读 / 写</th>
+                      <th className="num">总 Token</th>
+                      <th className="num">费用</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {harnessRows.map(row => (
+                      <tr key={row.harness}>
+                        <td>
+                          <div className="usage-model-cell">
+                            <span className="usage-model-name">{row.displayName}</span>
+                            <div className="usage-share-track" aria-hidden="true">
+                              <div className="usage-share-fill" style={{ width: `${row.sharePercent}%` }} />
+                            </div>
+                          </div>
+                        </td>
+                        <td className="num">{formatTokens(row.requests)}</td>
+                        <td className="num">{formatTokens(row.input)}</td>
+                        <td className="num">{formatTokens(row.output)}</td>
+                        <td className="num">{formatTokens(row.cacheRead)} / {formatTokens(row.cacheWrite)}</td>
+                        <td className="num"><strong>{formatTokens(row.totalTokens)}</strong></td>
+                        <td className="num">{formatCost(row.cost)}</td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>

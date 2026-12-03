@@ -58,6 +58,7 @@ export function SidePanel({
   onOpenBrowserFullscreen,
   onBrowserTabClosed,
   onOpenUrl,
+  onOpenSettings,
 }: {
   session: PanelSession; sessions: SessionRecord[]; clientId: string;
   tab: PanelTab; tabRequest: { tab: PanelTab; id: number } | null; setTab(tab: PanelTab): void;
@@ -82,6 +83,7 @@ export function SidePanel({
   onOpenBrowserFullscreen?(tab: { tabId: string; url: string | null; title: string }): void;
   onBrowserTabClosed?(tabId: string): void;
   onOpenUrl?(url: string): void;
+  onOpenSettings?(): void;
 }) {
   const [state, setState] = useState<PanelState>(() => loadPanelState(localStorage, session.id, tab));
   const [fullscreen, setFullscreen] = useState(false);
@@ -407,7 +409,7 @@ export function SidePanel({
             />
           )}
           {item.kind === 'side' && session.kind !== 'draft' && <SideChat tabId={item.id} session={session} sessions={sessions} clientId={clientId} refreshSessions={refreshSessions}
-            onHasMessages={() => sideMessages.current.add(item.id)} onDiscard={() => close(item.id, true)} onOpenUrl={onOpenUrl} />}
+            onHasMessages={() => sideMessages.current.add(item.id)} onDiscard={() => close(item.id, true)} onOpenUrl={onOpenUrl} onOpenSettings={onOpenSettings} />}
           {item.kind === 'browser' && (
             <BrowserView
               tabId={item.id}
@@ -549,8 +551,8 @@ function isMissingSession(error: unknown): boolean {
 function PanelError({ error, retry }: { error: string; retry?: () => void }) {
   return <div className="panel-error" role="alert"><p>{error}</p>{retry && <button className="secondary-button" onClick={retry}><Icon name="settings-refresh" size={13} />重试</button>}</div>;
 }
-function SideChat({ tabId, session, sessions, clientId, refreshSessions, onHasMessages, onDiscard, onOpenUrl }: {
-  tabId: string; session: SessionRecord; sessions: SessionRecord[]; clientId: string; refreshSessions(): Promise<void>; onHasMessages(): void; onDiscard(): void; onOpenUrl?(url: string): void;
+function SideChat({ tabId, session, sessions, clientId, refreshSessions, onHasMessages, onDiscard, onOpenUrl, onOpenSettings }: {
+  tabId: string; session: SessionRecord; sessions: SessionRecord[]; clientId: string; refreshSessions(): Promise<void>; onHasMessages(): void; onDiscard(): void; onOpenUrl?(url: string): void; onOpenSettings?(): void;
 }) {
   const parentId = session.kind === 'orchestrator' ? session.id : session.parentSessionId;
   const [selected, setSelected] = useState<string | null>(() => localStorage.getItem(`echora.discussion.${tabId}`));
@@ -590,7 +592,7 @@ function SideChat({ tabId, session, sessions, clientId, refreshSessions, onHasMe
   }
   return <div className="side-chat">
     {error && !discussion ? <PanelError error={error} retry={() => selected ? createReplacement() : void create()} /> : discussion
-      ? <Discussion key={discussion.id} session={discussion} clientId={clientId} onNew={create} onHasMessages={onHasMessages} onOpenUrl={onOpenUrl} />
+      ? <Discussion key={discussion.id} session={discussion} clientId={clientId} onNew={create} onHasMessages={onHasMessages} onOpenUrl={onOpenUrl} onOpenSettings={onOpenSettings} />
       : selected ? <div className="center-hint"><p>此侧边聊天已不存在。</p><button onClick={createReplacement}>新建侧边聊天</button><button onClick={onDiscard}>关闭标签</button></div>
         : <div className="center-hint"><LoaderCircle className="spin" size={16} />正在打开侧边聊天…</div>}
   </div>;
@@ -601,12 +603,14 @@ function Discussion({
   onNew,
   onHasMessages,
   onOpenUrl,
+  onOpenSettings,
 }: {
   session: SessionRecord;
   clientId: string;
   onNew(): Promise<void>;
   onHasMessages(): void;
   onOpenUrl?(url: string): void;
+  onOpenSettings?(): void;
 }) {
   const feed = useSession(session.id);
   useEffect(() => { if (feed.entries.length) onHasMessages(); }, [feed.entries.length]);
@@ -666,6 +670,7 @@ function Discussion({
         sessionId={session.id}
         busy={feed.tasks.some(isPending)}
         session={session}
+        onOpenSettings={onOpenSettings}
         onSubmit={async (text, references, images) => {
           const command = await submitSessionCommand(session.id, clientId, text, references, images);
           if (command !== 'submitted') await onNew();

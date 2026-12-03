@@ -1,3 +1,5 @@
+import type { AgentHarnessId } from '../src/domain.js';
+
 function appendQuery(base: string, sessionId: string | null, cwd: string, values: Record<string, string | undefined>): string {
   const params: Record<string, string> = {};
   if (sessionId === null && cwd) params.cwd = cwd;
@@ -21,10 +23,14 @@ export function workspaceRequest(
 export function commandsRequest(
   sessionId: string | null,
   cwd: string,
-  values: { worktree?: string; deviceId?: string } = {},
+  values: { worktree?: string; deviceId?: string; harness?: AgentHarnessId } = {},
 ): string {
   const base = sessionId === null
     ? '/workspace/commands'
     : `/sessions/${encodeURIComponent(sessionId)}/commands`;
-  return appendQuery(base, sessionId, cwd, values);
+  return appendQuery(base, sessionId, cwd, {
+    worktree: values.worktree,
+    deviceId: values.deviceId,
+    ...(sessionId === null && values.harness ? { harness: values.harness } : {}),
+  });
 }

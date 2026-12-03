@@ -8,6 +8,7 @@ import type { DesktopBootstrap } from '../desktop/contracts.js';
 import { fontSizeRanges, readFontSize, type ThemeMode } from './theme';
 import { CustomPage, type CustomPageProjectOption } from './CustomPage';
 import { GitHubAccountPanel } from './GitHubAccountPanel';
+import { CodingAgentsPanel } from './CodingAgentsPanel';
 import { ProviderAccountsPanel } from './ProviderAccountsPanel';
 import { TokenUsagePanel } from './TokenUsagePanel';
 import { WorktreeSettingsPanel } from './WorktreeSettingsPanel';
@@ -24,6 +25,8 @@ interface SettingsProps {
   session: SessionRecord | null;
   projects?: ReadonlyArray<CustomPageProjectOption>;
   activeCwd?: string | null;
+  initialSection?: string;
+  sectionRequestKey?: number;
   environmentDefaultOpen: boolean;
   onEnvironmentDefaultOpenChange(value: boolean): void;
   environmentShowRepository?: boolean;
@@ -140,6 +143,13 @@ function SettingsRow({
   );
 }
 
+function resolveSettingsSection(section?: string): string {
+  if (section && settingsNavigation.some((group) => group.items.some((item) => item.id === section))) {
+    return section;
+  }
+  return 'general';
+}
+
 export function SettingsPage({
   bootstrap,
   theme,
@@ -148,6 +158,8 @@ export function SettingsPage({
   session,
   projects = [],
   activeCwd = null,
+  initialSection,
+  sectionRequestKey,
   environmentDefaultOpen,
   onEnvironmentDefaultOpenChange,
   environmentShowRepository = true,
@@ -158,8 +170,13 @@ export function SettingsPage({
   onEnvironmentShowEditorChange,
   onOpenArchived,
 }: SettingsProps) {
-  const [page, setPage] = useState('general');
+  const [page, setPage] = useState(() => resolveSettingsSection(initialSection));
   const [query, setQuery] = useState('');
+  useEffect(() => {
+    if (!initialSection) return;
+    setPage(resolveSettingsSection(initialSection));
+    setQuery('');
+  }, [initialSection, sectionRequestKey]);
   const [fontSizes, setFontSizes] = useState(() => ({
     ui: readFontSize('ui'),
     code: readFontSize('code'),
@@ -467,6 +484,7 @@ export function SettingsPage({
               <CustomPage session={session} projects={projects} activeCwd={activeCwd} embedded />
             ) : page === 'agent' ? (
               <>
+                <CodingAgentsPanel />
                 <ProviderAccountsPanel />
                 <section className="reference-settings-section">
                   <h2>设备与数据</h2>
@@ -480,7 +498,7 @@ export function SettingsPage({
                     <SettingsRow label="桌面客户端 ID">
                       <code>{bootstrap.clientId}</code>
                     </SettingsRow>
-                    <SettingsRow label="Pi CLI 同步登录" description="也可在终端通过 Pi CLI 执行 /login，凭据会自动同步至此界面。">
+                    <SettingsRow label="CLI 凭据同步" description="Pi 凭据可通过终端 Pi CLI /login 同步；Codex、Claude Code 与 Antigravity 凭据均由各自原生 CLI 托管。">
                       <code>npx --no-install pi</code>
                     </SettingsRow>
                     <SettingsRow label="版本">
@@ -503,7 +521,7 @@ export function SettingsPage({
               <div className="reference-state-card">
                 {page === 'personalization'
                   ? '个性化配置将在后续功能阶段接入。'
-                  : '当前项目的扩展与钩子沿用本机 Pi 配置。'}
+                  : '当前项目的扩展与钩子沿用各 Coding Agent（Pi、Codex、Claude Code、Antigravity）本机配置，可在 Custom 页面查看或管理。'}
               </div>
             )}
           </div>

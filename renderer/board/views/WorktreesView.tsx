@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
+  AgentHarnessId,
   BoardItemSnapshot,
   CreatePullRequestResult,
   ParallelWorkerSummary,
@@ -15,6 +16,7 @@ import type {
   WorktreeSyncStrategy,
 } from '../../../desktop/contracts.js';
 import { UnifiedDiffViewer } from '../../components/diff/UnifiedDiffViewer.js';
+import { HARNESS_ORDER, harnessDisplayName, isAgentHarnessId } from '../../harness-ui-model.js';
 import { Icon } from '../../Icon.js';
 import type { SidebarProject } from '../../sidebar-state.js';
 import { changedFiles } from '../../workspace-diff.js';
@@ -81,6 +83,8 @@ export function WorktreesView({
   const [workerBatchCount, setWorkerBatchCount] = useState(2);
   const [workerTitle, setWorkerTitle] = useState('');
   const [workerPrompt, setWorkerPrompt] = useState('');
+  const [workerDefaultHarness, setWorkerDefaultHarness] = useState<AgentHarnessId>('pi');
+  const [workerHarnesses, setWorkerHarnesses] = useState<AgentHarnessId[]>([]);
 
   const [syncTargetDeviceId, setSyncTargetDeviceId] = useState('local');
   const [syncTargetRepoPath, setSyncTargetRepoPath] = useState('');
@@ -405,29 +409,43 @@ export function WorktreesView({
     if (!selected || !workerParentId || !workerPrompt.trim()) return;
     setBusy(true);
     try {
-      const prompts = workerMode === 'single'
-        ? [workerPrompt.trim()]
-        : (() => {
-            const lines = workerPrompt.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-            const count = Math.max(1, Math.min(16, lines.length > 1 ? lines.length : workerBatchCount));
-            return Array.from({ length: count }, (_, idx) => lines[idx] ?? `${workerPrompt.trim()} (Worker #${idx + 1})`);
-          })();
-      for (let i = 0; i < prompts.length; i += 1) {
+      const baseRef = selected.branch ?? selected.head ?? 'HEAD';
+      if (workerMode === 'batch') {
+        const lines = workerPrompt.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+        const count = Math.max(1, Math.min(16, lines.length > 1 ? lines.length : workerBatchCount));
+        const prompts = Array.from({ length: count }, (_, idx) => lines[idx] ?? `${workerPrompt.trim()} (Worker #${idx + 1})`);
+        await window.echora.request(
+          'POST',
+          `/sessions/${encodeURIComponent(workerParentId)}/workers/batch`,
+          {
+            clientId,
+            workers: prompts.map((p, idx) => ({
+              ...(workerTitle.trim() ? { title: `${workerTitle.trim()} #${idx + 1}` } : {}),
+              prompt: p,
+              harness: workerHarnesses[idx] ?? workerDefaultHarness,
+              worktreeMode: 'create',
+              baseRef,
+            })),
+          },
+        );
+        onNotify(`已派发 ${prompts.length} 个隔离并行 Worker。`);
+      } else {
         await window.echora.request(
           'POST',
           `/sessions/${encodeURIComponent(workerParentId)}/workers`,
           {
-            title: workerTitle.trim() ? (prompts.length > 1 ? `${workerTitle.trim()} #${i + 1}` : workerTitle.trim()) : undefined,
-            prompt: prompts[i],
+            title: workerTitle.trim() || undefined,
+            prompt: workerPrompt.trim(),
             clientId,
+            harness: workerDefaultHarness,
             worktreeMode: 'create',
-            baseRef: selected.branch ?? selected.head ?? 'HEAD',
+            baseRef,
           },
         );
+        onNotify('已派发 1 个隔离并行 Worker。');
       }
       setWorkerTitle('');
       setWorkerPrompt('');
-      onNotify(`已派发 ${prompts.length} 个隔离并行 Worker。`);
       await Promise.all([loadWorkers(), onRefreshBoard()]);
     } catch (cause) {
       onNotify(String(cause), 'error');
@@ -736,7 +754,10 @@ export function WorktreesView({
                     ) : selected.sessions.map(s => (
                       <div key={s.sessionId} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                         <div style={{ minWidth: 0 }}>
-                          <div style={{ fontSize: 12, fontWeight: 500 }} className="truncate">{s.title}</div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <div style={{ fontSize: 12, fontWeight: 500 }} className="truncate">{s.title}</div>
+                            {s.harness ? <span className="qb-harness-chip">{harnessDisplayName(s.harness)}</span> : null}
+                          </div>
                           <div style={{ fontSize: 11, color: 'var(--board-muted)' }}>{s.kind} · {s.taskStatus ?? 'idle'}</div>
                         </div>
                         <button type="button" className="board-secondary-btn" onClick={() => onOpenSession(s.sessionId)}>
@@ -760,10 +781,25 @@ export function WorktreesView({
                             批量 1–16 个
                           </button>
                         </div>
-                        <div style={{ display: 'grid', gridTemplateColumns: workerMode === 'batch' ? '1fr 120px' : '1fr', gap: 8 }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: workerMode === 'batch' ? '1fr 1fr 100px' : '1fr 1fr', gap: 8 }}>
                           <label className="board-field">
                             <span>标题前缀（可选）</span>
                             <input type="text" value={workerTitle} onChange={e => setWorkerTitle(e.target.value)} />
+                          </label>
+                          <label className="board-field">
+                            <span>{workerMode === 'batch' ? '默认引擎' : 'Agent 引擎'}</span>
+                            <select
+                              aria-label="Worker 默认 Agent 引擎"
+                              value={workerDefaultHarness}
+                              onChange={e => {
+                                const next = isAgentHarnessId(e.target.value) ? e.target.value : 'pi';
+                                setWorkerDefaultHarness(next);
+                              }}
+                            >
+                              {HARNESS_ORDER.map(id => (
+                                <option key={id} value={id}>{harnessDisplayName(id)}</option>
+                              ))}
+                            </select>
                           </label>
                           {workerMode === 'batch' ? (
                             <label className="board-field">
@@ -772,6 +808,42 @@ export function WorktreesView({
                             </label>
                           ) : null}
                         </div>
+                        {workerMode === 'batch' ? (
+                          <div className="wt-batch-harness-grid">
+                            {Array.from({
+                              length: Math.max(
+                                1,
+                                Math.min(
+                                  16,
+                                  (() => {
+                                    const lines = workerPrompt.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+                                    return lines.length > 1 ? lines.length : workerBatchCount;
+                                  })(),
+                                ),
+                              ),
+                            }, (_, idx) => (
+                              <label key={idx} className="board-field">
+                                <span>Worker #{idx + 1}</span>
+                                <select
+                                  aria-label={`Worker #${idx + 1} 引擎`}
+                                  value={workerHarnesses[idx] ?? workerDefaultHarness}
+                                  onChange={e => {
+                                    const next = isAgentHarnessId(e.target.value) ? e.target.value : workerDefaultHarness;
+                                    setWorkerHarnesses(prev => {
+                                      const copy = [...prev];
+                                      copy[idx] = next;
+                                      return copy;
+                                    });
+                                  }}
+                                >
+                                  {HARNESS_ORDER.map(id => (
+                                    <option key={id} value={id}>{harnessDisplayName(id)}</option>
+                                  ))}
+                                </select>
+                              </label>
+                            ))}
+                          </div>
+                        ) : null}
                         <label className="board-field">
                           <span>执行指令</span>
                           <textarea rows={3} value={workerPrompt} onChange={e => setWorkerPrompt(e.target.value)} placeholder="每行一条或多条相同任务并行探索…" />
@@ -784,7 +856,10 @@ export function WorktreesView({
                           return (
                             <div key={w.session.id} style={{ padding: 8, borderRadius: 8, border: '1px solid var(--board-border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                               <div style={{ minWidth: 0 }}>
-                                <div style={{ fontSize: 12, fontWeight: 500 }} className="truncate">{w.session.title}</div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                  <div style={{ fontSize: 12, fontWeight: 500 }} className="truncate">{w.session.title}</div>
+                                  {w.session.harness ? <span className="qb-harness-chip">{harnessDisplayName(w.session.harness)}</span> : null}
+                                </div>
                                 <div style={{ fontSize: 11, color: 'var(--board-muted)' }}>{wStatus} · {w.worktree?.branch ?? w.session.cwd}</div>
                               </div>
                               <div style={{ display: 'flex', gap: 6 }}>

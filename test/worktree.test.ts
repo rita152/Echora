@@ -20,8 +20,12 @@ import type {
   WorktreeSyncRecord,
 } from '../src/domain.js';
 import { createServer } from '../src/server.js';
+import { DriverRegistry } from '../src/drivers/registry.js';
+import { PiSessionDriver } from '../src/pi-driver.js';
+import type { AgentSessionDriver, DriverCallbacks, DriverModelInfo, DriverReadyInfo, DriverRunResult, DriverSessionConfig } from '../src/agent-driver.js';
 import { createWorktreeWorkerToolDefinition } from '../src/worktree-worker-tool.js';
 import { DeviceEndpointRegistry, orchestrateCrossDeviceSync } from '../desktop/server-client.js';
+import { createOfflineTestEnv } from './fixtures/isolated-server.js';
 import { modelConfiguration, startLocalModel } from './fixtures/local-model.js';
 
 const execFileAsync = promisify(execFile);
@@ -72,13 +76,17 @@ test('worktree lifecycle: device config, refs, create from commit/branch, custom
   const customRoot = join(tmp, 'device-default-wt-root');
   const explicitDir = join(tmp, 'explicit-wt-dir');
   const agentDir = join(tmp, 'agent');
+  const home = join(tmp, 'home');
   await mkdir(agentDir, { recursive: true });
+  await mkdir(home, { recursive: true });
   const { mainBranch, firstCommit } = await createSampleGitRepo(repoDir);
 
   const server = await createServer({
     dataDir: join(tmp, 'data'),
     agentDir,
     token: TOKEN,
+    homedir: home,
+    env: createOfflineTestEnv(home),
     device: { id: 'local', name: 'Test Mac', platform: 'darwin', mode: 'local', allowedRoots: [tmp] },
   });
   t.after(async () => {
@@ -270,7 +278,15 @@ test('parallel worker instances bind to isolated worktrees under orchestrator wh
     defaultThinkingLevel: 'off',
   }));
 
-  const server = await createServer({ dataDir: join(tmp, 'data'), agentDir, token: TOKEN });
+  const home = join(tmp, 'home');
+  await mkdir(home, { recursive: true });
+  const server = await createServer({
+    dataDir: join(tmp, 'data'),
+    agentDir,
+    token: TOKEN,
+    homedir: home,
+    env: createOfflineTestEnv(home),
+  });
   t.after(async () => {
     await server.app.close();
     await rm(tmp, { recursive: true, force: true });
@@ -394,16 +410,25 @@ test('cross-device worktree sync transfers exact Git commits and patches and run
   const localToken = 'local-sync-test-token-32-characters!';
   const remoteToken = 'remote-sync-test-token-32-characters';
 
+  const localHome = join(tmp, 'home-local');
+  const remoteHome = join(tmp, 'home-remote');
+  await mkdir(localHome, { recursive: true });
+  await mkdir(remoteHome, { recursive: true });
+
   const localServer = await createServer({
     dataDir: join(tmp, 'data-local'),
     agentDir: localAgentDir,
     token: localToken,
+    homedir: localHome,
+    env: createOfflineTestEnv(localHome),
     device: { id: 'local', name: 'MacBook Pro', platform: 'darwin', mode: 'local' },
   });
   const remoteServer = await createServer({
     dataDir: join(tmp, 'data-remote'),
     agentDir: remoteAgentDir,
     token: remoteToken,
+    homedir: remoteHome,
+    env: createOfflineTestEnv(remoteHome),
     device: { id: 'remote-linux', name: 'Linux CI Box', platform: 'linux', mode: 'device' },
   });
 
@@ -496,4 +521,209 @@ test('cross-device worktree sync transfers exact Git commits and patches and run
   assert.equal(records.length, 2);
   assert.ok(records.some(r => r.strategy === 'commit' && r.exactCommitMatch && r.verifyStatus === 'passed'));
   assert.ok(records.some(r => r.strategy === 'patch' && r.verifyStatus === 'passed'));
+});
+
+test('parallel worktree workers support per-worker harness selection, heterogeneous batch, rollback on invalid harness, and deviceId checks', async (t: TestContext) => {
+  const tmp = await realpath(await mkdtemp(join(tmpdir(), 'echora-wt-harness-')));
+  const repoDir = join(tmp, 'repo');
+  const agentDir = join(tmp, 'agent');
+  await mkdir(agentDir, { recursive: true });
+  await createSampleGitRepo(repoDir);
+
+  class FakeWorkerDriver implements AgentSessionDriver {
+    available = false;
+    modelSelection: DriverModelInfo = { model: null, thinkingLevel: null };
+    constructor(
+      readonly harness: 'codex' | 'claude-code' | 'antigravity',
+      private readonly callbacks: DriverCallbacks,
+    ) {}
+    async initialize(config: DriverSessionConfig): Promise<DriverReadyInfo> {
+      this.available = true;
+      this.modelSelection = {
+        model: config.model ?? { provider: 'mock', modelId: `${this.harness}-default` },
+        thinkingLevel: config.thinkingLevel ?? 'medium',
+      };
+      return {
+        sessionFile: null,
+        externalSessionId: `${this.harness}-ext`,
+        model: this.modelSelection.model,
+        thinkingLevel: this.modelSelection.thinkingLevel,
+      };
+    }
+    async run(task: TaskRecord): Promise<DriverRunResult> {
+      this.callbacks.onEvent({
+        type: 'normalized',
+        eventType: 'agent.message_end',
+        data: { harness: this.harness, role: 'assistant', text: `${this.harness} worker done: ${task.text}` },
+      });
+      return { status: 'completed', error: null };
+    }
+    async steer(): Promise<void> {}
+    abort(): void {}
+    async compact(): Promise<DriverRunResult> { return { status: 'completed', error: null }; }
+    async setModel(model: NonNullable<DriverSessionConfig['model']>): Promise<DriverModelInfo> { return { model, thinkingLevel: null }; }
+    async snapshot(): Promise<unknown> { return {}; }
+    async respondInteraction(): Promise<void> {}
+    async listCommands(): Promise<null> { return null; }
+    async close(): Promise<void> { this.available = false; }
+  }
+
+  const driverRegistry = new DriverRegistry();
+  driverRegistry.registerDriver('pi', callbacks => new PiSessionDriver(callbacks));
+  driverRegistry.registerDriver('codex', callbacks => new FakeWorkerDriver('codex', callbacks));
+  driverRegistry.registerDriver('claude-code', callbacks => new FakeWorkerDriver('claude-code', callbacks));
+
+  const home = join(tmp, 'home');
+  await mkdir(home, { recursive: true });
+  const server = await createServer({
+    dataDir: join(tmp, 'data'),
+    agentDir,
+    token: TOKEN,
+    homedir: home,
+    env: createOfflineTestEnv(home),
+    device: { id: 'dev-local', name: 'Local Mac', platform: 'darwin', mode: 'local', allowedRoots: [tmp] },
+    driverRegistry,
+  });
+  t.after(async () => {
+    await server.app.close();
+    await rm(tmp, { recursive: true, force: true });
+  });
+
+  // Schema exposes harness, model, thinkingLevel, harnessConfig on top-level and workers.items
+  const toolDef = createWorktreeWorkerToolDefinition({
+    sessionKind: 'orchestrator',
+    invoke: async () => ({}),
+  });
+  const params = toolDef.parameters as unknown as {
+    properties: {
+      harness?: { enum?: string[] };
+      model?: unknown;
+      thinkingLevel?: unknown;
+      harnessConfig?: unknown;
+      workers?: { items?: { properties?: { harness?: { enum?: string[] }; model?: unknown; thinkingLevel?: unknown } } };
+    };
+  };
+  assert.deepEqual(params.properties.harness?.enum, ['pi', 'codex', 'claude-code', 'antigravity']);
+  assert.ok(params.properties.model && params.properties.thinkingLevel && params.properties.harnessConfig);
+  assert.deepEqual(params.properties.workers?.items?.properties?.harness?.enum, ['pi', 'codex', 'claude-code', 'antigravity']);
+
+  // Create Pi orchestrator with Pi model (must NOT leak into Codex worker)
+  const orch = await server.runtime.createSession(repoDir, { provider: 'pi-provider', modelId: 'pi-model' }, {
+    title: 'Pi Orch',
+    kind: 'orchestrator',
+    parentSessionId: null,
+    harness: 'pi',
+  }, { thinkingLevel: 'high' });
+
+  // 1. Single worker with harness='codex' & matching deviceId
+  const spawnRes = await server.app.inject({
+    method: 'POST',
+    url: `/sessions/${orch.id}/workers`,
+    headers: HEADERS,
+    payload: {
+      title: 'Codex Worker 1',
+      prompt: 'Analyze module A',
+      clientId: 'test-client',
+      deviceId: 'dev-local',
+      harness: 'codex',
+      thinkingLevel: 'ultra',
+    },
+  });
+  assert.equal(spawnRes.statusCode, 201, spawnRes.body);
+  const spawned = spawnRes.json<{ worker: ParallelWorkerSummary; task: TaskRecord }>();
+  assert.equal(spawned.worker.session.harness, 'codex');
+  assert.equal(spawned.worker.session.thinkingLevel, 'ultra');
+  assert.equal(spawned.worker.session.model, null, 'Pi orchestrator model must not leak into Codex worker');
+  await waitForTaskTerminal(server.app, spawned.task.id);
+
+  // worker.dispatched event records workerHarness
+  const orchEvents = server.store.listEvents(orch.id, 0);
+  const dispatched = orchEvents.find(e => e.type === 'worker.dispatched')?.data as { workerHarness?: string } | undefined;
+  assert.equal(dispatched?.workerHarness, 'codex');
+
+  // Direct prompt to worker remains 403
+  assert.equal((await server.app.inject({
+    method: 'POST',
+    url: `/sessions/${spawned.worker.session.id}/prompts`,
+    headers: HEADERS,
+    payload: { clientId: 'test-client', text: 'bypass' },
+  })).statusCode, 403);
+
+  // Mismatched deviceId -> 403
+  assert.equal((await server.app.inject({
+    method: 'POST',
+    url: `/sessions/${orch.id}/workers`,
+    headers: HEADERS,
+    payload: { prompt: 'Wrong device', clientId: 'test-client', deviceId: 'dev-other', harness: 'codex' },
+  })).statusCode, 403);
+
+  // 2. Heterogeneous batch: codex + claude-code
+  const batchRes = await server.app.inject({
+    method: 'POST',
+    url: `/sessions/${orch.id}/workers/batch`,
+    headers: HEADERS,
+    payload: {
+      clientId: 'test-client',
+      deviceId: 'dev-local',
+      workers: [
+        { title: 'Batch Codex', prompt: 'Task 1', harness: 'codex' },
+        { title: 'Batch Claude', prompt: 'Task 2', harness: 'claude-code' },
+      ],
+    },
+  });
+  assert.equal(batchRes.statusCode, 201, batchRes.body);
+  const batch = batchRes.json<{ workers: Array<{ worker: ParallelWorkerSummary; task: TaskRecord }> }>();
+  assert.equal(batch.workers[0]!.worker.session.harness, 'codex');
+  assert.equal(batch.workers[1]!.worker.session.harness, 'claude-code');
+  assert.notEqual(batch.workers[0]!.worker.session.cwd, batch.workers[1]!.worker.session.cwd);
+  await Promise.all(batch.workers.map(w => waitForTaskTerminal(server.app, w.task.id)));
+
+  // Stop & collect with deviceId
+  assert.equal((await server.app.inject({
+    method: 'POST',
+    url: `/sessions/${orch.id}/workers/${spawned.worker.session.id}/stop`,
+    headers: HEADERS,
+    payload: { deviceId: 'dev-local' },
+  })).statusCode, 200);
+  const collectRes = await server.app.inject({
+    method: 'POST',
+    url: `/sessions/${orch.id}/workers/${spawned.worker.session.id}/collect`,
+    headers: HEADERS,
+    payload: { deviceId: 'dev-local' },
+  });
+  assert.equal(collectRes.statusCode, 200, collectRes.body);
+  assert.match(collectRes.json<{ reportText: string }>().reportText, /Harness：codex/);
+
+  // 3. Invalid harness in batch fails with 400 and leaks ZERO worktrees
+  const wtCountBefore = server.store.listWorktreeRecords({ status: 'active' }).length;
+  const badBatch = await server.app.inject({
+    method: 'POST',
+    url: `/sessions/${orch.id}/workers/batch`,
+    headers: HEADERS,
+    payload: {
+      clientId: 'test-client',
+      workers: [
+        { title: 'Valid First', prompt: 'Should rollback', harness: 'codex' },
+        { title: 'Invalid Second', prompt: 'Bad harness', harness: 'nonexistent' },
+      ],
+    },
+  });
+  assert.equal(badBatch.statusCode, 400);
+  assert.equal(server.store.listWorktreeRecords({ status: 'active' }).length, wtCountBefore);
+
+  // Tool handler also validates spawn_batch up front
+  await assert.rejects(
+    server.worktrees.handleWorkerToolCall(
+      { callerSessionId: orch.id, callerSessionKind: 'orchestrator', clientId: 'test-client' },
+      {
+        action: 'spawn_batch',
+        workers: [
+          { title: 'Ok', prompt: 'Ok', harness: 'codex' },
+          { title: 'Bad', prompt: 'Bad', harness: 'nonexistent' },
+        ],
+      },
+    ),
+    /Unsupported harness/,
+  );
+  assert.equal(server.store.listWorktreeRecords({ status: 'active' }).length, wtCountBefore);
 });

@@ -9,6 +9,7 @@ import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { EventRecord, SessionRecord, TaskRecord } from '../src/domain.js';
 import { createServer } from '../src/server.js';
+import { createOfflineHarnessRegistry, createOfflineTestEnv } from './fixtures/isolated-server.js';
 import { modelConfiguration, startLocalModel } from './fixtures/local-model.js';
 
 const token = 'recovery-test-token-at-least-32-characters';
@@ -19,7 +20,10 @@ async function fixture(t: TestContext, extension = '') {
   const cwd = join(dir, 'workspace');
   const agentDir = join(dir, 'pi');
   const dataDir = join(dir, 'data');
+  const homedir = join(dir, 'home');
+  const env = createOfflineTestEnv(homedir);
   await mkdir(cwd);
+  await mkdir(homedir, { recursive: true });
   await mkdir(join(agentDir, 'extensions'), { recursive: true });
   const model = await startLocalModel();
   await writeFile(join(agentDir, 'models.json'), JSON.stringify(modelConfiguration(model.baseUrl)));
@@ -42,7 +46,7 @@ export default function(pi) {
       retryDelay: 100,
     });
   });
-  return { dir, cwd, agentDir, dataDir, model };
+  return { dir, cwd, agentDir, dataDir, homedir, env, model };
 }
 
 async function waitUntil<T>(read: () => Promise<T | undefined>, description: string): Promise<T> {
@@ -71,7 +75,11 @@ async function terminal(read: () => Promise<TaskRecord>): Promise<TaskRecord> {
 
 test('model catalog reports Pi default thinking and surfaces configuration errors', async t => {
   const paths = await fixture(t);
-  const server = await createServer({ ...paths, token });
+  const server = await createServer({
+    ...paths,
+    token,
+    harnessRegistry: createOfflineHarnessRegistry(paths.agentDir, paths.homedir),
+  });
   t.after(() => server.app.close());
   assert.equal((await server.runtime.listModels()).defaultThinkingLevel, 'medium');
 
@@ -79,6 +87,9 @@ test('model catalog reports Pi default thinking and surfaces configuration error
   const broken = await createServer({
     dataDir: join(paths.dir, 'broken-data'),
     agentDir: paths.agentDir,
+    homedir: paths.homedir,
+    env: paths.env,
+    harnessRegistry: createOfflineHarnessRegistry(paths.agentDir, paths.homedir),
     token,
   });
   t.after(() => broken.app.close());
@@ -250,9 +261,17 @@ test('killing a real running Pi worker preserves all tasks already queued for th
 });
 
 async function startProcess(t: TestContext, dataDir: string, agentDir: string, killAfterUsage = false) {
+  const childHome = join(dataDir, '..', 'home');
+  await mkdir(childHome, { recursive: true });
   const child = fork(new URL('./fixtures/server-process.ts', import.meta.url), [dataDir, agentDir], {
     execArgv: ['--import', import.meta.resolve('tsx')], stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-    env: { ...process.env, KILL_AFTER_USAGE: killAfterUsage ? '1' : '0' },
+    env: {
+      ...process.env,
+      HOME: childHome,
+      CODEX_HOME: join(childHome, '.codex'),
+      ECHORA_OFFLINE_PROBE_ONLY: '1',
+      KILL_AFTER_USAGE: killAfterUsage ? '1' : '0',
+    },
   });
   let output = '';
   child.stdout!.on('data', chunk => { output += chunk; });

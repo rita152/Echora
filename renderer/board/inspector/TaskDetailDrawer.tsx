@@ -18,6 +18,8 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AgentHarnessId,
+  BoardItemRecord,
   BoardItemSnapshot,
   GitHubIssueDetail,
   PullRequestDetail,
@@ -26,8 +28,9 @@ import type {
 } from '../../../desktop/contracts.js';
 import { AssistantMarkdown } from '../../AssistantMarkdown.js';
 import { UnifiedDiffViewer } from '../../components/diff/UnifiedDiffViewer.js';
+import { HARNESS_ORDER, harnessDisplayName, isAgentHarnessId } from '../../harness-ui-model.js';
 import type { SidebarProject } from '../../sidebar-state.js';
-import { resolveItemProjectId } from '../board-model.js';
+import { resolveItemHarness, resolveItemProjectId } from '../board-model.js';
 import '../board-views.css';
 
 interface TaskDetailDrawerProps {
@@ -37,7 +40,10 @@ interface TaskDetailDrawerProps {
   projects: readonly SidebarProject[];
   dispatching: boolean;
   onClose(): void;
-  onUpdateItem(id: string, patch: { title?: string; notes?: string | null }): Promise<void>;
+  onUpdateItem(
+    id: string,
+    patch: { title?: string; notes?: string | null; draftConfig?: BoardItemRecord['draftConfig'] },
+  ): Promise<void>;
   onMoveInQueue(id: string, target: 'top' | 'up' | 'down'): Promise<void>;
   onDispatch(item: BoardItemSnapshot): Promise<void>;
   onOpenSession(sessionId: string): void;
@@ -314,6 +320,14 @@ export function TaskDetailDrawer({
           ) : (
             <span className="qb-source-badge is-local">本地任务</span>
           )}
+          {(() => {
+            const itemHarness = resolveItemHarness(item);
+            return itemHarness ? (
+              <span className="qb-harness-chip" data-testid="drawer-harness-badge">
+                {harnessDisplayName(itemHarness)}
+              </span>
+            ) : null;
+          })()}
           {project ? (
             <span className="qb-project-chip" title={project.name}>
               {project.name}
@@ -571,6 +585,43 @@ export function TaskDetailDrawer({
             onBlur={() => void commitNotes()}
           />
         </section>
+
+        {!item.sessionId ? (
+          <section className="td-section" aria-label="派发引擎配置">
+            <div className="td-section-head">
+              <label htmlFor="td-harness-select" className="td-section-label">
+                Agent 引擎
+              </label>
+            </div>
+            <select
+              id="td-harness-select"
+              aria-label="任务派发 Agent 引擎"
+              className="td-harness-select"
+              value={item.draftConfig?.harness ?? 'pi'}
+              disabled={dispatching}
+              onChange={event => {
+                const nextHarness: AgentHarnessId = isAgentHarnessId(event.target.value) ? event.target.value : 'pi';
+                const currentDraft = item.draftConfig ?? {
+                  prompt: item.notes.trim() || item.title,
+                  environment: 'local' as const,
+                };
+                const { model: _prevModel, modelLabel: _prevModelLabel, thinkingLevel: _prevThinkingLevel, ...restDraft } = currentDraft;
+                void onUpdateItem(item.id, {
+                  draftConfig: {
+                    ...restDraft,
+                    harness: nextHarness,
+                  },
+                });
+              }}
+            >
+              {HARNESS_ORDER.map(id => (
+                <option key={id} value={id}>
+                  {harnessDisplayName(id)}
+                </option>
+              ))}
+            </select>
+          </section>
+        ) : null}
 
         {/* Collapsible Code Changes */}
         {showDiffSection ? (

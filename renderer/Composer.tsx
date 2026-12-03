@@ -39,7 +39,7 @@ import {
 } from './model';
 import { Icon } from './Icon';
 import { composerDrafts, useComposerDraft } from './composer-drafts';
-import { ModelPicker, type PickerModel } from './ModelPicker';
+import { ModelPicker } from './ModelPicker';
 import { useComposerModel, type ComposerModelPreference } from './composer-model';
 import {
   filterSkills,
@@ -54,6 +54,7 @@ import { resolveMentionFileIcon } from './file-icons';
 import { mentionIconSvg } from './mention-icons';
 import { fileLanguage } from './file-language';
 import type {
+  AgentHarnessId,
   ImageSourceMetadata,
   SlashCommandEntry,
   SlashCommandSkill,
@@ -61,6 +62,7 @@ import type {
 } from '../desktop/contracts.js';
 import type { SessionRecord } from '../src/domain.js';
 import type { WorkspaceEntry, WorkspaceFile } from '../src/workspace.js';
+import { harnessDisplayName, isPickerModelSelected, type PickerModel } from './harness-ui-model';
 import { workspaceRequest } from './workspace-request';
 import {
   composerImageViewerResource,
@@ -84,6 +86,9 @@ interface Props {
   busy: boolean;
   readOnly?: boolean;
   session?: SessionRecord;
+  harness?: AgentHarnessId;
+  onChangeHarness?(harness: AgentHarnessId): void;
+  onOpenSettings?(): void;
   topBar?: ReactNode;
   onSubmit(
     text: string,
@@ -270,6 +275,9 @@ function ComposerEditor({
   busy,
   readOnly = false,
   session,
+  harness,
+  onChangeHarness,
+  onOpenSettings,
   topBar,
   onSubmit,
   onStop,
@@ -290,7 +298,11 @@ function ComposerEditor({
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const model = useComposerModel(session, setError);
+  const effectiveHarness: AgentHarnessId = session?.harness ?? harness ?? 'pi';
+  const model = useComposerModel(session, setError, {
+    draftHarness: effectiveHarness,
+    onChangeDraftHarness: onChangeHarness,
+  });
   const wrapRef = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -319,6 +331,7 @@ function ComposerEditor({
   const commandCatalog = useSlashCommandCatalog({
     sessionId: workspaceSession,
     cwd: effectiveCwd,
+    harness: effectiveHarness,
     worktree: selectedWorktree || undefined,
     deviceId,
     enabled: !readOnly && (showCommandMenu || showSkillMenu || Boolean(workspaceSession || effectiveCwd)),
@@ -358,12 +371,16 @@ function ComposerEditor({
   const modelSubmenuOptions = useMemo(() => {
     if (!modelSubmenuOpen) return [];
     const needle = modelSubmenuQuery.trim().toLocaleLowerCase();
-    return model.picker.models.filter((item) =>
-      !needle
-      || item.name.toLocaleLowerCase().includes(needle)
-      || `${item.provider}/${item.modelId}`.toLocaleLowerCase().includes(needle),
-    );
-  }, [modelSubmenuOpen, modelSubmenuQuery, model.picker.models]);
+    return model.picker.models.filter((item) => {
+      if (model.picker.lockedHarness !== null && (item.harness ?? 'pi') !== model.picker.lockedHarness) {
+        return false;
+      }
+      return !needle
+        || item.name.toLocaleLowerCase().includes(needle)
+        || `${item.provider}/${item.modelId}`.toLocaleLowerCase().includes(needle)
+        || harnessDisplayName(item.harness).toLocaleLowerCase().includes(needle);
+    });
+  }, [modelSubmenuOpen, modelSubmenuQuery, model.picker.models, model.picker.lockedHarness]);
 
   const showCommandSections = !slashQuery && commandSuggestions.some((item) => item.kind !== 'builtin');
 
@@ -546,14 +563,10 @@ function ComposerEditor({
   }
 
   function chooseModelFromSubmenu(targetModel: PickerModel) {
-    const nextEffort = targetModel.efforts.includes(model.picker.selection.effort)
-      ? model.picker.selection.effort
-      : targetModel.defaultEffort;
-    model.picker.onChange({
-      model: targetModel,
-      effort: nextEffort,
-      explicit: true,
-    });
+    if (model.picker.lockedHarness !== null && (targetModel.harness ?? 'pi') !== model.picker.lockedHarness) {
+      return;
+    }
+    model.picker.onSelectModel(targetModel);
     setText('');
     setModelSubmenuOpen(false);
     setModelSubmenuQuery('');
@@ -565,7 +578,7 @@ function ComposerEditor({
   function selectSlashCommand(command: SlashCommandEntry) {
     setError(null);
     if (command.kind === 'builtin' && command.name === 'model') {
-      model.picker.onOpen();
+      model.refresh();
       setModelSubmenuOpen(true);
       setModelSubmenuQuery('');
       setSelected(0);
@@ -1124,7 +1137,7 @@ function ComposerEditor({
     const modelCmd = /^\/model(?:\s+([\s\S]*))?$/.exec(trimmed);
     if (modelCmd) {
       const arg = (modelCmd[1] ?? '').trim();
-      model.picker.onOpen();
+      model.refresh();
       if (!arg) {
         setModelSubmenuOpen(true);
         setModelSubmenuQuery('');
@@ -1132,7 +1145,10 @@ function ComposerEditor({
         setDismissed(false);
         return;
       }
-      const matched = resolveModelByQuery(model.picker.models, arg);
+      const selectableModels = model.picker.lockedHarness !== null
+        ? model.picker.models.filter((item) => (item.harness ?? 'pi') === model.picker.lockedHarness)
+        : model.picker.models;
+      const matched = resolveModelByQuery(selectableModels, arg);
       if (!matched) {
         setError(`未找到匹配模型「${arg}」，请从 /model 候选列表中选择。`);
         setModelSubmenuOpen(true);
@@ -1149,7 +1165,7 @@ function ComposerEditor({
     setError(null);
     try {
       await model.pending.current;
-      await onSubmit(submitted.text, submitted.references, submitted.images, model.preference);
+      await onSubmit(submitted.text, submitted.references, submitted.images, model.getLatestPreference());
       composerDrafts.finishSubmission(draftKey, submitted, true);
     } catch (cause) {
       composerDrafts.finishSubmission(draftKey, submitted, false);
@@ -1368,9 +1384,9 @@ function ComposerEditor({
                     }}
                   >
                     <ArrowLeft size={14} aria-hidden="true" />
-                    <span className="truncate">切换模型</span>
+                    <span className="truncate">切换模型 · {harnessDisplayName(effectiveHarness)}</span>
                     <small className="suggestion-source-label">
-                      {model.picker.selection.model?.name ?? '未选择'}
+                      {model.selection.model?.name ?? '未选择'}
                     </small>
                   </button>
                   <div className="suggestion-submenu-filter">
@@ -1406,11 +1422,15 @@ function ComposerEditor({
                   <div className="workspace-picker-list">
                     {modelSubmenuOptions.map((item, index) => {
                       const active = index === activeIndex;
-                      const current = model.picker.selection.model?.provider === item.provider
-                        && model.picker.selection.model.modelId === item.modelId;
+                      const current = isPickerModelSelected(
+                        model.selection.model,
+                        item,
+                        true,
+                        effectiveHarness,
+                      );
                       return (
                         <button
-                          key={`${item.provider}/${item.modelId}`}
+                          key={`${item.harness ?? 'pi'}/${item.provider}/${item.modelId}`}
                           type="button"
                           role="option"
                           tabIndex={-1}
@@ -1424,6 +1444,9 @@ function ComposerEditor({
                           <Cpu className="suggestion-leading-icon" size={15} aria-hidden="true" />
                           <span className="suggestion-name truncate">{item.name}</span>
                           <small className="suggestion-description truncate">{item.description}</small>
+                          {!session && item.harness && (
+                            <span className="suggestion-harness-badge">{harnessDisplayName(item.harness)}</span>
+                          )}
                           <span className="suggestion-source-label">
                             {current ? <Check size={14} aria-label="当前模型" /> : item.provider}
                           </span>
@@ -1432,7 +1455,7 @@ function ComposerEditor({
                     })}
                     {modelSubmenuOptions.length === 0 && (
                       <div className="workspace-picker-status" role="status">
-                        {model.picker.error ? model.picker.error : '没有可用的模型'}
+                        {model.error ? model.error : '没有可用的模型'}
                       </div>
                     )}
                   </div>
@@ -1469,6 +1492,9 @@ function ComposerEditor({
                             <span className="suggestion-arg-hint">{suggestion.argumentHint}</span>
                           )}
                           <small className="suggestion-description truncate">{suggestion.description}</small>
+                          {suggestion.harness && suggestion.kind !== 'builtin' && (
+                            <span className="suggestion-harness-badge">{harnessDisplayName(suggestion.harness)}</span>
+                          )}
                           <span className="suggestion-source-label">{suggestion.sourceLabel}</span>
                           {isModelCmd && (
                             <ChevronRight className="suggestion-trailing-chevron" size={14} aria-hidden="true" />
@@ -1511,6 +1537,9 @@ function ComposerEditor({
                       <Icon className="suggestion-leading-icon" name="skill-cube" size={16} />
                       <span className="suggestion-name truncate">{skill.name}</span>
                       <small className="suggestion-description truncate">{skill.description}</small>
+                      {skill.harness && (
+                        <span className="suggestion-harness-badge">{harnessDisplayName(skill.harness)}</span>
+                      )}
                       <span className="suggestion-source-label">{skill.sourceLabel}</span>
                     </button>
                   );
@@ -1899,7 +1928,14 @@ function ComposerEditor({
             </button>
           </div>
           <div className="composer-actions">
-            <ModelPicker {...model.picker} onOpen={() => { setAddMenu(false); model.picker.onOpen(); }} />
+            <ModelPicker
+              {...model.picker}
+              onOpen={() => {
+                setAddMenu(false);
+                model.refresh();
+              }}
+              onOpenSettings={onOpenSettings}
+            />
             {busy ? (
               <button
                 className="stop-button"

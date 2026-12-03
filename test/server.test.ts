@@ -8,6 +8,7 @@ import type { EventRecord, SessionRecord, TaskRecord, UsageSummary } from '../sr
 import { createServer } from '../src/server.js';
 import { SERVER_API_VERSION } from '../src/server-protocol.js';
 import { ConversationProjector, type ConversationHistory } from '../src/conversation.js';
+import { createOfflineTestEnv } from './fixtures/isolated-server.js';
 import { modelConfiguration, startLocalModel } from './fixtures/local-model.js';
 import { consumeSseFrames } from './fixtures/sse.js';
 
@@ -19,14 +20,23 @@ async function fixture(t: TestContext) {
   const cwd = join(dir, 'workspace');
   const agentDir = join(dir, 'pi');
   const dataDir = join(dir, 'data');
+  const home = join(dir, 'home');
   await mkdir(cwd);
   await mkdir(agentDir);
-  const server = await createServer({ dataDir, agentDir, token, logger: false });
+  await mkdir(home);
+  const server = await createServer({
+    dataDir,
+    agentDir,
+    token,
+    homedir: home,
+    env: createOfflineTestEnv(home),
+    logger: false,
+  });
   t.after(async () => {
     await server.app.close();
     await rm(dir, { recursive: true, force: true });
   });
-  return { ...server, dir, cwd, agentDir, dataDir };
+  return { ...server, dir, cwd, agentDir, dataDir, home };
 }
 
 async function waitForTask(app: Awaited<ReturnType<typeof createServer>>['app'], sessionId: string, taskId: string) {
@@ -141,9 +151,12 @@ test('reopens persisted sessions and events after releasing the exclusive server
   const cwd = join(dir, 'workspace');
   const dataDir = join(dir, 'data');
   const agentDir = join(dir, 'pi');
+  const home = join(dir, 'home');
   await mkdir(cwd);
   await mkdir(agentDir);
-  let server = await createServer({ dataDir, agentDir, token, logger: false });
+  await mkdir(home);
+  const env = createOfflineTestEnv(home);
+  let server = await createServer({ dataDir, agentDir, token, homedir: home, env, logger: false });
   t.after(async () => {
     await server.app.close();
     await rm(dir, { recursive: true, force: true });
@@ -156,9 +169,9 @@ test('reopens persisted sessions and events after releasing the exclusive server
     text: 'This was running when the server crashed.', status: 'queued', error: null,
     createdAt: new Date().toISOString(), finishedAt: null });
   server.store.markTaskRunning('before-crash');
-  await assert.rejects(createServer({ dataDir, agentDir, token, logger: false }), /lock|already/i);
+  await assert.rejects(createServer({ dataDir, agentDir, token, homedir: home, env, logger: false }), /lock|already/i);
   await server.app.close();
-  server = await createServer({ dataDir, agentDir, token, logger: false });
+  server = await createServer({ dataDir, agentDir, token, homedir: home, env, logger: false });
   const sessionsResponse = await server.app.inject({ method: 'GET', url: '/sessions', headers });
   assert.equal(sessionsResponse.statusCode, 200, sessionsResponse.body);
   const sessions = sessionsResponse.json<SessionRecord[]>();
@@ -313,8 +326,10 @@ test('real HTTP session restores Pi history and usage, replays SSE, and resumes 
   const cwd = join(dir, 'workspace');
   const agentDir = join(dir, 'pi');
   const dataDir = join(dir, 'data');
+  const home = join(dir, 'home');
   await mkdir(cwd);
   await mkdir(agentDir);
+  await mkdir(home);
   const model = await startLocalModel();
   let server: Awaited<ReturnType<typeof createServer>> | undefined;
   t.after(async () => {
@@ -326,7 +341,7 @@ test('real HTTP session restores Pi history and usage, replays SSE, and resumes 
   await writeFile(join(agentDir, 'settings.json'), JSON.stringify({
     retry: { enabled: false }, compaction: { enabled: false },
   }));
-  const options = { dataDir, agentDir, token, logger: false };
+  const options = { dataDir, agentDir, token, homedir: home, env: createOfflineTestEnv(home), logger: false };
   server = await createServer(options);
   let address = await server.app.listen({ host: '127.0.0.1', port: 0 });
   const request = async <T>(path: string, payload?: unknown): Promise<T> => {
@@ -401,8 +416,10 @@ test('shutdown cancels a snapshot blocked in extension initialization before wai
   const cwd = join(dir, 'workspace');
   const agentDir = join(dir, 'pi');
   const dataDir = join(dir, 'data');
+  const home = join(dir, 'home');
   const marker = join(dir, 'initializing-worker.pid');
   await mkdir(cwd);
+  await mkdir(home);
   await mkdir(join(agentDir, 'extensions'), { recursive: true });
   await writeFile(join(agentDir, 'models.json'), JSON.stringify(modelConfiguration('http://127.0.0.1:1/v1')));
   await writeFile(join(agentDir, 'extensions', 'blocked-start.ts'), `
@@ -414,7 +431,7 @@ export default function (pi) {
   });
 }
 `);
-  const server = await createServer({ dataDir, agentDir, token, logger: false });
+  const server = await createServer({ dataDir, agentDir, token, homedir: home, env: createOfflineTestEnv(home), logger: false });
   let workerPid: number | undefined;
   const requestAbort = new AbortController();
   let snapshot: Promise<{ status: number; body: string }> | undefined;

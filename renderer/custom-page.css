@@ -621,3 +621,29 @@
     grid-template-columns: 1fr;
   }
 }
+
+.custom-sync-targets-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding-top: 4px;
+}
+
+.custom-field-label {
+  display: block;
+  font-size: round(nearest, calc(12.5px * var(--ui-font-size, 14px) / 14px), 1px);
+  font-weight: 500;
+  color: var(--ref-text-secondary);
+  margin-bottom: 4px;
+}
+
+.custom-sync-modal {
+  width: min(480px, 100%);
+}
+
+.custom-sync-targets-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 6px 0;
+}

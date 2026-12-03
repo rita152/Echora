@@ -16,6 +16,7 @@ import type {
 import { SERVER_API_VERSION } from '../src/server-protocol.js';
 import { createServer } from '../src/server.js';
 import { Store } from '../src/store.js';
+import { createOfflineTestEnv } from './fixtures/isolated-server.js';
 import { modelConfiguration, startLocalModel } from './fixtures/local-model.js';
 
 const token = 'desktop-server-test-token-at-least-32';
@@ -24,9 +25,17 @@ const headers = { authorization: `Bearer ${token}` };
 async function fixture(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), 'echora-desktop-server-'));
   const cwd = join(root, 'workspace');
-  const options = { dataDir: join(root, 'data'), agentDir: join(root, 'pi'), token };
+  const home = join(root, 'home');
+  const options = {
+    dataDir: join(root, 'data'),
+    agentDir: join(root, 'pi'),
+    token,
+    homedir: home,
+    env: createOfflineTestEnv(home),
+  };
   await mkdir(cwd);
   await mkdir(options.agentDir);
+  await mkdir(home);
   const server = await createServer(options);
   t.after(async () => { await server.app.close(); await rm(root, { recursive: true, force: true }); });
   return { root, cwd, options, ...server };
@@ -58,7 +67,15 @@ test('selecting a model during a response applies it to the next prompt', async 
   models.push({ ...models[0]!, id: 'other', name: 'Other model' });
   await writeFile(join(agentDir, 'models.json'), JSON.stringify(configuration));
   await writeFile(join(agentDir, 'settings.json'), JSON.stringify({ defaultProvider: 'echora-test', defaultModel: 'test' }));
-  const { app, runtime } = await createServer({ dataDir: join(root, 'data'), agentDir, token });
+  const home = join(root, 'home');
+  await mkdir(home);
+  const { app, runtime } = await createServer({
+    dataDir: join(root, 'data'),
+    agentDir,
+    token,
+    homedir: home,
+    env: createOfflineTestEnv(home),
+  });
   try {
     const session = await runtime.createSession(root, null);
     provider.enqueue({ type: 'text', text: 'First', waitBeforeReply: reply }, { type: 'text', text: 'Second' });
@@ -319,6 +336,7 @@ test('migrates v1 session metadata without replacing the original history index'
       id: 'old-session', cwd: '/workspace', title: '新会话', kind: 'orchestrator',
       parentSessionId: null, sessionFile: null, model: null, modelOverride: null,
       thinkingLevel: null, projectId: null, worktreeId: null,
+      harness: 'pi', externalSessionId: null, harnessConfig: null,
       createdAt: '2026-11-18', updatedAt: '2026-11-18',
     });
     assert.deepEqual(store.listTerminals('old-session'), []);
@@ -502,4 +520,42 @@ test('multi-provider account API and usage/report HTTP endpoints manage credenti
   const filteredRes = await app.inject({ method: 'GET', url: '/usage/report?clientId=desktop-a&agentRole=worker', headers });
   assert.equal(filteredRes.statusCode, 200, filteredRes.body);
   assert.equal(filteredRes.json<{ totals: { totalTokens: number } }>().totals.totalTokens, 45);
+
+  const codexSession = await runtime.createSession(cwd, null, {
+    title: 'Codex Session',
+    kind: 'orchestrator',
+    parentSessionId: null,
+    harness: 'codex',
+  });
+  store.createTask({
+    id: 'tk-codex',
+    sessionId: codexSession.id,
+    clientId: 'desktop-a',
+    kind: 'prompt',
+    text: 'codex',
+    status: 'completed',
+    error: null,
+    createdAt: '2026-11-20T10:06:00.000Z',
+    finishedAt: '2026-11-20T10:07:00.000Z',
+  });
+  store.insertUsage({
+    requestId: 'r-codex',
+    sessionId: codexSession.id,
+    taskId: 'tk-codex',
+    clientId: 'desktop-a',
+    provider: 'openai',
+    model: 'gpt-5-codex',
+    input: 40,
+    output: 20,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 60,
+    cost: 0.04,
+    createdAt: '2026-11-20T10:06:30.000Z',
+  });
+  const harnessReportRes = await app.inject({ method: 'GET', url: '/usage/report?harness=codex', headers });
+  assert.equal(harnessReportRes.statusCode, 200, harnessReportRes.body);
+  const harnessReport = harnessReportRes.json<{ totals: { totalTokens: number }; byHarness?: Array<{ harness: string; totalTokens: number }> }>();
+  assert.equal(harnessReport.totals.totalTokens, 60);
+  assert.deepEqual(harnessReport.byHarness?.map(h => [h.harness, h.totalTokens]), [['codex', 60]]);
 });

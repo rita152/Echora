@@ -14,8 +14,12 @@ import type {
   SessionRecord,
 } from '../src/domain.js';
 import { createScheduleToolDefinition } from '../src/schedule-tool.js';
+import { DriverRegistry } from '../src/drivers/registry.js';
+import { PiSessionDriver } from '../src/pi-driver.js';
+import type { AgentSessionDriver, DriverCallbacks, DriverModelInfo, DriverReadyInfo, DriverRunResult, DriverSessionConfig } from '../src/agent-driver.js';
 import { createServer } from '../src/server.js';
 import { Store } from '../src/store.js';
+import { createOfflineTestEnv } from './fixtures/isolated-server.js';
 import { modelConfiguration, startLocalModel } from './fixtures/local-model.js';
 
 const execFileAsync = promisify(execFile);
@@ -37,8 +41,10 @@ async function createServerFixture(t: TestContext, withGit = false) {
   const cwd = join(dir, 'workspace');
   const dataDir = join(dir, 'data');
   const agentDir = join(dir, 'agent');
+  const home = join(dir, 'home');
   await mkdir(cwd, { recursive: true });
   await mkdir(agentDir, { recursive: true });
+  await mkdir(home, { recursive: true });
 
   if (withGit) {
     await execFileAsync('git', ['init', '-b', 'main'], { cwd });
@@ -51,7 +57,14 @@ async function createServerFixture(t: TestContext, withGit = false) {
 
   const model = await startLocalModel();
   await writeFile(join(agentDir, 'models.json'), JSON.stringify(modelConfiguration(model.baseUrl)));
-  const server = await createServer({ dataDir, agentDir, token, logger: false });
+  const server = await createServer({
+    dataDir,
+    agentDir,
+    token,
+    homedir: home,
+    env: createOfflineTestEnv(home),
+    logger: false,
+  });
   t.after(async () => {
     await server.app.close().catch(() => {});
     await model.close().catch(() => {});
@@ -401,8 +414,10 @@ test('persistent scheduler survives server restart and fires persisted schedule 
   const cwd = join(dir, 'workspace');
   const dataDir = join(dir, 'data');
   const agentDir = join(dir, 'agent');
+  const home = join(dir, 'home');
   await mkdir(cwd, { recursive: true });
   await mkdir(agentDir, { recursive: true });
+  await mkdir(home, { recursive: true });
 
   const model = await startLocalModel();
   await writeFile(join(agentDir, 'models.json'), JSON.stringify(modelConfiguration(model.baseUrl)));
@@ -412,7 +427,8 @@ test('persistent scheduler survives server restart and fires persisted schedule 
   });
 
   // Boot server #1 and create a 2-second delayed new_session schedule, then shut down server #1 immediately
-  const server1 = await createServer({ dataDir, agentDir, token, logger: false });
+  const env = createOfflineTestEnv(home);
+  const server1 = await createServer({ dataDir, agentDir, token, homedir: home, env, logger: false });
   const createRes = await server1.app.inject({
     method: 'POST',
     url: '/schedules',
@@ -434,7 +450,7 @@ test('persistent scheduler survives server restart and fires persisted schedule 
 
   // Boot server #2 on the same dataDir — scheduler must reload and fire the persisted task!
   model.enqueue({ type: 'text', text: 'Restart recovery succeeded!' });
-  const server2 = await createServer({ dataDir, agentDir, token, logger: false });
+  const server2 = await createServer({ dataDir, agentDir, token, homedir: home, env, logger: false });
   t.after(() => server2.app.close().catch(() => {}));
 
   const finished = await waitFor(() => {
@@ -446,4 +462,287 @@ test('persistent scheduler survives server restart and fires persisted schedule 
   const newSession = server2.store.getSession(finished.sessionId!) as SessionRecord | undefined;
   assert.ok(newSession);
   assert.equal(newSession.cwd, await realpath(cwd));
+});
+
+test('scheduler supports harness on create, update, executeSchedule, and handleToolCall while hiding trigger schedules from side_chat', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'echora-sched-harness-'));
+  const cwd = join(dir, 'workspace');
+  const dataDir = join(dir, 'data');
+  const agentDir = join(dir, 'agent');
+  await mkdir(cwd, { recursive: true });
+  await mkdir(agentDir, { recursive: true });
+
+  const runsByHarness: Array<{ harness: string; prompt: string }> = [];
+  class FakeSchedDriver implements AgentSessionDriver {
+    available = false;
+    modelSelection: DriverModelInfo = { model: null, thinkingLevel: null };
+    constructor(
+      readonly harness: 'codex' | 'claude-code',
+      private readonly callbacks: DriverCallbacks,
+    ) {}
+    async initialize(config: DriverSessionConfig): Promise<DriverReadyInfo> {
+      this.available = true;
+      this.modelSelection = { model: config.model, thinkingLevel: config.thinkingLevel ?? 'medium' };
+      return { sessionFile: null, externalSessionId: `${this.harness}-1`, model: config.model, thinkingLevel: this.modelSelection.thinkingLevel };
+    }
+    async run(task: { text: string }): Promise<DriverRunResult> {
+      runsByHarness.push({ harness: this.harness, prompt: task.text });
+      this.callbacks.onEvent({
+        type: 'normalized',
+        eventType: 'agent.message_end',
+        data: { harness: this.harness, role: 'assistant', text: `${this.harness} executed scheduled task` },
+      });
+      return { status: 'completed', error: null };
+    }
+    async steer(): Promise<void> {}
+    abort(): void {}
+    async compact(): Promise<DriverRunResult> { return { status: 'completed', error: null }; }
+    async setModel(model: NonNullable<DriverSessionConfig['model']>): Promise<DriverModelInfo> { return { model, thinkingLevel: null }; }
+    async snapshot(): Promise<unknown> { return {}; }
+    async respondInteraction(): Promise<void> {}
+    async listCommands(): Promise<null> { return null; }
+    async close(): Promise<void> { this.available = false; }
+  }
+
+  const driverRegistry = new DriverRegistry();
+  driverRegistry.registerDriver('pi', callbacks => new PiSessionDriver(callbacks));
+  driverRegistry.registerDriver('codex', callbacks => new FakeSchedDriver('codex', callbacks));
+  driverRegistry.registerDriver('claude-code', callbacks => new FakeSchedDriver('claude-code', callbacks));
+
+  const home = join(dir, 'home');
+  await mkdir(home, { recursive: true });
+  const server = await createServer({
+    dataDir,
+    agentDir,
+    token,
+    homedir: home,
+    env: createOfflineTestEnv(home),
+    driverRegistry,
+    logger: false,
+  });
+  t.after(async () => {
+    await server.app.close().catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  // Schema check: harness enum & widened thinkingLevel
+  const orchTool = createScheduleToolDefinition({ sessionKind: 'orchestrator', invoke: async () => ({}) });
+  const schemaProps = (orchTool.parameters as unknown as {
+    properties: { harness?: { enum?: string[] }; thinkingLevel?: { type?: string; enum?: string[] } };
+  }).properties;
+  assert.deepEqual(schemaProps.harness?.enum, ['pi', 'codex', 'claude-code', 'antigravity']);
+  assert.equal(schemaProps.thinkingLevel?.type, 'string');
+  assert.equal(schemaProps.thinkingLevel?.enum, undefined);
+
+  // Invalid harness rejected with 400
+  const badCreate = await server.app.inject({
+    method: 'POST',
+    url: '/schedules',
+    headers,
+    payload: {
+      title: 'Bad harness',
+      mode: 'new_session',
+      clientId: 'sched-client',
+      cwd,
+      harness: 'unknown-harness',
+      prompt: 'nope',
+      rule: { kind: 'delay', delaySeconds: 3600 },
+    },
+  });
+  assert.equal(badCreate.statusCode, 400);
+
+  // Create new_session schedule with claude-code + non-Pi thinkingLevel 'ultra', then PATCH to codex, then run
+  const createRes = await server.app.inject({
+    method: 'POST',
+    url: '/schedules',
+    headers,
+    payload: {
+      title: 'Multi-harness task',
+      mode: 'new_session',
+      clientId: 'sched-client',
+      cwd,
+      harness: 'claude-code',
+      thinkingLevel: 'ultra',
+      prompt: 'Run offline audit',
+      rule: { kind: 'delay', delaySeconds: 3600 },
+      timezone: 'UTC',
+    },
+  });
+  assert.equal(createRes.statusCode, 201, createRes.body);
+  const created = createRes.json<ScheduledTaskRecord>();
+  assert.equal(created.harness, 'claude-code');
+  assert.equal(created.thinkingLevel, 'ultra');
+
+  const patchRes = await server.app.inject({
+    method: 'PATCH',
+    url: `/schedules/${created.id}`,
+    headers,
+    payload: { harness: 'codex', thinkingLevel: 'xhigh' },
+  });
+  assert.equal(patchRes.statusCode, 200, patchRes.body);
+  assert.equal(patchRes.json<ScheduledTaskRecord>().harness, 'codex');
+
+  const runRes = await server.app.inject({
+    method: 'POST',
+    url: `/schedules/${created.id}/run`,
+    headers,
+  });
+  assert.equal(runRes.statusCode, 202, runRes.body);
+  const runRecord = runRes.json<ScheduledTaskRunRecord>();
+  const finished = await waitFor(() => {
+    const r = server.store.getScheduledTaskRun(runRecord.id);
+    return r?.status === 'completed' ? r : null;
+  });
+  assert.equal(finished.status, 'completed');
+  const spawnedSession = server.store.getSession(finished.sessionId!)!;
+  assert.equal(spawnedSession.harness, 'codex');
+  assert.equal(runsByHarness[0]?.harness, 'codex');
+
+  // Tool call: orchestrator creates trigger schedule; side_chat cannot list/get/history trigger schedules
+  const orch = await server.runtime.createSession(cwd, null, { title: 'Orch', kind: 'orchestrator', parentSessionId: null });
+  const sideChat = await server.runtime.createSession(cwd, null, { title: 'Side', kind: 'side_chat', parentSessionId: orch.id });
+
+  const trigCreated = await server.scheduler.handleToolCall(
+    { callerSessionId: orch.id, callerSessionKind: 'orchestrator', source: 'agent', clientId: 'orch-1' },
+    { action: 'create', mode: 'trigger', title: 'Secret Trigger', prompt: 'wake up', rule: { kind: 'delay', delaySeconds: 3600 }, timezone: 'UTC' },
+  ) as ScheduledTaskRecord;
+  assert.equal(trigCreated.mode, 'trigger');
+
+  const sideList = await server.scheduler.handleToolCall(
+    { callerSessionId: sideChat.id, callerSessionKind: 'side_chat', source: 'agent', clientId: 'side-1' },
+    { action: 'list' },
+  ) as ScheduledTaskRecord[];
+  assert.equal(sideList.some(item => item.id === trigCreated.id), false);
+
+  await assert.rejects(
+    server.scheduler.handleToolCall(
+      { callerSessionId: sideChat.id, callerSessionKind: 'side_chat', source: 'agent', clientId: 'side-1' },
+      { action: 'get', id: trigCreated.id },
+    ),
+    /orchestrator/i,
+  );
+  await assert.rejects(
+    server.scheduler.handleToolCall(
+      { callerSessionId: sideChat.id, callerSessionKind: 'side_chat', source: 'agent', clientId: 'side-1' },
+      { action: 'history', id: trigCreated.id },
+    ),
+    /orchestrator/i,
+  );
+});
+
+test('SchedulerService clears stale model on harness change and enforces ownership + worker cwd containment on new_session schedules', async t => {
+  const { dir, scheduler, runtime, cwd } = await createServerFixture(t, true);
+  const workerCwd = join(dir, 'worker-wt');
+  const outsideCwd = join(dir, 'outside');
+  await mkdir(outsideCwd, { recursive: true });
+  await execFileAsync('git', ['-C', cwd, 'worktree', 'add', '-b', 'sched-wt', workerCwd]);
+
+  const orch = await runtime.createSession(cwd, null, { title: 'Orch', kind: 'orchestrator', parentSessionId: null });
+  const worker = await runtime.createSession(workerCwd, null, { title: 'Worker', kind: 'worker', parentSessionId: orch.id });
+  const sideChat = await runtime.createSession(cwd, null, { title: 'Side', kind: 'side_chat', parentSessionId: orch.id });
+
+  // 1. Changing harness without explicit model clears stale model; explicit model is preserved
+  const sched = await scheduler.create({
+    mode: 'new_session',
+    source: 'agent',
+    createdBySessionId: orch.id,
+    clientId: 'orch-1',
+    cwd,
+    harness: 'codex',
+    model: { provider: 'openai', modelId: 'gpt-5' },
+    prompt: 'Audit repo',
+    rule: { kind: 'delay', delaySeconds: 3600 },
+    timezone: 'UTC',
+  });
+  assert.deepEqual(sched.model, { provider: 'openai', modelId: 'gpt-5' });
+
+  const switchedToPi = await scheduler.update(sched.id, { harness: 'pi' });
+  assert.equal(switchedToPi.harness, 'pi');
+  assert.equal(switchedToPi.model, null);
+
+  const switchedWithModel = await scheduler.update(sched.id, {
+    harness: 'claude-code',
+    model: { provider: 'anthropic', modelId: 'claude-sonnet-4-6' },
+  });
+  assert.equal(switchedWithModel.harness, 'claude-code');
+  assert.deepEqual(switchedWithModel.model, { provider: 'anthropic', modelId: 'claude-sonnet-4-6' });
+
+  // Same harness update preserves existing model
+  const sameHarnessUpdate = await scheduler.update(sched.id, { harness: 'claude-code', prompt: 'Audit repo v2' });
+  assert.deepEqual(sameHarnessUpdate.model, { provider: 'anthropic', modelId: 'claude-sonnet-4-6' });
+
+  // 2. Worker and side_chat cannot mutate/pause/resume/run_now/delete schedules they do not own
+  for (const caller of [
+    { callerSessionId: worker.id, callerSessionKind: 'worker' as const, source: 'agent' as const, clientId: 'w1' },
+    { callerSessionId: sideChat.id, callerSessionKind: 'side_chat' as const, source: 'agent' as const, clientId: 's1' },
+  ]) {
+    await assert.rejects(() => scheduler.update(sched.id, { prompt: 'Hijack' }, caller), /403|owning session|orchestrator/i);
+    assert.throws(() => scheduler.pause(sched.id, caller), /owning session|orchestrator/i);
+    assert.throws(() => scheduler.resume(sched.id, caller), /owning session|orchestrator/i);
+    await assert.rejects(() => scheduler.runNow(sched.id, caller), /owning session|orchestrator/i);
+    assert.throws(() => scheduler.delete(sched.id, caller), /owning session|orchestrator/i);
+  }
+
+  // Orchestrator and HTTP user (caller === undefined) can still manage schedules freely
+  const pausedByUser = scheduler.pause(sched.id);
+  assert.equal(pausedByUser.status, 'paused');
+  const resumedByOrch = scheduler.resume(sched.id, {
+    callerSessionId: orch.id,
+    callerSessionKind: 'orchestrator',
+    source: 'agent',
+    clientId: 'orch-1',
+  });
+  assert.equal(resumedByOrch.status, 'active');
+
+  // 3. Worker cwd containment on create & update
+  const workerCaller = {
+    callerSessionId: worker.id,
+    callerSessionKind: 'worker' as const,
+    source: 'agent' as const,
+    clientId: 'w1',
+  };
+  await assert.rejects(
+    scheduler.create(
+      {
+        mode: 'new_session',
+        clientId: 'w1',
+        cwd: outsideCwd,
+        prompt: 'Escape',
+        rule: { kind: 'delay', delaySeconds: 3600 },
+        timezone: 'UTC',
+      },
+      workerCaller,
+    ),
+    /outside the assigned worker workspace/i,
+  );
+  await assert.rejects(
+    scheduler.create(
+      {
+        mode: 'new_session',
+        clientId: 'w1',
+        cwd: workerCwd,
+        deviceId: 'remote-dev-bypass',
+        prompt: 'Escape device',
+        rule: { kind: 'delay', delaySeconds: 3600 },
+        timezone: 'UTC',
+      },
+      workerCaller,
+    ),
+    /local workspace/i,
+  );
+  const workerOwn = await scheduler.create(
+    {
+      mode: 'new_session',
+      clientId: 'w1',
+      cwd: workerCwd,
+      prompt: 'Valid worker schedule',
+      rule: { kind: 'delay', delaySeconds: 3600 },
+      timezone: 'UTC',
+    },
+    workerCaller,
+  );
+  await assert.rejects(
+    scheduler.update(workerOwn.id, { cwd: outsideCwd }, workerCaller),
+    /outside the assigned worker workspace/i,
+  );
 });

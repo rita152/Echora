@@ -21,6 +21,10 @@ import {
 } from '../src/domain.js';
 import { createServer } from '../src/server.js';
 import { Store } from '../src/store.js';
+import { DriverRegistry } from '../src/drivers/registry.js';
+import { PiSessionDriver } from '../src/pi-driver.js';
+import type { AgentSessionDriver, DriverCallbacks, DriverModelInfo, DriverReadyInfo, DriverRunResult, DriverSessionConfig } from '../src/agent-driver.js';
+import { createOfflineTestEnv } from './fixtures/isolated-server.js';
 
 const execFileAsync = promisify(execFile);
 const TOKEN = 'echora-board-test-token-at-least-32-chars!';
@@ -232,7 +236,7 @@ test('SQLite v12 -> v13 migration backfills session worktree/project bindings an
 
     const checkVer = new DatabaseSync(dbPath);
     try {
-      assert.equal(Number(checkVer.prepare('PRAGMA user_version').get()!.user_version), 14);
+      assert.equal(Number(checkVer.prepare('PRAGMA user_version').get()!.user_version), 15);
     } finally {
       checkVer.close();
     }
@@ -352,10 +356,14 @@ test('Board HTTP APIs: snapshot lifecycle, external worktree attribution, dispat
   await new Promise<void>(resolve => mockGitHub.listen(0, '127.0.0.1', resolve));
   const ghPort = (mockGitHub.address() as AddressInfo).port;
 
+  const home = join(tmp, 'home');
+  await mkdir(home, { recursive: true });
   const server = await createServer({
     dataDir,
     agentDir,
     token: TOKEN,
+    homedir: home,
+    env: createOfflineTestEnv(home),
     githubApiBaseUrl: `http://127.0.0.1:${ghPort}`,
     device: { id: 'local', name: 'Test', platform: 'darwin', mode: 'local', allowedRoots: [tmp] },
   });
@@ -749,10 +757,14 @@ test('Board GitHub sync, githubImport persistence, dispatch auto-linking, and se
   await new Promise<void>(resolve => mockGitHub.listen(0, '127.0.0.1', resolve));
   const ghPort = (mockGitHub.address() as AddressInfo).port;
 
+  const home = join(tmp, 'home');
+  await mkdir(home, { recursive: true });
   const server = await createServer({
     dataDir,
     agentDir,
     token: TOKEN,
+    homedir: home,
+    env: createOfflineTestEnv(home),
     githubApiBaseUrl: `http://127.0.0.1:${ghPort}`,
     githubPollIntervalMs: 0,
     device: { id: 'local', name: 'Test', platform: 'darwin', mode: 'local', allowedRoots: [tmp] },
@@ -947,4 +959,175 @@ test('Board GitHub sync, githubImport persistence, dispatch auto-linking, and se
   });
   assert.equal(runEmptyRes.statusCode, 404, runEmptyRes.body);
   assert.deepEqual(runEmptyRes.json(), { error: 'No queued items available' });
+});
+
+test('Board dispatch honors draftConfig.harness, dispatch override without model leakage, invalid harness rollback, and queue run-next', async (t: TestContext) => {
+  const tmp = await realpath(await mkdtemp(join(tmpdir(), 'echora-board-harness-')));
+  const agentDir = join(tmp, 'agent');
+  const dataDir = join(tmp, 'data');
+  await mkdir(agentDir, { recursive: true });
+  const { repoDir } = await setupRepoWithRemote(tmp);
+
+  class FakeBoardDriver implements AgentSessionDriver {
+    available = false;
+    modelSelection: DriverModelInfo = { model: null, thinkingLevel: null };
+    constructor(
+      readonly harness: 'codex' | 'claude-code',
+      private readonly callbacks: DriverCallbacks,
+    ) {}
+    async initialize(config: DriverSessionConfig): Promise<DriverReadyInfo> {
+      this.available = true;
+      this.modelSelection = { model: config.model, thinkingLevel: config.thinkingLevel ?? 'medium' };
+      return { sessionFile: null, externalSessionId: `${this.harness}-board`, model: config.model, thinkingLevel: this.modelSelection.thinkingLevel };
+    }
+    async run(task: { text: string }): Promise<DriverRunResult> {
+      this.callbacks.onEvent({
+        type: 'normalized',
+        eventType: 'agent.message_end',
+        data: { harness: this.harness, role: 'assistant', text: `${this.harness}: ${task.text}` },
+      });
+      return { status: 'completed', error: null };
+    }
+    async steer(): Promise<void> {}
+    abort(): void {}
+    async compact(): Promise<DriverRunResult> { return { status: 'completed', error: null }; }
+    async setModel(model: NonNullable<DriverSessionConfig['model']>): Promise<DriverModelInfo> { return { model, thinkingLevel: null }; }
+    async snapshot(): Promise<unknown> { return {}; }
+    async respondInteraction(): Promise<void> {}
+    async listCommands(): Promise<null> { return null; }
+    async close(): Promise<void> { this.available = false; }
+  }
+
+  const driverRegistry = new DriverRegistry();
+  driverRegistry.registerDriver('pi', callbacks => new PiSessionDriver(callbacks));
+  driverRegistry.registerDriver('codex', callbacks => new FakeBoardDriver('codex', callbacks));
+  driverRegistry.registerDriver('claude-code', callbacks => new FakeBoardDriver('claude-code', callbacks));
+
+  const home = join(tmp, 'home');
+  await mkdir(home, { recursive: true });
+  const server = await createServer({
+    dataDir,
+    agentDir,
+    token: TOKEN,
+    homedir: home,
+    env: createOfflineTestEnv(home),
+    driverRegistry,
+  });
+  t.after(async () => {
+    await server.app.close();
+    await rm(tmp, { recursive: true, force: true });
+  });
+
+  // 1. Draft with draftConfig.harness='codex' & non-Pi thinkingLevel='ultra' -> dispatch inherits both
+  const item1Res = await server.app.inject({
+    method: 'POST',
+    url: '/board/items',
+    headers: HEADERS,
+    payload: {
+      projectId: 'proj-h',
+      title: 'Codex Board Item',
+      sortOrder: 1,
+      draftConfig: {
+        prompt: 'Implement feature X',
+        environment: 'worktree',
+        harness: 'codex',
+        model: { provider: 'openai', modelId: 'gpt-5-codex' },
+        thinkingLevel: 'ultra',
+      },
+    },
+  });
+  assert.equal(item1Res.statusCode, 201, item1Res.body);
+  const item1 = item1Res.json<BoardItemRecord>();
+
+  // Invalid harness on dispatch returns 400 and creates NO worktree or session
+  const wtBefore = server.store.listWorktreeRecords({ status: 'active' }).length;
+  const badDispatch = await server.app.inject({
+    method: 'POST',
+    url: `/board/items/${item1.id}/dispatch`,
+    headers: HEADERS,
+    payload: { clientId: 'board-cli', cwd: repoDir, harness: 'nonexistent-harness' },
+  });
+  assert.equal(badDispatch.statusCode, 400);
+  assert.equal(server.store.getBoardItem(item1.id)?.sessionId, null);
+  assert.equal(server.store.listWorktreeRecords({ status: 'active' }).length, wtBefore);
+
+  // Valid dispatch inherits draftConfig.harness='codex' & thinkingLevel='ultra'
+  const okDispatch = await server.app.inject({
+    method: 'POST',
+    url: `/board/items/${item1.id}/dispatch`,
+    headers: HEADERS,
+    payload: { clientId: 'board-cli', cwd: repoDir },
+  });
+  assert.equal(okDispatch.statusCode, 202, okDispatch.body);
+  const dispatched1 = okDispatch.json<{ item: BoardItemRecord; session: SessionRecord }>();
+  assert.equal(dispatched1.session.harness, 'codex');
+  assert.equal(dispatched1.session.thinkingLevel, 'ultra');
+  assert.deepEqual(dispatched1.session.model, { provider: 'openai', modelId: 'gpt-5-codex' });
+
+  // Attempting to change harness of already-dispatched item returns 400
+  const changeHarnessRes = await server.app.inject({
+    method: 'POST',
+    url: `/board/items/${item1.id}/dispatch`,
+    headers: HEADERS,
+    payload: { clientId: 'board-cli', cwd: repoDir, harness: 'claude-code', prompt: 'Follow up' },
+  });
+  assert.equal(changeHarnessRes.statusCode, 400);
+
+  // 2. Dispatch override ('codex' -> 'claude-code') must NOT leak draftConfig.model or thinkingLevel
+  const item2Res = await server.app.inject({
+    method: 'POST',
+    url: '/board/items',
+    headers: HEADERS,
+    payload: {
+      projectId: 'proj-h',
+      title: 'Override Harness Item',
+      sortOrder: 2,
+      draftConfig: {
+        prompt: 'Audit repo',
+        harness: 'codex',
+        model: { provider: 'openai', modelId: 'gpt-5-codex' },
+        thinkingLevel: 'ultra',
+      },
+    },
+  });
+  assert.equal(item2Res.statusCode, 201);
+  const item2 = item2Res.json<BoardItemRecord>();
+
+  const overrideRes = await server.app.inject({
+    method: 'POST',
+    url: `/board/items/${item2.id}/dispatch`,
+    headers: HEADERS,
+    payload: { clientId: 'board-cli', cwd: repoDir, harness: 'claude-code' },
+  });
+  assert.equal(overrideRes.statusCode, 202, overrideRes.body);
+  const dispatched2 = overrideRes.json<{ session: SessionRecord }>();
+  assert.equal(dispatched2.session.harness, 'claude-code');
+  assert.equal(dispatched2.session.model, null, 'draftConfig.model from codex must not leak to claude-code');
+  assert.equal(dispatched2.session.thinkingLevel, null);
+
+  // 3. Queue run-next honors draftConfig.harness
+  const item3Res = await server.app.inject({
+    method: 'POST',
+    url: '/board/items',
+    headers: HEADERS,
+    payload: {
+      projectId: 'proj-h',
+      title: 'Queued Codex Item',
+      sortOrder: 3,
+      draftConfig: {
+        prompt: 'Queued prompt',
+        harness: 'codex',
+      },
+    },
+  });
+  assert.equal(item3Res.statusCode, 201);
+  const runNextRes = await server.app.inject({
+    method: 'POST',
+    url: '/board/queue/run-next',
+    headers: HEADERS,
+    payload: { projectId: 'proj-h', clientId: 'queue-cli', cwd: repoDir },
+  });
+  assert.equal(runNextRes.statusCode, 202, runNextRes.body);
+  const runNext = runNextRes.json<BoardQueueRunNextResult>();
+  assert.equal(server.store.getSession(runNext.sessionId)?.harness, 'codex');
 });

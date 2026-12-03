@@ -1,11 +1,12 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { basename } from 'node:path';
+import { realpath } from 'node:fs/promises';
+import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
 import type {
+  AgentHarnessId,
   EventRecord,
   ModelSelection,
   ParsedSchedulePreview,
-  PiThinkingLevel,
   ScheduleRule,
   ScheduleStreamEvent,
   ScheduledNotificationRecord,
@@ -19,8 +20,9 @@ import type {
   ScheduledTaskStatus,
   SessionRecord,
   TaskRecord,
+  ThinkingLevel,
 } from './domain.js';
-import { scheduleRuleSchema } from './domain.js';
+import { agentHarnessIdSchema, scheduleRuleSchema, thinkingLevelSchema } from './domain.js';
 import { HttpError, errorMessage } from './errors.js';
 import {
   computeNextRunAt,
@@ -55,8 +57,9 @@ export interface CreateScheduledTaskInput {
   cwd?: string | null;
   workspaceMode?: 'local' | 'worktree';
   worktreeBaseRef?: string | null;
+  harness?: AgentHarnessId | null;
   model?: ModelSelection | null;
-  thinkingLevel?: PiThinkingLevel | null;
+  thinkingLevel?: ThinkingLevel | null;
   prompt: string;
   rule?: ScheduleRule;
   naturalLanguage?: string | null;
@@ -76,8 +79,9 @@ export interface UpdateScheduledTaskInput {
   cwd?: string | null;
   workspaceMode?: 'local' | 'worktree';
   worktreeBaseRef?: string | null;
+  harness?: AgentHarnessId | null;
   model?: ModelSelection | null;
-  thinkingLevel?: PiThinkingLevel | null;
+  thinkingLevel?: ThinkingLevel | null;
   prompt?: string;
   rule?: ScheduleRule;
   naturalLanguage?: string | null;
@@ -177,6 +181,44 @@ export class SchedulerService {
   private assertOrchestratorTriggerAccess(caller: SchedulerCallerContext | undefined, message: string): void {
     if (caller?.callerSessionKind && caller.callerSessionKind !== 'orchestrator') {
       throw new HttpError(403, message);
+    }
+  }
+
+  private assertScheduleMutationAccess(
+    existing: ScheduledTaskRecord,
+    caller: SchedulerCallerContext | undefined,
+    action: string,
+  ): void {
+    if (existing.mode === 'trigger') {
+      this.assertOrchestratorTriggerAccess(
+        caller,
+        `Only orchestrator sessions can ${action} trigger schedules`,
+      );
+    }
+    if (caller?.callerSessionKind && caller.callerSessionKind !== 'orchestrator') {
+      if (!caller.callerSessionId || existing.createdBySessionId !== caller.callerSessionId) {
+        throw new HttpError(403, `Only the owning session or an orchestrator can ${action} this schedule`);
+      }
+    }
+  }
+
+  private async assertWorkerCwdContainment(
+    cwd: string,
+    deviceId: string,
+    caller: SchedulerCallerContext | undefined,
+  ): Promise<void> {
+    if (caller?.callerSessionKind !== 'worker') return;
+    if (deviceId !== this.options.device.id && deviceId !== 'local') {
+      throw new HttpError(403, 'Worker sessions can only schedule new_session tasks within their local workspace');
+    }
+    const callerSession = caller.callerSessionId ? this.store.getSession(caller.callerSessionId) : undefined;
+    if (!callerSession) {
+      throw new HttpError(403, 'Caller worker session not found');
+    }
+    const allowedRoot = await realpath(callerSession.cwd).catch(() => resolve(callerSession.cwd));
+    const diff = relative(allowedRoot, cwd);
+    if (diff === '..' || diff.startsWith(`..${sep}`) || isAbsolute(diff)) {
+      throw new HttpError(403, 'Worker new_session schedules cannot specify a cwd outside the assigned worker workspace');
     }
   }
 
@@ -305,8 +347,9 @@ export class SchedulerService {
     let projectId: string | null = input.projectId ?? null;
     let projectName: string | null = input.projectName?.trim() || null;
     let initialContext: string | null = input.initialContext?.trim() || null;
+    let harness: AgentHarnessId | null = null;
     let model: ModelSelection | null = input.model ?? null;
-    let thinkingLevel: PiThinkingLevel | null = input.thinkingLevel ?? null;
+    let thinkingLevel: ThinkingLevel | null = input.thinkingLevel ?? null;
 
     if (input.mode === 'trigger') {
       const target = this.validateTriggerRoleAndSession(input.sessionId, caller);
@@ -314,12 +357,34 @@ export class SchedulerService {
       cwd = target.cwd;
       workspaceMode = 'local';
       worktreeBaseRef = null;
+      harness = target.harness ?? 'pi';
       model = target.model;
       thinkingLevel = target.thinkingLevel;
       deviceId = this.options.device.id;
       deviceName = this.options.device.name;
     } else {
+      if (input.harness !== undefined && input.harness !== null) {
+        const parsedHarness = agentHarnessIdSchema.safeParse(input.harness);
+        if (!parsedHarness.success) {
+          throw new HttpError(400, `Unsupported harness: ${String(input.harness)}`);
+        }
+        harness = parsedHarness.data;
+      }
+      if (thinkingLevel !== null) {
+        if ((harness ?? 'pi') === 'pi') {
+          const parsedLevel = thinkingLevelSchema.safeParse(thinkingLevel);
+          if (!parsedLevel.success) {
+            throw new HttpError(400, `Invalid Pi thinking level: ${String(thinkingLevel)}`);
+          }
+        } else if (typeof thinkingLevel !== 'string' || !thinkingLevel.trim()) {
+          throw new HttpError(400, 'Thinking level cannot be empty');
+        }
+      }
+      if (caller?.callerSessionKind === 'worker' && deviceId !== this.options.device.id && deviceId !== 'local') {
+        throw new HttpError(403, 'Worker sessions can only schedule new_session tasks within their local workspace');
+      }
       cwd = await this.validateNewSessionDirectory(input.cwd, deviceId);
+      await this.assertWorkerCwdContainment(cwd, deviceId, caller);
       if (!projectName && cwd) {
         projectName = basename(cwd);
       }
@@ -350,6 +415,7 @@ export class SchedulerService {
       cwd,
       workspaceMode,
       worktreeBaseRef,
+      harness,
       model,
       thinkingLevel,
       prompt,
@@ -402,9 +468,7 @@ export class SchedulerService {
     if (nextMode === 'trigger') {
       this.assertOrchestratorTriggerAccess(caller, 'Scheduled trigger mode is only available to orchestrator sessions');
     }
-    if (existing.mode === 'trigger') {
-      this.assertOrchestratorTriggerAccess(caller, 'Only orchestrator sessions can modify trigger schedules');
-    }
+    this.assertScheduleMutationAccess(existing, caller, 'modify');
 
     const scheduleChanged = patch.rule !== undefined
       || patch.naturalLanguage !== undefined
@@ -431,16 +495,48 @@ export class SchedulerService {
       ? (patch.worktreeBaseRef?.trim() || null)
       : existing.worktreeBaseRef;
 
+    let nextHarness: AgentHarnessId | null = patch.harness !== undefined
+      ? patch.harness
+      : (existing.harness ?? null);
+    const nextThinkingLevel = patch.thinkingLevel !== undefined ? patch.thinkingLevel : existing.thinkingLevel;
+
     if (nextMode === 'trigger') {
       const target = this.validateTriggerRoleAndSession(sessionId, caller);
       sessionId = target.id;
       cwd = target.cwd;
       workspaceMode = 'local';
       worktreeBaseRef = null;
+      nextHarness = target.harness ?? 'pi';
     } else {
       sessionId = null;
+      if (nextHarness !== null) {
+        const parsedHarness = agentHarnessIdSchema.safeParse(nextHarness);
+        if (!parsedHarness.success) {
+          throw new HttpError(400, `Unsupported harness: ${String(nextHarness)}`);
+        }
+        nextHarness = parsedHarness.data;
+      }
+      if (nextThinkingLevel !== null) {
+        if ((nextHarness ?? 'pi') === 'pi') {
+          const parsedLevel = thinkingLevelSchema.safeParse(nextThinkingLevel);
+          if (!parsedLevel.success) {
+            throw new HttpError(400, `Invalid Pi thinking level: ${String(nextThinkingLevel)}`);
+          }
+        } else if (typeof nextThinkingLevel !== 'string' || !nextThinkingLevel.trim()) {
+          throw new HttpError(400, 'Thinking level cannot be empty');
+        }
+      }
+      if (caller?.callerSessionKind === 'worker' && deviceId !== this.options.device.id && deviceId !== 'local') {
+        throw new HttpError(403, 'Worker sessions can only schedule new_session tasks within their local workspace');
+      }
       cwd = await this.validateNewSessionDirectory(cwd, deviceId);
+      await this.assertWorkerCwdContainment(cwd, deviceId, caller);
     }
+
+    const harnessChanged = patch.harness !== undefined && nextHarness !== (existing.harness ?? null);
+    const nextModel = patch.model !== undefined
+      ? patch.model
+      : (harnessChanged ? null : existing.model);
 
     const nextStatus: ScheduledTaskStatus = patch.status
       ?? (existing.status === 'completed' && scheduleChanged ? 'active' : existing.status);
@@ -479,8 +575,9 @@ export class SchedulerService {
       cwd,
       workspaceMode,
       worktreeBaseRef,
-      model: patch.model !== undefined ? patch.model : existing.model,
-      thinkingLevel: patch.thinkingLevel !== undefined ? patch.thinkingLevel : existing.thinkingLevel,
+      harness: nextHarness,
+      model: nextModel,
+      thinkingLevel: nextThinkingLevel,
       prompt,
       rule: resolved.rule,
       naturalLanguage: resolved.naturalLanguage,
@@ -499,9 +596,7 @@ export class SchedulerService {
 
   pause(id: string, caller?: SchedulerCallerContext): ScheduledTaskRecord {
     const existing = this.get(id);
-    if (existing.mode === 'trigger') {
-      this.assertOrchestratorTriggerAccess(caller, 'Only orchestrator sessions can pause trigger schedules');
-    }
+    this.assertScheduleMutationAccess(existing, caller, 'pause');
     const updated: ScheduledTaskRecord = {
       ...existing,
       status: 'paused',
@@ -516,6 +611,7 @@ export class SchedulerService {
 
   resume(id: string, caller?: SchedulerCallerContext): ScheduledTaskRecord {
     const existing = this.get(id);
+    this.assertScheduleMutationAccess(existing, caller, 'resume');
     if (existing.mode === 'trigger') {
       this.validateTriggerRoleAndSession(existing.sessionId, caller);
     }
@@ -543,9 +639,7 @@ export class SchedulerService {
 
   delete(id: string, caller?: SchedulerCallerContext): { id: string; deleted: true } {
     const existing = this.get(id);
-    if (existing.mode === 'trigger') {
-      this.assertOrchestratorTriggerAccess(caller, 'Only orchestrator sessions can delete trigger schedules');
-    }
+    this.assertScheduleMutationAccess(existing, caller, 'delete');
     this.store.deleteScheduledTask(id);
     this.emitStream('schedule.deleted', { id });
     this.armNextTimer();
@@ -554,9 +648,7 @@ export class SchedulerService {
 
   async runNow(id: string, caller?: SchedulerCallerContext): Promise<ScheduledTaskRunRecord> {
     const existing = this.get(id);
-    if (existing.mode === 'trigger') {
-      this.assertOrchestratorTriggerAccess(caller, 'Only orchestrator sessions can trigger this schedule');
-    }
+    this.assertScheduleMutationAccess(existing, caller, 'trigger');
     return this.executeSchedule(existing.id, 'manual');
   }
 
@@ -881,6 +973,7 @@ export class SchedulerService {
             parentSessionId: null,
             projectId: schedule.projectId ?? null,
             worktreeId,
+            harness: schedule.harness ?? 'pi',
           },
           {
             thinkingLevel: schedule.thinkingLevel ?? undefined,
@@ -1083,6 +1176,18 @@ export class SchedulerService {
         }
         const prompt = typeof rawArgs.prompt === 'string' ? rawArgs.prompt : '';
         const session = caller.callerSessionId ? this.store.getSession(caller.callerSessionId) : undefined;
+        let createHarness: AgentHarnessId | null | undefined;
+        if (rawArgs.harness === null) {
+          createHarness = null;
+        } else if (rawArgs.harness !== undefined) {
+          const parsedHarness = agentHarnessIdSchema.safeParse(rawArgs.harness);
+          if (!parsedHarness.success) {
+            throw new HttpError(400, `Unsupported harness: ${String(rawArgs.harness)}`);
+          }
+          createHarness = parsedHarness.data;
+        } else if (mode === 'new_session') {
+          createHarness = session?.harness ?? null;
+        }
         return this.create({
           title: typeof rawArgs.title === 'string' ? rawArgs.title : undefined,
           mode,
@@ -1101,9 +1206,10 @@ export class SchedulerService {
             : (mode === 'new_session' ? session?.cwd ?? null : null),
           workspaceMode: rawArgs.workspaceMode === 'worktree' ? 'worktree' : 'local',
           worktreeBaseRef: typeof rawArgs.worktreeBaseRef === 'string' ? rawArgs.worktreeBaseRef : null,
+          harness: createHarness,
           model: isModelSelection(rawArgs.model) ? rawArgs.model : null,
           thinkingLevel: typeof rawArgs.thinkingLevel === 'string'
-            ? rawArgs.thinkingLevel as PiThinkingLevel
+            ? rawArgs.thinkingLevel as ThinkingLevel
             : null,
           prompt,
           rule: rawArgs.rule as ScheduleRule | undefined,
@@ -1119,16 +1225,15 @@ export class SchedulerService {
           ? rawArgs.status
           : undefined;
         const list = this.list({ mode, status });
-        // Hide trigger schedules from non-orchestrator workers if desired, or let list return new_session only for worker
-        return caller.callerSessionKind === 'worker'
+        return caller.callerSessionKind && caller.callerSessionKind !== 'orchestrator'
           ? list.filter(item => item.mode !== 'trigger')
           : list;
       }
       case 'get': {
         const id = requireString(rawArgs.id, 'id');
         const record = this.get(id);
-        if (record.mode === 'trigger' && caller.callerSessionKind === 'worker') {
-          throw new HttpError(403, 'Worker sessions cannot access trigger schedules');
+        if (record.mode === 'trigger' && caller.callerSessionKind && caller.callerSessionKind !== 'orchestrator') {
+          throw new HttpError(403, 'Only orchestrator sessions can access trigger schedules');
         }
         return {
           schedule: record,
@@ -1137,6 +1242,16 @@ export class SchedulerService {
       }
       case 'update': {
         const id = requireString(rawArgs.id, 'id');
+        let updateHarness: AgentHarnessId | null | undefined;
+        if (rawArgs.harness === null) {
+          updateHarness = null;
+        } else if (rawArgs.harness !== undefined) {
+          const parsedHarness = agentHarnessIdSchema.safeParse(rawArgs.harness);
+          if (!parsedHarness.success) {
+            throw new HttpError(400, `Unsupported harness: ${String(rawArgs.harness)}`);
+          }
+          updateHarness = parsedHarness.data;
+        }
         return this.update(id, {
           title: typeof rawArgs.title === 'string' ? rawArgs.title : undefined,
           mode: rawArgs.mode === 'trigger' || rawArgs.mode === 'new_session' ? rawArgs.mode : undefined,
@@ -1151,6 +1266,7 @@ export class SchedulerService {
           worktreeBaseRef: rawArgs.worktreeBaseRef === null || typeof rawArgs.worktreeBaseRef === 'string'
             ? rawArgs.worktreeBaseRef
             : undefined,
+          harness: updateHarness,
           model: rawArgs.model === null
             ? null
             : isModelSelection(rawArgs.model)
@@ -1159,7 +1275,7 @@ export class SchedulerService {
           thinkingLevel: rawArgs.thinkingLevel === null
             ? null
             : typeof rawArgs.thinkingLevel === 'string'
-              ? rawArgs.thinkingLevel as PiThinkingLevel
+              ? rawArgs.thinkingLevel as ThinkingLevel
               : undefined,
           rule: rawArgs.rule as ScheduleRule | undefined,
           naturalLanguage: typeof rawArgs.schedule === 'string' ? rawArgs.schedule : undefined,
@@ -1181,8 +1297,8 @@ export class SchedulerService {
       case 'history': {
         const id = requireString(rawArgs.id, 'id');
         const record = this.get(id);
-        if (record.mode === 'trigger' && caller.callerSessionKind === 'worker') {
-          throw new HttpError(403, 'Worker sessions cannot access trigger schedules');
+        if (record.mode === 'trigger' && caller.callerSessionKind && caller.callerSessionKind !== 'orchestrator') {
+          throw new HttpError(403, 'Only orchestrator sessions can access trigger schedules');
         }
         const limit = typeof rawArgs.limit === 'number' && Number.isInteger(rawArgs.limit)
           ? Math.max(1, Math.min(100, rawArgs.limit))

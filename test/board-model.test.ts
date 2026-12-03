@@ -3,11 +3,13 @@ import test from 'node:test';
 import type { BoardItemSnapshot, WorktreeSummary } from '../desktop/contracts.js';
 import type { SidebarProject } from '../renderer/sidebar-state.js';
 import {
+  buildBoardDispatchPayload,
   buildQueueReorderEntries,
   deriveBoardLifecycle,
   getItemGitHubRef,
   moveIdInQueue,
   projectTaskQueueColumns,
+  resolveItemHarness,
   resolveItemProjectId,
   summarizeBoardCounts,
 } from '../renderer/board/board-model.js';
@@ -396,5 +398,75 @@ test('getItemGitHubRef normalizes githubSource and githubLink metadata', () => {
     draft: true,
     mergeable: 'MERGEABLE',
     ciState: 'success',
+  });
+});
+
+test('board-model preserves harness in search, resolution, and dispatch payload (M2 Caveat #2)', () => {
+  const queuedCodex = makeSnapshot({
+    id: 'q-codex',
+    title: 'Refactor parser',
+    notes: 'Use strict Zod schema',
+    draftConfig: {
+      prompt: 'Refactor parser carefully',
+      environment: 'worktree',
+      deviceId: 'remote-mac',
+      worktreeMode: 'create',
+      branchName: 'feat/parser',
+      harness: 'codex',
+      model: { provider: 'openai', modelId: 'gpt-5-codex' },
+      thinkingLevel: 'xhigh',
+      mode: 'plan',
+      permission: 'workspace',
+    },
+  });
+  const runningClaude = makeSnapshot({
+    id: 'r-claude',
+    title: 'Audit auth',
+    column: 'in_progress',
+    sessionId: 'sess-claude',
+    session: {
+      id: 'sess-claude',
+      title: 'Audit auth',
+      kind: 'orchestrator',
+      parentSessionId: null,
+      cwd: '/repo/a',
+      sessionFile: null,
+      harness: 'claude-code',
+      model: null,
+      modelOverride: null,
+      thinkingLevel: null,
+      createdAt: '2026-11-28T00:00:00.000Z',
+      updatedAt: '2026-11-28T00:00:00.000Z',
+    },
+  });
+
+  assert.equal(resolveItemHarness(queuedCodex), 'codex');
+  assert.equal(resolveItemHarness(runningClaude), 'claude-code');
+  assert.equal(resolveItemHarness(makeSnapshot()), null);
+
+  const filteredClaude = projectTaskQueueColumns([queuedCodex, runningClaude], 'claude-code');
+  assert.deepEqual(filteredClaude.active.map((i) => i.id), ['r-claude']);
+  assert.equal(filteredClaude.queue.length, 0);
+
+  const payload = buildBoardDispatchPayload(queuedCodex, {
+    clientId: 'desktop-1',
+    cwd: '/repo/a',
+    projectId: '/repo/a',
+  });
+  assert.deepEqual(payload, {
+    clientId: 'desktop-1',
+    title: 'Refactor parser',
+    cwd: '/repo/a',
+    projectId: '/repo/a',
+    prompt: 'Refactor parser carefully',
+    environment: 'worktree',
+    deviceId: 'remote-mac',
+    harness: 'codex',
+    model: { provider: 'openai', modelId: 'gpt-5-codex' },
+    thinkingLevel: 'xhigh',
+    worktreeMode: 'create',
+    branchName: 'feat/parser',
+    mode: 'plan',
+    permission: 'workspace',
   });
 });

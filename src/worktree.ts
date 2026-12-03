@@ -4,13 +4,16 @@ import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
-import type {
-  ModelSelection,
-  ParallelWorkerSummary,
-  PiThinkingLevel,
-  SessionRecord,
-  TaskRecord,
-  WorktreeChangeEntry,
+import {
+  agentHarnessIdSchema,
+  thinkingLevelSchema,
+  type AgentHarnessId,
+  type ModelSelection,
+  type ParallelWorkerSummary,
+  type SessionRecord,
+  type TaskRecord,
+  type ThinkingLevel,
+  type WorktreeChangeEntry,
   WorktreeCommitResult,
   WorktreeCreateResult,
   WorktreeDeviceConfig,
@@ -236,8 +239,10 @@ export interface SpawnWorktreeWorkerInput {
   branchName?: string;
   worktreePath?: string;
   reusePath?: string;
+  harness?: AgentHarnessId;
+  harnessConfig?: Record<string, unknown> | null;
   model?: ModelSelection | null;
-  thinkingLevel?: PiThinkingLevel;
+  thinkingLevel?: ThinkingLevel;
   projectId?: string | null;
 }
 
@@ -445,6 +450,7 @@ export class WorktreeService {
         sessionId: session.id,
         title: session.title,
         kind: session.kind,
+        harness: session.harness ?? 'pi',
         parentSessionId: session.parentSessionId,
         taskStatus: latest?.status ?? null,
         taskTitle: latest?.title ?? null,
@@ -1330,6 +1336,26 @@ export class WorktreeService {
     return this.store.listWorktreeSyncRecords(options);
   }
 
+  validateParallelWorkerInput(parent: SessionRecord, input: SpawnWorktreeWorkerInput): void {
+    if (input.harness !== undefined) {
+      const parsedHarness = agentHarnessIdSchema.safeParse(input.harness);
+      if (!parsedHarness.success) {
+        throw new HttpError(400, `Unsupported harness: ${String(input.harness)}`);
+      }
+    }
+    const effectiveHarness: AgentHarnessId = input.harness ?? parent.harness ?? 'pi';
+    if (input.thinkingLevel !== undefined) {
+      if (effectiveHarness === 'pi') {
+        const parsedLevel = thinkingLevelSchema.safeParse(input.thinkingLevel);
+        if (!parsedLevel.success) {
+          throw new HttpError(400, `Invalid Pi thinking level: ${String(input.thinkingLevel)}`);
+        }
+      } else if (typeof input.thinkingLevel !== 'string' || !input.thinkingLevel.trim()) {
+        throw new HttpError(400, 'Thinking level cannot be empty');
+      }
+    }
+  }
+
   async spawnParallelWorker(
     orchestratorSessionId: string,
     input: SpawnWorktreeWorkerInput,
@@ -1338,6 +1364,7 @@ export class WorktreeService {
     if (parent.kind !== 'orchestrator') {
       throw new HttpError(403, 'Only orchestrator sessions can spawn parallel worktree workers');
     }
+    this.validateParallelWorkerInput(parent, input);
 
     const prepared = await this.createOrReuseWorktree({
       repoPath: parent.cwd,
@@ -1355,17 +1382,19 @@ export class WorktreeService {
 
     const workerSession = await this.runtime.createSession(
       prepared.worktree.path,
-      input.model ?? parent.model,
+      input.model ?? null,
       {
         title,
         kind: 'worker',
         parentSessionId: parent.id,
         projectId: input.projectId ?? parent.projectId ?? null,
         worktreeId: prepared.worktree.id,
+        harness: input.harness,
+        harnessConfig: input.harnessConfig,
       },
       {
-        thinkingLevel: input.thinkingLevel ?? parent.thinkingLevel ?? undefined,
-        modelOverride: input.model ?? parent.modelOverride,
+        thinkingLevel: input.thinkingLevel,
+        modelOverride: input.model,
       },
     );
 
@@ -1435,6 +1464,7 @@ export class WorktreeService {
 
     const lines = [
       `来自并行 Worker「${workerSession.title}」（${workerSession.id}）的执行汇报：`,
+      `- Harness：${workerSession.harness ?? 'pi'}`,
       `- 工作树路径：${workerSession.cwd}`,
       `- 分支：${worktree?.branch ?? '未知'}`,
       `- 任务状态：${latestTask?.status ?? 'idle'}`,
@@ -1468,6 +1498,55 @@ export class WorktreeService {
   ): SpawnWorktreeWorkerInput {
     const prompt = typeof record.prompt === 'string' ? record.prompt.trim() : '';
     if (!prompt) throw new HttpError(400, missingPromptMessage);
+
+    let harness: AgentHarnessId | undefined;
+    if (record.harness !== undefined) {
+      const parsedHarness = agentHarnessIdSchema.safeParse(record.harness);
+      if (!parsedHarness.success) {
+        throw new HttpError(400, `Unsupported harness: ${String(record.harness)}`);
+      }
+      harness = parsedHarness.data;
+    }
+
+    let model: ModelSelection | null | undefined;
+    if (record.model === null) {
+      model = null;
+    } else if (record.model !== undefined) {
+      if (
+        typeof record.model === 'object'
+        && !Array.isArray(record.model)
+        && typeof (record.model as { provider?: unknown }).provider === 'string'
+        && (record.model as { provider: string }).provider.trim().length > 0
+        && typeof (record.model as { modelId?: unknown }).modelId === 'string'
+        && (record.model as { modelId: string }).modelId.trim().length > 0
+      ) {
+        model = {
+          provider: (record.model as { provider: string }).provider.trim(),
+          modelId: (record.model as { modelId: string }).modelId.trim(),
+        };
+      } else {
+        throw new HttpError(400, 'model must be { provider, modelId } or null');
+      }
+    }
+
+    let thinkingLevel: ThinkingLevel | undefined;
+    if (record.thinkingLevel !== undefined) {
+      if (typeof record.thinkingLevel !== 'string' || !record.thinkingLevel.trim()) {
+        throw new HttpError(400, 'thinkingLevel must be a non-empty string');
+      }
+      thinkingLevel = record.thinkingLevel.trim();
+    }
+
+    let harnessConfig: Record<string, unknown> | null | undefined;
+    if (record.harnessConfig === null) {
+      harnessConfig = null;
+    } else if (record.harnessConfig !== undefined) {
+      if (typeof record.harnessConfig !== 'object' || Array.isArray(record.harnessConfig)) {
+        throw new HttpError(400, 'harnessConfig must be an object or null');
+      }
+      harnessConfig = record.harnessConfig as Record<string, unknown>;
+    }
+
     return {
       title: typeof record.title === 'string' ? record.title : undefined,
       prompt,
@@ -1477,7 +1556,25 @@ export class WorktreeService {
       branchName: typeof record.branchName === 'string' ? record.branchName : undefined,
       worktreePath: typeof record.worktreePath === 'string' ? record.worktreePath : undefined,
       reusePath: typeof record.reusePath === 'string' ? record.reusePath : undefined,
+      ...(harness !== undefined ? { harness } : {}),
+      ...(harnessConfig !== undefined ? { harnessConfig } : {}),
+      ...(model !== undefined ? { model } : {}),
+      ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
     };
+  }
+
+  async spawnParallelWorkerBatch(
+    orchestratorSessionId: string,
+    inputs: SpawnWorktreeWorkerInput[],
+  ): Promise<Array<{ worker: ParallelWorkerSummary; task: TaskRecord; reusedWorktree: boolean }>> {
+    const parent = this.runtime.getSession(orchestratorSessionId);
+    if (parent.kind !== 'orchestrator') {
+      throw new HttpError(403, 'Only orchestrator sessions can spawn parallel worktree workers');
+    }
+    for (const input of inputs) {
+      this.validateParallelWorkerInput(parent, input);
+    }
+    return Promise.all(inputs.map(input => this.spawnParallelWorker(orchestratorSessionId, input)));
   }
 
   async handleWorkerToolCall(
@@ -1502,13 +1599,11 @@ export class WorktreeService {
       if (items.length === 0 || items.length > 16) {
         throw new HttpError(400, 'workers must be an array of 1 to 16 worker definitions');
       }
-      const spawned = await Promise.all(items.map((item) => {
+      const parsedInputs = items.map((item) => {
         const record = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
-        return this.spawnParallelWorker(
-          context.callerSessionId,
-          this.parseSpawnWorkerArgs(record, context.clientId, 'Each worker in spawn_batch requires a prompt'),
-        );
-      }));
+        return this.parseSpawnWorkerArgs(record, context.clientId, 'Each worker in spawn_batch requires a prompt');
+      });
+      const spawned = await this.spawnParallelWorkerBatch(context.callerSessionId, parsedInputs);
       return { workers: spawned };
     }
     if (action === 'stop') {

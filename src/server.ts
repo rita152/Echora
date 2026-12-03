@@ -2,22 +2,27 @@ import Fastify, { type FastifyReply } from 'fastify';
 import { timingSafeEqual, randomBytes } from 'node:crypto';
 import type { EventEmitter } from 'node:events';
 import { mkdir, readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { hostname } from 'node:os';
 import { resolve, join, dirname, isAbsolute } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setImmediate as yieldToServer } from 'node:timers/promises';
 import { z, ZodError } from 'zod';
 import { Store } from './store.js';
 import { Runtime } from './runtime.js';
 import {
+  agentHarnessIdSchema,
+  agentInteractionResponseSchema,
   boardColumnSchema,
   boardGitHubSourceSchema,
   boardPrioritySchema,
+  customHarnessScopeSchema,
   customMcpExposureSchema,
   customMcpTransportSchema,
   customResourceScopeSchema,
   defaultContinuePrompt,
   draftTaskConfigSchema,
+  fileReferenceSchema,
   imageAnnotationSchema,
   imageCommentSchema,
   imageDeviceMetadataSchema,
@@ -27,12 +32,15 @@ import {
   scheduledTaskModeSchema,
   scheduledTaskSourceSchema,
   scheduledTaskStatusSchema,
+  thinkingLevelInputSchema,
   thinkingLevelSchema,
   usageAgentRoleSchema,
   worktreeSyncStrategySchema,
   type DeviceDescriptor,
   type EventRecord,
 } from './domain.js';
+import type { DriverRegistry } from './drivers/registry.js';
+import type { HarnessRegistry } from './harness-registry.js';
 import { BoardService } from './board.js';
 import { HttpError, errorMessage } from './errors.js';
 import { acquireServerLock } from './server-lock.js';
@@ -59,7 +67,32 @@ import { GitHubSyncService } from './github-sync.js';
 import { SchedulerService } from './scheduler.js';
 import { WorktreeService } from './worktree.js';
 import { CustomResourceService } from './custom.js';
+import { McpHostBridge } from './mcp-host.js';
 import { SERVER_API_VERSION } from './server-protocol.js';
+
+function resolveMcpHostStdioLaunch(): {
+  command: string;
+  args: string[];
+  extraEnv: Record<string, string>;
+} {
+  const isTs = import.meta.url.endsWith('.ts');
+  const cliPath = fileURLToPath(new URL(`./cli.${isTs ? 'ts' : 'js'}`, import.meta.url));
+  const args: string[] = [];
+  if (isTs) {
+    const loader = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href;
+    args.push('--import', loader);
+  }
+  args.push(cliPath, 'mcp-host');
+  const extraEnv: Record<string, string> = {};
+  if (process.versions.electron) {
+    extraEnv.ELECTRON_RUN_AS_NODE = '1';
+  }
+  return {
+    command: process.execPath,
+    args,
+    extraEnv,
+  };
+}
 
 async function installedSdkVersion(): Promise<string> {
   const entry = fileURLToPath(import.meta.resolve('@earendil-works/pi-coding-agent'));
@@ -111,6 +144,7 @@ const workspaceSearchQuery = z.object({
 });
 const workspaceCommandsQuery = z.object({
   worktree: workspaceCwdSchema.optional(),
+  harness: agentHarnessIdSchema.optional(),
   deviceId: deviceIdSchema.optional(),
 });
 const workspaceSaveBody = z.object({
@@ -168,8 +202,11 @@ function mapSessionDirectoryError(cause: unknown): unknown {
 }
 const sessionInput = z.object({
   cwd: workspaceCwdSchema,
+  deviceId: deviceIdSchema.optional(),
+  harness: agentHarnessIdSchema.optional(),
+  harnessConfig: z.record(z.string(), z.unknown()).nullable().optional(),
   model: modelSelectionSchema.optional(),
-  thinkingLevel: thinkingLevelSchema.optional(),
+  thinkingLevel: thinkingLevelInputSchema.optional(),
   explicitModel: z.boolean().optional(),
   title: z.string().trim().min(1).max(200).default('新会话'),
   kind: z.enum(['orchestrator', 'side_chat', 'worker']).default('orchestrator'),
@@ -193,8 +230,9 @@ const createScheduleBody = z.object({
   cwd: workspaceCwdSchema.nullable().optional(),
   workspaceMode: z.enum(['local', 'worktree']).optional(),
   worktreeBaseRef: z.string().max(500).nullable().optional(),
+  harness: agentHarnessIdSchema.nullable().optional(),
   model: scheduleModelSchema.nullable().optional(),
-  thinkingLevel: thinkingLevelSchema.nullable().optional(),
+  thinkingLevel: thinkingLevelInputSchema.nullable().optional(),
   prompt: z.string().trim().min(1).max(1_000_000),
   rule: scheduleRuleSchema.optional(),
   naturalLanguage: z.string().trim().min(1).max(500).nullable().optional(),
@@ -213,8 +251,9 @@ const updateScheduleBody = z.object({
   cwd: workspaceCwdSchema.nullable().optional(),
   workspaceMode: z.enum(['local', 'worktree']).optional(),
   worktreeBaseRef: z.string().max(500).nullable().optional(),
+  harness: agentHarnessIdSchema.nullable().optional(),
   model: scheduleModelSchema.nullable().optional(),
-  thinkingLevel: thinkingLevelSchema.nullable().optional(),
+  thinkingLevel: thinkingLevelInputSchema.nullable().optional(),
   prompt: z.string().trim().min(1).max(1_000_000).optional(),
   rule: scheduleRuleSchema.optional(),
   naturalLanguage: z.string().trim().min(1).max(500).nullable().optional(),
@@ -235,6 +274,13 @@ export interface ServerOptions {
   githubApiBaseUrl?: string;
   githubPollIntervalMs?: number;
   device?: Partial<ServerDevicePolicy>;
+  driverRegistry?: DriverRegistry;
+  harnessRegistry?: HarnessRegistry;
+  homedir?: string;
+  env?: NodeJS.ProcessEnv;
+  mcpTokenTtlMs?: number;
+  mcpNow?: () => number;
+  mcpBaseUrl?: string;
 }
 
 export async function createServer(options: ServerOptions) {
@@ -285,9 +331,14 @@ export async function createServer(options: ServerOptions) {
   const runtime = new Runtime(store, dataDir, resolve(options.agentDir), {
     id: serverDevice.id,
     name: serverDevice.name,
+  }, {
+    driverRegistry: options.driverRegistry,
+    harnessRegistry: options.harnessRegistry,
+    homedir: options.homedir,
+    env: options.env,
   });
   const imageAssets = new ImageAssetService(store, dataDir, serverDevice);
-  const app = Fastify({ logger: options.logger ?? false, bodyLimit: 4 * 1024 * 1024, requestTimeout: 30_000 });
+  const app = Fastify({ logger: options.logger ?? false, bodyLimit: 4 * 1024 * 1024, requestTimeout: 30_000, forceCloseConnections: true });
   const streams = new Set<() => void>();
   const attachEventStream = (reply: FastifyReply, emitter: EventEmitter): void => {
     reply.hijack();
@@ -317,7 +368,10 @@ export async function createServer(options: ServerOptions) {
   const terminals = new Terminals(store, event => { runtime.events.emit(event.sessionId, event); });
   const accounts = new Accounts(resolve(options.agentDir), {
     device: serverDeviceInfo,
-    onCredentialsChanged: (providerId) => runtime.refreshModels(providerId),
+    onCredentialsChanged: async (providerId) => {
+      await runtime.refreshModels(providerId);
+      await runtime.recycleIdleWorkers();
+    },
   });
   const githubCredentials = new GitHubCredentials(dataDir);
   const githubClient = new GitHubClient(githubCredentials, {
@@ -341,8 +395,10 @@ export async function createServer(options: ServerOptions) {
   const customResources = new CustomResourceService({
     agentDir: resolve(options.agentDir),
     device: serverDevice,
-    onConfigChanged: (affectedCwd) => {
-      void runtime.recycleIdleWorkers(affectedCwd);
+    homedir: options.homedir,
+    env: options.env,
+    onConfigChanged: async (affectedCwd, affectedHarness) => {
+      await runtime.recycleIdleWorkers(affectedCwd, affectedHarness);
     },
   });
   runtime.setToolRequestHandler((context, tool, args) => {
@@ -361,13 +417,74 @@ export async function createServer(options: ServerOptions) {
     }, args);
   });
 
-  app.addHook('onRequest', async (request) => {
+  const mcpHost = new McpHostBridge({
+    browserBridgePath: join(dataDir, 'browser-bridge.json'),
+    scheduler,
+    worktrees,
+    hasSession: id => Boolean(store.getSession(id)),
+    resolveClientId: id => runtime.getActiveClientId(id),
+    tokenTtlMs: options.mcpTokenTtlMs,
+    now: options.mcpNow,
+  });
+
+  const resolveMcpHttpUrl = (): string | null => {
+    if (options.mcpBaseUrl) {
+      return `${options.mcpBaseUrl.replace(/\/+$/, '')}/mcp/host`;
+    }
+    const address = app.server.address();
+    if (!address || typeof address === 'string') return null;
+    const host = address.address === '::' || address.address === '0.0.0.0'
+      ? '127.0.0.1'
+      : address.family === 'IPv6'
+        ? `[${address.address}]`
+        : address.address;
+    return `http://${host}:${address.port}/mcp/host`;
+  };
+
+  runtime.setMcpBridgeProvider({
+    issueBridgeConfig(sessionId, sessionKind) {
+      const url = resolveMcpHttpUrl();
+      if (!url) return undefined;
+      const issued = mcpHost.issueToken(sessionId, sessionKind);
+      const launch = resolveMcpHostStdioLaunch();
+      return {
+        url,
+        token: issued.token,
+        expiresAt: issued.expiresAt,
+        stdioCommand: launch.command,
+        stdioArgs: launch.args,
+        stdioEnv: {
+          ...launch.extraEnv,
+          ECHORA_MCP_URL: url,
+          ECHORA_MCP_TOKEN: issued.token,
+        },
+      };
+    },
+    revokeToken: (mcpToken) => mcpHost.revokeToken(mcpToken),
+    revokeSession: (sessionId) => mcpHost.revokeSession(sessionId),
+  });
+
+  app.addHook('onRequest', async (request, reply) => {
     // Local HTTP is a privileged API: browser origins and arbitrary Host values cannot invoke it.
     if (request.headers.origin) throw new HttpError(403, 'Browser origins are not allowed');
     if (serverDevice.mode === 'local' && !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(request.headers.host ?? '')) {
       throw new HttpError(403, 'Only localhost requests are allowed');
     }
-    if (request.url === '/health') return;
+    const pathname = request.url.split('?', 1)[0];
+    if (pathname === '/health') return;
+    if (pathname === '/mcp/host') {
+      if (!mcpHost.authenticate(request.headers.authorization)) {
+        return reply.code(401).send({
+          jsonrpc: '2.0',
+          error: {
+            code: -32001,
+            message: 'Unauthorized: invalid, expired, or revoked MCP host token',
+          },
+          id: null,
+        });
+      }
+      return;
+    }
     const authorization = request.headers.authorization ?? '';
     const supplied = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
     const actualBytes = Buffer.from(supplied);
@@ -376,6 +493,8 @@ export async function createServer(options: ServerOptions) {
       throw new HttpError(401, 'A valid server bearer token is required');
     }
   });
+
+  app.all('/mcp/host', (request, reply) => mcpHost.handleFastifyRequest(request, reply));
 
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof ZodError) return reply.code(400).send({ error: error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ') });
@@ -627,19 +746,86 @@ export async function createServer(options: ServerOptions) {
     return githubSync.unlinkSessionItem(request.params.id, request.params.linkId);
   });
   app.post('/shutdown', async (_request, reply) => {
-    reply.send({ status: 'shutting_down' });
-    setImmediate(() => { void app.close().catch((error) => app.log.error(error)); });
+    reply.header('connection', 'close');
+    reply.raw.once('finish', () => {
+      setImmediate(() => { void app.close().catch((error) => app.log.error(error)); });
+    });
+    return reply.send({ status: 'shutting_down' });
   });
-  app.get('/models', async () => runtime.listModels());
+  const assertMatchingDevice = (requestedDeviceId?: string) => {
+    if (requestedDeviceId !== undefined && requestedDeviceId !== serverDevice.id) {
+      throw new HttpError(403, `Target device "${requestedDeviceId}" does not match server device "${serverDevice.id}"`);
+    }
+  };
+  app.get('/harnesses', async (request) => {
+    const query = z.object({ deviceId: deviceIdSchema.optional() }).strict().parse(request.query);
+    assertMatchingDevice(query.deviceId);
+    return runtime.harnessRegistry.list();
+  });
+  app.post<{ Params: { id: string } }>('/harnesses/:id/check', async (request) => {
+    const id = agentHarnessIdSchema.parse(request.params.id);
+    const input = z.object({
+      executablePath: z.string().trim().min(1).max(4096).optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body ?? {});
+    assertMatchingDevice(input.deviceId);
+    return runtime.harnessRegistry.check(id, { executablePath: input.executablePath });
+  });
+  app.post<{ Params: { id: string } }>('/harnesses/:id/login', async (request) => {
+    const id = agentHarnessIdSchema.parse(request.params.id);
+    const input = z.object({
+      method: z.enum(['oauth', 'device_code', 'api_key', 'cli']).optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body ?? {});
+    assertMatchingDevice(input.deviceId);
+    const res = await runtime.harnessRegistry.loginGuide(id, input.method);
+    await runtime.recycleIdleWorkers(undefined, id);
+    return res;
+  });
+  app.post<{ Params: { id: string } }>('/harnesses/:id/logout', async (request) => {
+    const id = agentHarnessIdSchema.parse(request.params.id);
+    const input = z.object({
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body ?? {});
+    assertMatchingDevice(input.deviceId);
+    const res = await runtime.harnessRegistry.logoutGuide(id);
+    await runtime.recycleIdleWorkers(undefined, id);
+    return res;
+  });
+  app.get<{ Params: { id: string } }>('/harnesses/:id/rate-limits', async (request) => {
+    const id = agentHarnessIdSchema.parse(request.params.id);
+    const query = z.object({ deviceId: deviceIdSchema.optional() }).strict().parse(request.query);
+    assertMatchingDevice(query.deviceId);
+    const descriptor = await runtime.harnessRegistry.check(id);
+    return {
+      harness: id,
+      rateLimits: descriptor.rateLimits ?? null,
+      account: descriptor.account ?? null,
+      checkedAt: descriptor.checkedAt,
+    };
+  });
+  app.get('/models', async (request) => {
+    const query = z.object({
+      harness: agentHarnessIdSchema.optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.query);
+    assertMatchingDevice(query.deviceId);
+    return runtime.listModels(query.harness);
+  });
   app.post('/sessions', async (request, reply) => {
     const input = sessionInput.parse(request.body);
-    const cwd = await assertDeviceDirectoryAccess(input.cwd, serverDevice, undefined, mapSessionDirectoryError);
+    if ((input.harness ?? 'pi') === 'pi' && input.thinkingLevel !== undefined) {
+      thinkingLevelSchema.parse(input.thinkingLevel);
+    }
+    const cwd = await assertDeviceDirectoryAccess(input.cwd, serverDevice, input.deviceId, mapSessionDirectoryError);
     const session = await runtime.createSession(cwd, input.model ?? null, {
       title: input.title,
       kind: input.kind,
       parentSessionId: input.parentSessionId,
       projectId: input.projectId,
       worktreeId: input.worktreeId,
+      harness: input.harness,
+      harnessConfig: input.harnessConfig,
     }, {
       thinkingLevel: input.thinkingLevel,
       modelOverride: input.explicitModel === true ? input.model ?? null : null,
@@ -670,7 +856,7 @@ export async function createServer(options: ServerOptions) {
   app.get('/workspace/commands', async request => {
     const input = workspaceInput.extend(workspaceCommandsQuery.shape).strict().parse(request.query);
     const directory = await parseWorkspaceDirectory(input.cwd, input.deviceId, input.worktree);
-    return runtime.listCommands(directory, null);
+    return runtime.listCommands(directory, null, input.harness);
   });
   app.get('/workspace/file', async request => {
     const input = workspaceInput.extend(workspaceFileQuery.shape).strict().parse(request.query);
@@ -726,7 +912,7 @@ export async function createServer(options: ServerOptions) {
     const input = z.object({
       provider: identifier,
       modelId: identifier,
-      thinkingLevel: thinkingLevelSchema.optional(),
+      thinkingLevel: thinkingLevelInputSchema.optional(),
       explicit: z.boolean().default(true),
     }).strict().parse(request.body);
     return runtime.setSessionModel(
@@ -744,7 +930,9 @@ export async function createServer(options: ServerOptions) {
     const input = client.extend({
       text: z.string().trim().min(1).max(1_000_000),
       images: z.array(promptImageSchema).max(8).default([]),
+      deviceId: deviceIdSchema.optional(),
     }).strict().parse(request.body);
+    assertMatchingDevice(input.deviceId);
     const task = runtime.submit(
       request.params.id,
       input.clientId,
@@ -773,14 +961,56 @@ export async function createServer(options: ServerOptions) {
   });
   app.get('/tasks', async () => store.listTaskSummaries());
   app.post<{ Params: { id: string } }>('/sessions/:id/handoff', async (request, reply) => {
-    const input = client.extend({ text: z.string().trim().min(1).max(1_000_000) }).strict().parse(request.body);
-    return reply.code(202).send(runtime.handoff(request.params.id, input.clientId, input.text));
+    const input = client.extend({
+      text: z.string().trim().min(1).max(1_000_000).optional(),
+      targetHarness: agentHarnessIdSchema.optional(),
+      title: z.string().trim().min(1).max(200).optional(),
+      model: modelSelectionSchema.nullable().optional(),
+      thinkingLevel: thinkingLevelInputSchema.optional(),
+      harnessConfig: z.record(z.string(), z.unknown()).nullable().optional(),
+      references: z.array(fileReferenceSchema).max(64).optional(),
+      submit: z.boolean().optional(),
+    }).strict().parse(request.body);
+    if (input.targetHarness === undefined) {
+      if (!input.text) {
+        throw new HttpError(400, 'text is required for side_chat handoff');
+      }
+      return reply.code(202).send(runtime.handoff(request.params.id, input.clientId, input.text));
+    }
+    if (input.targetHarness === 'pi' && input.thinkingLevel !== undefined) {
+      thinkingLevelSchema.parse(input.thinkingLevel);
+    }
+    const result = await runtime.handoffToHarness(request.params.id, {
+      clientId: input.clientId,
+      targetHarness: input.targetHarness,
+      text: input.text,
+      title: input.title,
+      model: input.model,
+      thinkingLevel: input.thinkingLevel,
+      harnessConfig: input.harnessConfig,
+      references: input.references,
+      submit: input.submit,
+    });
+    return reply.code(201).send(result);
   });
+  app.post<{ Params: { id: string; interactionId: string } }>(
+    '/sessions/:id/interactions/:interactionId/respond',
+    async (request) => {
+      const input = agentInteractionResponseSchema.parse(request.body);
+      assertMatchingDevice(input.deviceId);
+      return runtime.respondInteraction(request.params.id, request.params.interactionId, {
+        decision: input.decision,
+        answers: input.answers,
+        updatedInput: input.updatedInput,
+        reason: input.reason,
+      });
+    },
+  );
   app.get<{ Params: { id: string } }>('/sessions/:id/commands', async request => {
     const session = runtime.getSession(request.params.id);
     const input = workspaceCommandsQuery.strict().parse(request.query);
     const directory = await parseWorkspaceDirectory(session.cwd, input.deviceId, input.worktree);
-    return runtime.listCommands(directory, input.worktree ? null : session.id);
+    return runtime.listCommands(directory, input.worktree ? null : session.id, input.harness);
   });
   app.get<{ Params: { id: string } }>('/sessions/:id/workspace/worktrees', async request => {
     const session = runtime.getSession(request.params.id);
@@ -940,6 +1170,7 @@ export async function createServer(options: ServerOptions) {
       to: isoDateQuery.optional(),
       deviceId: deviceIdSchema.optional(),
       agentRole: usageAgentRoleSchema.optional(),
+      harness: agentHarnessIdSchema.optional(),
     }).strict().parse(request.query);
     if (query.from && query.to && query.from > query.to) throw new HttpError(400, 'from must be before to');
     return store.usageReport(query);
@@ -1252,31 +1483,43 @@ export async function createServer(options: ServerOptions) {
     title: z.string().trim().min(1).max(200).optional(),
     prompt: z.string().trim().min(1).max(1_000_000),
     clientId: identifier,
+    deviceId: deviceIdSchema.optional(),
     worktreeMode: z.enum(['create', 'reuse']).default('create'),
     baseRef: z.string().trim().min(1).max(500).optional(),
     branchName: z.string().trim().min(1).max(500).optional(),
     worktreePath: workspaceCwdSchema.optional(),
     reusePath: workspaceCwdSchema.optional(),
+    harness: agentHarnessIdSchema.optional(),
+    harnessConfig: z.record(z.string(), z.unknown()).nullable().optional(),
     model: modelSelectionSchema.nullable().optional(),
-    thinkingLevel: thinkingLevelSchema.optional(),
+    thinkingLevel: thinkingLevelInputSchema.optional(),
     projectId: z.string().max(1000).nullable().optional(),
   }).strict();
   app.post<{ Params: { id: string } }>('/sessions/:id/workers', async (request, reply) => {
     const input = spawnWorkerBody.parse(request.body);
+    assertMatchingDevice(input.deviceId);
     const created = await worktrees.spawnParallelWorker(request.params.id, input);
     return reply.code(201).send(created);
   });
   app.post<{ Params: { id: string } }>('/sessions/:id/workers/batch', async (request, reply) => {
-    const itemSchema = spawnWorkerBody.omit({ clientId: true });
+    const itemSchema = spawnWorkerBody.omit({ clientId: true, deviceId: true });
     const input = z.object({
       clientId: identifier,
+      deviceId: deviceIdSchema.optional(),
       workers: z.array(itemSchema).min(1).max(16),
     }).strict().parse(request.body);
-    const results = await Promise.all(input.workers.map(worker =>
-      worktrees.spawnParallelWorker(request.params.id, { ...worker, clientId: input.clientId })));
+    assertMatchingDevice(input.deviceId);
+    const results = await worktrees.spawnParallelWorkerBatch(
+      request.params.id,
+      input.workers.map(worker => ({ ...worker, clientId: input.clientId })),
+    );
     return reply.code(201).send({ workers: results });
   });
   app.post<{ Params: { id: string; workerId: string } }>('/sessions/:id/workers/:workerId/stop', async (request) => {
+    const input = z.object({
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body ?? {});
+    assertMatchingDevice(input.deviceId);
     const abortedTasks = await runtime.abortWorkerTasks(request.params.id, request.params.workerId);
     return { workerSessionId: request.params.workerId, abortedTasks };
   });
@@ -1284,7 +1527,9 @@ export async function createServer(options: ServerOptions) {
     const input = z.object({
       handoffToOrchestrator: z.boolean().optional(),
       clientId: identifier.optional(),
+      deviceId: deviceIdSchema.optional(),
     }).strict().parse(request.body ?? {});
+    assertMatchingDevice(input.deviceId);
     return worktrees.collectWorkerResult(request.params.id, request.params.workerId, input);
   });
 
@@ -1324,6 +1569,7 @@ export async function createServer(options: ServerOptions) {
   app.get('/custom/resources', async (request) => {
     const query = z.object({
       cwd: workspaceCwdSchema.optional(),
+      harness: customHarnessScopeSchema.optional(),
       deviceId: deviceIdSchema.optional(),
     }).strict().parse(request.query);
     return customResources.getSnapshot(query);
@@ -1355,6 +1601,8 @@ export async function createServer(options: ServerOptions) {
       description: z.string().max(2000).default(''),
       content: z.string().max(2 * 1024 * 1024).default(''),
       disableModelInvocation: z.boolean().optional(),
+      harness: customHarnessScopeSchema.optional(),
+      syncTargets: z.array(agentHarnessIdSchema).max(10).optional(),
       cwd: workspaceCwdSchema.optional(),
       deviceId: deviceIdSchema.optional(),
     }).strict().parse(request.body);
@@ -1368,10 +1616,26 @@ export async function createServer(options: ServerOptions) {
       sourceType: z.enum(['auto', 'local', 'git']).default('auto'),
       name: z.string().trim().min(1).max(120).optional(),
       subpath: z.string().trim().min(1).max(1000).optional(),
+      harness: customHarnessScopeSchema.optional(),
+      syncTargets: z.array(agentHarnessIdSchema).max(10).optional(),
       cwd: workspaceCwdSchema.optional(),
       deviceId: deviceIdSchema.optional(),
     }).strict().parse(request.body);
     return reply.code(201).send(await customResources.importSkill(input));
+  });
+
+  app.post('/custom/skills/sync', async (request) => {
+    const input = customPathQuery.extend({
+      targets: z.array(agentHarnessIdSchema).min(1).max(10),
+      scope: customResourceScopeSchema.optional(),
+    }).strict().parse(request.body);
+    return customResources.syncSkill({
+      filePath: input.path,
+      targets: input.targets,
+      scope: input.scope,
+      cwd: input.cwd,
+      deviceId: input.deviceId,
+    });
   });
 
   app.post('/custom/skills/update', async (request) => {
@@ -1453,12 +1717,30 @@ export async function createServer(options: ServerOptions) {
   app.post<{ Params: { name: string } }>('/custom/mcp/servers/:name/test', async (request) => {
     const input = z.object({
       scope: customResourceScopeSchema.optional(),
+      harness: agentHarnessIdSchema.optional(),
       cwd: workspaceCwdSchema.optional(),
       deviceId: deviceIdSchema.optional(),
     }).strict().parse(request.body ?? {});
     return customResources.testMcpServer({
       name: decodeURIComponent(request.params.name),
       scope: input.scope,
+      harness: input.harness,
+      cwd: input.cwd,
+      deviceId: input.deviceId,
+    });
+  });
+
+  app.post<{ Params: { name: string } }>('/custom/mcp/servers/:name/sync', async (request) => {
+    const input = z.object({
+      scope: customResourceScopeSchema.optional(),
+      targets: z.array(agentHarnessIdSchema).min(1).max(10),
+      cwd: workspaceCwdSchema.optional(),
+      deviceId: deviceIdSchema.optional(),
+    }).strict().parse(request.body);
+    return customResources.syncMcpServer({
+      name: decodeURIComponent(request.params.name),
+      scope: input.scope,
+      targets: input.targets,
       cwd: input.cwd,
       deviceId: input.deviceId,
     });
@@ -1695,8 +1977,10 @@ export async function createServer(options: ServerOptions) {
       branchName: z.string().max(500).optional(),
       worktreePath: workspaceCwdSchema.optional(),
       reusePath: workspaceCwdSchema.optional(),
+      harness: agentHarnessIdSchema.nullable().optional(),
+      harnessConfig: z.record(z.string(), z.unknown()).nullable().optional(),
       model: modelSelectionSchema.nullable().optional(),
-      thinkingLevel: thinkingLevelSchema.nullable().optional(),
+      thinkingLevel: thinkingLevelInputSchema.nullable().optional(),
       mode: z.enum(['default', 'plan', 'debug']).optional(),
       permission: z.enum(['full', 'workspace', 'read-only']).optional(),
       sendAsGoal: z.boolean().optional(),
@@ -1724,14 +2008,30 @@ export async function createServer(options: ServerOptions) {
   app.addHook('preClose', async () => {
     for (const close of streams) close();
     board.close();
-    await Promise.all([scheduler.close(), accounts.close(), terminals.close(), runtime.close(), githubSync.close()]);
+    await Promise.all([mcpHost.close(), scheduler.close(), accounts.close(), terminals.close(), runtime.close(), githubSync.close()]);
   });
   app.addHook('onClose', async () => {
     try { store.close(); }
     finally { release(); }
   });
-  runtime.start();
+  runtime.recoverOnBoot();
+  let queuedBootScheduled = false;
+  const scheduleBootQueuedTasks = () => {
+    if (queuedBootScheduled) return;
+    queuedBootScheduled = true;
+    runtime.scheduleQueuedTasks();
+  };
+  if (options.mcpBaseUrl) {
+    scheduleBootQueuedTasks();
+  } else {
+    app.addHook('onListen', async () => {
+      scheduleBootQueuedTasks();
+    });
+    app.addHook('onRequest', async () => {
+      scheduleBootQueuedTasks();
+    });
+  }
   githubSync.start();
   scheduler.start();
-  return { app, store, runtime, scheduler, worktrees, board, customResources, token, githubCredentials, githubClient, githubSync };
+  return { app, store, runtime, scheduler, worktrees, board, customResources, mcpHost, token, githubCredentials, githubClient, githubSync };
 }

@@ -298,11 +298,21 @@ export class WorkerClient {
       });
       return;
     }
-    try { process.kill(-this.child.pid, 'SIGKILL'); }
-    catch (cause) {
-      if ((cause as NodeJS.ErrnoException).code !== 'ESRCH') {
-        throw new WorkerExitError('Cannot terminate Pi process group', { cause });
+    try {
+      process.kill(-this.child.pid, 'SIGKILL');
+    } catch (cause) {
+      const code = (cause as NodeJS.ErrnoException).code;
+      if (code === 'ESRCH') return;
+      if (code === 'EPERM') {
+        try {
+          process.kill(this.child.pid, 'SIGKILL');
+          return;
+        } catch (pidCause) {
+          if ((pidCause as NodeJS.ErrnoException).code === 'ESRCH') return;
+        }
+        if (this.exited || this.child.exitCode !== null || this.child.signalCode !== null) return;
       }
+      throw new WorkerExitError('Cannot terminate Pi process group', { cause });
     }
   }
 

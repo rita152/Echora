@@ -5,6 +5,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { readStoredPrompt, type ConversationHistory } from './conversation.js';
 import {
   formatBoardGitHubSourceKey,
+  type AgentHarnessId,
   type BoardColumn,
   type BoardGitHubSource,
   type BoardItemRecord,
@@ -19,7 +20,6 @@ import {
   type ImageComment,
   type ImageSourceMetadata,
   type ModelSelection,
-  type PiThinkingLevel,
   type ScheduleRule,
   type ScheduledNotificationRecord,
   type ScheduledRunStatus,
@@ -35,9 +35,11 @@ import {
   type TaskStatus,
   type TaskSummary,
   type TerminalRecord,
+  type ThinkingLevel,
   type UsageAgentRole,
   type UsageClientBreakdown,
   type UsageDeviceBreakdown,
+  type UsageHarnessBreakdown,
   type UsageQuery,
   type UsageRecord,
   type UsageReport,
@@ -56,6 +58,7 @@ type Row = Record<string, unknown>;
 type FinishedTaskStatus = Exclude<TaskStatus, 'queued' | 'running'>;
 
 function sessionFromRow(row: Row): SessionRecord {
+  const harnessConfigRaw = row.harness_config_json as string | null | undefined;
   return {
     id: row.id as string,
     title: row.title as string,
@@ -68,6 +71,9 @@ function sessionFromRow(row: Row): SessionRecord {
     thinkingLevel: row.thinking_level as SessionRecord['thinkingLevel'],
     projectId: row.project_id as string | null,
     worktreeId: row.worktree_id as string | null,
+    harness: (row.harness as AgentHarnessId | undefined) ?? 'pi',
+    externalSessionId: (row.external_session_id as string | null | undefined) ?? null,
+    harnessConfig: harnessConfigRaw ? JSON.parse(harnessConfigRaw) as Record<string, unknown> : null,
     createdAt: row.created_at as string,
     updatedAt: row.updated_at as string,
   };
@@ -145,11 +151,17 @@ function extractMessageText(content: unknown): string | null {
 
 function searchableMessageText(data: unknown): string | null {
   if (typeof data !== 'object' || data === null) return null;
-  const message = (data as { message?: unknown }).message;
-  if (typeof message !== 'object' || message === null) return null;
-  const { role, content } = message as { role?: unknown; content?: unknown };
-  if (role !== 'user' && role !== 'assistant') return null;
-  return extractMessageText(content);
+  const record = data as { message?: unknown; role?: unknown; text?: unknown; content?: unknown };
+  if (typeof record.message === 'object' && record.message !== null) {
+    const { role, content } = record.message as { role?: unknown; content?: unknown };
+    if (role !== 'user' && role !== 'assistant') return null;
+    return extractMessageText(content);
+  }
+  if (record.role === 'user' || record.role === 'assistant') {
+    if (typeof record.text === 'string') return record.text;
+    if (record.content !== undefined) return extractMessageText(record.content);
+  }
+  return null;
 }
 
 function usageTotalsFromRow(row: Row): UsageTotalsWithRequests {
@@ -351,7 +363,8 @@ function scheduledTaskFromRow(row: Row): ScheduledTaskRecord {
     workspaceMode: row.workspace_mode as 'local' | 'worktree',
     worktreeBaseRef: row.worktree_base_ref as string | null,
     model: row.model === null ? null : JSON.parse(row.model as string) as ModelSelection,
-    thinkingLevel: row.thinking_level as PiThinkingLevel | null,
+    thinkingLevel: row.thinking_level as ThinkingLevel | null,
+    harness: (row.harness as AgentHarnessId | null | undefined) ?? null,
     prompt: row.prompt as string,
     rule: JSON.parse(row.rule_json as string) as ScheduleRule,
     naturalLanguage: row.natural_language as string | null,
@@ -480,7 +493,7 @@ export class Store {
       this.db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()!.user_version);
       if (version === 0) this.createSchema();
-      else if (version < 1 || version > 14) {
+      else if (version < 1 || version > 15) {
         throw new Error(`Unsupported database schema version: ${version}`);
       }
       if (version < 2) this.migrateDesktopSchema();
@@ -496,6 +509,7 @@ export class Store {
       if (version < 12) this.migrateUsageAttribution();
       if (version < 13) this.migrateBoardSchema();
       if (version < 14) this.migrateBoardGitHubSource();
+      if (version < 15) this.migrateMultiHarness();
       this.db.function('has_visible_text', { deterministic: true },
         value => typeof value === 'string' && /\S/.test(value) ? 1 : 0);
     } catch (error) {
@@ -682,6 +696,151 @@ export class Store {
       }
       this.db.exec('PRAGMA user_version = 14;');
     });
+  }
+
+  private migrateMultiHarness(): void {
+    const hasSessions = this.hasTable('sessions');
+    const hasScheduledTasks = this.hasTable('scheduled_tasks');
+    const hasUsage = this.hasTable('usage');
+    const needsRebuild = hasSessions || hasScheduledTasks;
+
+    if (needsRebuild) {
+      this.db.exec('PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON;');
+    }
+    try {
+      this.transaction(() => {
+        if (hasSessions) {
+          const cols = this.tableColumns('sessions');
+          const harnessExpr = cols.has('harness')
+            ? "COALESCE(NULLIF(trim(harness), ''), 'pi')"
+            : "'pi'";
+          const externalIdExpr = cols.has('external_session_id') ? 'external_session_id' : 'NULL';
+          const harnessConfigExpr = cols.has('harness_config_json') ? 'harness_config_json' : 'NULL';
+          this.db.exec(`
+            CREATE TABLE sessions_v15 (
+              id TEXT PRIMARY KEY,
+              cwd TEXT NOT NULL,
+              session_file TEXT,
+              model TEXT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              title TEXT NOT NULL DEFAULT '新会话',
+              kind TEXT NOT NULL DEFAULT 'orchestrator' CHECK(kind IN ('orchestrator', 'side_chat', 'worker')),
+              parent_session_id TEXT REFERENCES sessions(id),
+              model_override TEXT,
+              thinking_level TEXT CHECK(thinking_level IS NULL OR length(trim(thinking_level)) > 0),
+              model_change_pending INTEGER NOT NULL DEFAULT 0,
+              project_id TEXT,
+              worktree_id TEXT REFERENCES worktrees(id) ON DELETE SET NULL,
+              harness TEXT NOT NULL DEFAULT 'pi' CHECK(harness IN ('pi', 'codex', 'claude-code', 'antigravity')),
+              external_session_id TEXT,
+              harness_config_json TEXT
+            ) STRICT;
+            INSERT INTO sessions_v15 (
+              id, cwd, session_file, model, created_at, updated_at,
+              title, kind, parent_session_id, model_override, thinking_level, model_change_pending,
+              project_id, worktree_id, harness, external_session_id, harness_config_json
+            )
+            SELECT
+              id, cwd, session_file, model, created_at, updated_at,
+              title, kind, parent_session_id, model_override, thinking_level, model_change_pending,
+              project_id, worktree_id, ${harnessExpr}, ${externalIdExpr}, ${harnessConfigExpr}
+            FROM sessions;
+            DROP TABLE sessions;
+            ALTER TABLE sessions_v15 RENAME TO sessions;
+            CREATE INDEX IF NOT EXISTS sessions_project ON sessions(project_id);
+            CREATE INDEX IF NOT EXISTS sessions_worktree ON sessions(worktree_id);
+            CREATE INDEX IF NOT EXISTS sessions_harness ON sessions(harness);
+          `);
+        }
+
+        if (hasScheduledTasks) {
+          const cols = this.tableColumns('scheduled_tasks');
+          const harnessExpr = cols.has('harness')
+            ? "COALESCE(NULLIF(trim(harness), ''), 'pi')"
+            : "'pi'";
+          this.db.exec(`
+            CREATE TABLE scheduled_tasks_v15 (
+              id TEXT PRIMARY KEY,
+              title TEXT NOT NULL,
+              mode TEXT NOT NULL CHECK(mode IN ('trigger', 'new_session')),
+              source TEXT NOT NULL CHECK(source IN ('user', 'agent')),
+              created_by_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+              client_id TEXT NOT NULL,
+              session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+              project_id TEXT,
+              project_name TEXT,
+              initial_context TEXT,
+              device_id TEXT NOT NULL,
+              device_name TEXT NOT NULL,
+              cwd TEXT,
+              workspace_mode TEXT NOT NULL DEFAULT 'local' CHECK(workspace_mode IN ('local', 'worktree')),
+              worktree_base_ref TEXT,
+              model TEXT,
+              thinking_level TEXT CHECK(thinking_level IS NULL OR length(trim(thinking_level)) > 0),
+              harness TEXT CHECK(harness IS NULL OR harness IN ('pi', 'codex', 'claude-code', 'antigravity')),
+              prompt TEXT NOT NULL,
+              rule_json TEXT NOT NULL,
+              natural_language TEXT,
+              timezone TEXT NOT NULL,
+              status TEXT NOT NULL CHECK(status IN ('active', 'paused', 'completed', 'error')),
+              next_run_at TEXT,
+              last_run_at TEXT,
+              last_run_status TEXT CHECK(last_run_status IS NULL OR last_run_status IN ('running', 'completed', 'failed', 'aborted', 'interrupted')),
+              last_run_id TEXT,
+              last_session_id TEXT,
+              last_error TEXT,
+              run_count INTEGER NOT NULL DEFAULT 0,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+            ) STRICT;
+            INSERT INTO scheduled_tasks_v15 (
+              id, title, mode, source, created_by_session_id, client_id,
+              session_id, project_id, project_name, initial_context,
+              device_id, device_name, cwd, workspace_mode, worktree_base_ref,
+              model, thinking_level, harness, prompt, rule_json, natural_language, timezone,
+              status, next_run_at, last_run_at, last_run_status, last_run_id,
+              last_session_id, last_error, run_count, created_at, updated_at
+            )
+            SELECT
+              id, title, mode, source, created_by_session_id, client_id,
+              session_id, project_id, project_name, initial_context,
+              device_id, device_name, cwd, workspace_mode, worktree_base_ref,
+              model, thinking_level, ${harnessExpr}, prompt, rule_json, natural_language, timezone,
+              status, next_run_at, last_run_at, last_run_status, last_run_id,
+              last_session_id, last_error, run_count, created_at, updated_at
+            FROM scheduled_tasks;
+            DROP TABLE scheduled_tasks;
+            ALTER TABLE scheduled_tasks_v15 RENAME TO scheduled_tasks;
+            CREATE INDEX IF NOT EXISTS scheduled_tasks_status_next ON scheduled_tasks(status, next_run_at);
+            CREATE INDEX IF NOT EXISTS scheduled_tasks_session ON scheduled_tasks(session_id);
+          `);
+        }
+
+        if (hasUsage) {
+          const usageCols = this.tableColumns('usage');
+          if (!usageCols.has('harness')) {
+            this.db.exec(`
+              ALTER TABLE usage ADD COLUMN harness TEXT NOT NULL DEFAULT 'pi'
+                CHECK(harness IN ('pi', 'codex', 'claude-code', 'antigravity'));
+            `);
+          }
+          if (hasSessions) {
+            this.db.exec(`
+              UPDATE usage
+              SET harness = COALESCE((SELECT s.harness FROM sessions s WHERE s.id = usage.session_id), 'pi');
+            `);
+          }
+          this.db.exec('CREATE INDEX IF NOT EXISTS usage_harness_time ON usage(harness, created_at);');
+        }
+
+        this.db.exec('PRAGMA user_version = 15;');
+      });
+    } finally {
+      if (needsRebuild) {
+        this.db.exec('PRAGMA legacy_alter_table = OFF; PRAGMA foreign_keys = ON;');
+      }
+    }
   }
 
   private migrateUsageAttribution(): void {
@@ -991,7 +1150,7 @@ export class Store {
           normalizeSearchText(row.text as string));
       }
       const events = this.hasTable('events')
-        ? this.db.prepare('SELECT id, session_id, data FROM events WHERE type = ?').all('pi.message_end')
+        ? this.db.prepare("SELECT id, session_id, data FROM events WHERE type IN ('pi.message_end', 'agent.message_end')").all()
         : [];
       for (const row of events) {
         const text = searchableMessageText(JSON.parse(row.data as string) as unknown);
@@ -1114,15 +1273,31 @@ export class Store {
   createSession(record: SessionRecord): SessionRecord {
     const projectId = record.projectId ?? null;
     const worktreeId = record.worktreeId ?? null;
+    const harness: AgentHarnessId = record.harness ?? 'pi';
+    const externalSessionId = record.externalSessionId ?? null;
+    const harnessConfig = record.harnessConfig ?? null;
     this.db.prepare(`INSERT INTO sessions
-      (id, cwd, session_file, model, model_override, thinking_level, project_id, worktree_id, created_at, updated_at, title, kind, parent_session_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(record.id, record.cwd, record.sessionFile,
+      (id, cwd, session_file, model, model_override, thinking_level, project_id, worktree_id, harness, external_session_id, harness_config_json, created_at, updated_at, title, kind, parent_session_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(
+        record.id,
+        record.cwd,
+        record.sessionFile,
         record.model === null ? null : JSON.stringify(record.model),
         record.modelOverride === null ? null : JSON.stringify(record.modelOverride),
-        record.thinkingLevel, projectId, worktreeId, record.createdAt, record.updatedAt, record.title, record.kind,
-        record.parentSessionId);
-    return { ...record, projectId, worktreeId };
+        record.thinkingLevel,
+        projectId,
+        worktreeId,
+        harness,
+        externalSessionId,
+        harnessConfig === null ? null : JSON.stringify(harnessConfig),
+        record.createdAt,
+        record.updatedAt,
+        record.title,
+        record.kind,
+        record.parentSessionId,
+      );
+    return { ...record, projectId, worktreeId, harness, externalSessionId, harnessConfig };
   }
 
   getSession(id: string): SessionRecord | undefined {
@@ -1286,21 +1461,50 @@ export class Store {
 
   updateSessionRuntime(
     id: string,
-    sessionFile: string,
+    sessionFile: string | null,
     model: ModelSelection | null,
     thinkingLevel: SessionRecord['thinkingLevel'],
+    externalSessionId?: string | null,
   ): void {
+    const updateExternal = externalSessionId !== undefined;
     const result = this.db.prepare(`UPDATE sessions
-      SET session_file = ?, model = CASE WHEN model_change_pending = 0 THEN ? ELSE model END,
-        thinking_level = CASE WHEN model_change_pending = 0 THEN ? ELSE thinking_level END, updated_at = ?
+      SET session_file = ?,
+        external_session_id = CASE WHEN ? THEN ? ELSE external_session_id END,
+        model = CASE WHEN model_change_pending = 0 THEN ? ELSE model END,
+        thinking_level = CASE WHEN model_change_pending = 0 THEN ? ELSE thinking_level END,
+        updated_at = ?
       WHERE id = ?`)
       .run(
         sessionFile,
+        updateExternal ? 1 : 0,
+        externalSessionId ?? null,
         model === null ? null : JSON.stringify(model),
         thinkingLevel,
         new Date().toISOString(),
         id,
       );
+    if (result.changes !== 1) throw new Error(`Session does not exist: ${id}`);
+  }
+
+  updateSessionExternalId(id: string, externalSessionId: string | null): void {
+    const result = this.db.prepare('UPDATE sessions SET external_session_id = ?, updated_at = ? WHERE id = ?')
+      .run(externalSessionId, new Date().toISOString(), id);
+    if (result.changes !== 1) throw new Error(`Session does not exist: ${id}`);
+  }
+
+  updateSessionExternalIdAndHarnessConfig(
+    id: string,
+    externalSessionId: string | null,
+    harnessConfig: Record<string, unknown> | null,
+  ): void {
+    const result = this.db.prepare(
+      'UPDATE sessions SET external_session_id = ?, harness_config_json = ?, updated_at = ? WHERE id = ?',
+    ).run(
+      externalSessionId,
+      harnessConfig === null ? null : JSON.stringify(harnessConfig),
+      new Date().toISOString(),
+      id,
+    );
     if (result.changes !== 1) throw new Error(`Session does not exist: ${id}`);
   }
 
@@ -1409,7 +1613,9 @@ export class Store {
       (session_id, task_id, type, data, created_at) VALUES (?, ?, ?, ?, ?)`)
       .run(sessionId, taskId, type, json, createdAt);
     const id = Number(result.lastInsertRowid);
-    const searchable = type === 'pi.message_end' ? searchableMessageText(data) : null;
+    const searchable = type === 'pi.message_end' || type === 'agent.message_end'
+      ? searchableMessageText(data)
+      : null;
     if (searchable !== null) this.indexSearchDocument(sessionId, 'event', String(id), searchable);
     return { id, sessionId, taskId, type, data, createdAt };
   }
@@ -1417,6 +1623,13 @@ export class Store {
   listEvents(sessionId: string, afterId: number, limit = 500): EventRecord[] {
     return this.db.prepare('SELECT * FROM events WHERE session_id = ? AND id > ? ORDER BY id LIMIT ?')
       .all(sessionId, afterId, limit).map(eventFromRow);
+  }
+
+  latestMessageEvents(sessionId: string, limit = 50): EventRecord[] {
+    return this.db.prepare(`SELECT * FROM events
+      WHERE session_id = ? AND type IN ('pi.message_end', 'agent.message_end')
+      ORDER BY id DESC LIMIT ?`)
+      .all(sessionId, limit).map(eventFromRow).reverse();
   }
 
   getConversationCheckpoint(sessionId: string): ConversationHistory | undefined {
@@ -1463,7 +1676,7 @@ export class Store {
     const events: EventRecord[] = [];
     for (let index = 0; index < headers.length;) {
       const first = headers[index]!;
-      if (first.type !== 'pi.message_update') {
+      if (first.type !== 'pi.message_update' && first.type !== 'agent.message_update') {
         events.push(eventFromRow(read.get(first.id)!));
         index++;
         continue;
@@ -1472,6 +1685,172 @@ export class Store {
       while (headers[end]?.type === first.type && headers[end]?.task_id === first.task_id) end++;
       if (end - index <= 3) {
         for (; index < end; index++) events.push(eventFromRow(read.get(headers[index]!.id)!));
+        continue;
+      }
+      if (first.type === 'agent.message_update') {
+        const runRows = headers.slice(index, end).map(h => eventFromRow(read.get(h.id)!));
+        index = end;
+        const subRuns: EventRecord[][] = [];
+        for (const row of runRows) {
+          const data = typeof row.data === 'object' && row.data !== null ? row.data as Record<string, unknown> : {};
+          const role = typeof data.role === 'string'
+            ? data.role
+            : (typeof data.message === 'object' && data.message !== null
+              ? (data.message as { role?: unknown }).role
+              : 'assistant');
+          if (role !== 'assistant') continue;
+          const messageId = typeof data.messageId === 'string' ? data.messageId : undefined;
+          const currentGroup = subRuns.at(-1);
+          const currentMsgId = currentGroup?.[0] && typeof currentGroup[0].data === 'object' && currentGroup[0].data !== null
+            ? (currentGroup[0].data as { messageId?: unknown }).messageId as string | undefined
+            : undefined;
+          if (!currentGroup || (messageId && currentMsgId && messageId !== currentMsgId)) {
+            subRuns.push([row]);
+          } else {
+            currentGroup.push(row);
+          }
+        }
+        for (const subRun of subRuns) {
+          if (subRun.length <= 3) {
+            events.push(...subRun);
+            continue;
+          }
+          let accText = '';
+          let accThinking = '';
+          let hasDeltaOnly = false;
+          let hasCumulativeText = false;
+          let cumulativeThinking = false;
+          let firstVisibleIndex = -1;
+          const prefixText: string[] = [];
+          const prefixThinking: string[] = [];
+          const prefixCumulativeThinking: boolean[] = [];
+          for (let i = 0; i < subRun.length; i++) {
+            const d = (typeof subRun[i]!.data === 'object' && subRun[i]!.data !== null
+              ? subRun[i]!.data
+              : {}) as Record<string, unknown>;
+            if (typeof d.text === 'string') {
+              accText = d.text;
+              hasCumulativeText = true;
+            } else if (typeof d.message === 'object' && d.message !== null) {
+              accText = extractMessageText((d.message as { content?: unknown }).content) ?? accText;
+              hasCumulativeText = true;
+            } else if (typeof d.textDelta === 'string') {
+              accText += d.textDelta;
+              hasDeltaOnly = true;
+            } else if (typeof d.delta === 'string') {
+              accText += d.delta;
+              hasDeltaOnly = true;
+            }
+            if (typeof d.thinking === 'string') {
+              accThinking = d.thinking;
+              cumulativeThinking = true;
+            } else if (typeof d.thinkingDelta === 'string') {
+              accThinking += d.thinkingDelta;
+              hasDeltaOnly = true;
+            }
+            prefixText.push(accText);
+            prefixThinking.push(accThinking);
+            prefixCumulativeThinking.push(cumulativeThinking);
+            if (firstVisibleIndex < 0 && i > 0 && i < subRun.length - 1 && /\S/.test(accText)) {
+              firstVisibleIndex = i;
+            }
+          }
+          const opening = subRun[0]!;
+          const closing = subRun[subRun.length - 1]!;
+          if (!hasDeltaOnly) {
+            events.push(opening);
+            if (firstVisibleIndex > 0) events.push(subRun[firstVisibleIndex]!);
+            events.push(closing);
+          } else if (hasCumulativeText) {
+            const withCumulative = (
+              raw: unknown,
+              text: string,
+              thinking: string,
+              useCumulativeThinking: boolean,
+            ): Record<string, unknown> => {
+              const base = typeof raw === 'object' && raw !== null ? { ...(raw as Record<string, unknown>) } : {};
+              delete base.delta;
+              delete base.textDelta;
+              delete base.thinkingDelta;
+              base.text = text;
+              if (thinking || useCumulativeThinking) base.thinking = thinking;
+              else delete base.thinking;
+              return base;
+            };
+            events.push(opening);
+            if (firstVisibleIndex > 0) {
+              const mid = subRun[firstVisibleIndex]!;
+              events.push({
+                ...mid,
+                data: withCumulative(
+                  mid.data,
+                  prefixText[firstVisibleIndex]!,
+                  prefixThinking[firstVisibleIndex]!,
+                  prefixCumulativeThinking[firstVisibleIndex]!,
+                ),
+              });
+            }
+            events.push({
+              ...closing,
+              data: withCumulative(closing.data, accText, accThinking, cumulativeThinking),
+            });
+          } else {
+            // Pure delta-only run: preserve deltas without introducing cumulative `text`
+            // so runs spanning a 1024-event batch boundary never overwrite earlier batches.
+            // If cumulative `thinking` was emitted, preserve the latest cumulative `thinking`
+            // so resets/overrides are not dropped by monotonic delta slicing.
+            const withDeltaSlice = (
+              raw: unknown,
+              textDelta: string,
+              thinkingSlice: { mode: 'cumulative'; value: string } | { mode: 'delta'; value: string },
+            ): Record<string, unknown> => {
+              const base = typeof raw === 'object' && raw !== null ? { ...(raw as Record<string, unknown>) } : {};
+              delete base.delta;
+              delete base.textDelta;
+              delete base.thinkingDelta;
+              delete base.text;
+              delete base.thinking;
+              if (textDelta) base.textDelta = textDelta;
+              if (thinkingSlice.mode === 'cumulative') {
+                base.thinking = thinkingSlice.value;
+              } else if (thinkingSlice.value) {
+                base.thinkingDelta = thinkingSlice.value;
+              }
+              return base;
+            };
+            events.push(opening);
+            let emittedTextLen = prefixText[0]!.length;
+            let emittedThinkingLen = prefixCumulativeThinking[0] ? 0 : prefixThinking[0]!.length;
+            if (firstVisibleIndex > 0) {
+              const mid = subRun[firstVisibleIndex]!;
+              const midText = prefixText[firstVisibleIndex]!;
+              const midThinking = prefixThinking[firstVisibleIndex]!;
+              const midCumulativeThinking = prefixCumulativeThinking[firstVisibleIndex]!;
+              events.push({
+                ...mid,
+                data: withDeltaSlice(
+                  mid.data,
+                  midText.slice(emittedTextLen),
+                  midCumulativeThinking
+                    ? { mode: 'cumulative', value: midThinking }
+                    : { mode: 'delta', value: midThinking.slice(emittedThinkingLen) },
+                ),
+              });
+              emittedTextLen = midText.length;
+              emittedThinkingLen = midCumulativeThinking ? 0 : midThinking.length;
+            }
+            events.push({
+              ...closing,
+              data: withDeltaSlice(
+                closing.data,
+                accText.slice(emittedTextLen),
+                cumulativeThinking
+                  ? { mode: 'cumulative', value: accThinking }
+                  : { mode: 'delta', value: accThinking.slice(emittedThinkingLen) },
+              ),
+            });
+          }
+        }
         continue;
       }
       const last = headers[end - 1]!;
@@ -1495,19 +1874,33 @@ export class Store {
   }
 
   hasSessionHistory(sessionId: string): boolean {
-    // message_end precedes the SDK's JSONL append. Only a checked file or
-    // replayed usage proves that this session previously held persisted history.
-    return this.db.prepare(`SELECT 1 FROM events WHERE session_id = ? AND type = 'pi.history_persisted'
-      UNION ALL SELECT 1 FROM usage WHERE session_id = ? LIMIT 1`).get(sessionId, sessionId) !== undefined;
+    // pi.message_end precedes the SDK's JSONL append. Only a persisted history
+    // event, non-Pi agent message/external ID, or replayed usage proves history.
+    return this.db.prepare(`SELECT 1 FROM events
+      WHERE session_id = ? AND type IN ('pi.history_persisted', 'agent.history_persisted', 'agent.message_end')
+      UNION ALL SELECT 1 FROM sessions WHERE id = ? AND external_session_id IS NOT NULL
+      UNION ALL SELECT 1 FROM usage WHERE session_id = ?
+      LIMIT 1`).get(sessionId, sessionId, sessionId) !== undefined;
   }
 
   hasUsageEvent(sessionId: string, requestId: string): boolean {
+    const unprefixed = requestId.startsWith(`${sessionId}:`) ? requestId.slice(sessionId.length + 1) : requestId;
+    const prefixed = `${sessionId}:${unprefixed}`;
     return this.db.prepare(`SELECT 1 FROM events WHERE session_id = ? AND type = 'usage.recorded'
-      AND json_extract(data, '$.requestId') = ? LIMIT 1`).get(sessionId, requestId) !== undefined;
+      AND json_extract(data, '$.requestId') IN (?, ?) LIMIT 1`).get(sessionId, unprefixed, prefixed) !== undefined;
+  }
+
+  hasInteractionEvent(sessionId: string, interactionId: string): boolean {
+    return this.db.prepare(`SELECT 1 FROM events
+      WHERE session_id = ?
+        AND type IN ('agent.interaction_requested', 'agent.interaction_resolved')
+        AND json_extract(data, '$.interactionId') = ?
+      LIMIT 1`).get(sessionId, interactionId) !== undefined;
   }
 
   insertUsage(record: UsageRecord): boolean {
     const session = this.getSession(record.sessionId);
+    const harness: AgentHarnessId = record.harness ?? session?.harness ?? 'pi';
     const scheduleId = record.scheduleId !== undefined
       ? record.scheduleId
       : this.getTaskScheduleId(record.taskId);
@@ -1522,8 +1915,8 @@ export class Store {
     const result = this.db.prepare(`INSERT INTO usage
       (request_id, session_id, task_id, client_id, provider, model, input, output,
        cache_read, cache_write, total_tokens, cost, created_at,
-       device_id, device_name, agent_role, root_session_id, schedule_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING`)
+       harness, device_id, device_name, agent_role, root_session_id, schedule_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING`)
       .run(
         record.requestId,
         record.sessionId,
@@ -1538,6 +1931,7 @@ export class Store {
         record.totalTokens,
         record.cost,
         record.createdAt,
+        harness,
         deviceId,
         deviceName,
         agentRole,
@@ -1577,6 +1971,7 @@ export class Store {
     if (query.to !== undefined) { conditions.push('u.created_at <= ?'); params.push(query.to); }
     if (query.deviceId !== undefined) { conditions.push('u.device_id = ?'); params.push(query.deviceId); }
     if (query.agentRole !== undefined) { conditions.push('u.agent_role = ?'); params.push(query.agentRole); }
+    if (query.harness !== undefined) { conditions.push('u.harness = ?'); params.push(query.harness); }
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 
     const totalsRow = this.db.prepare(`SELECT COUNT(*) AS requests,
@@ -1598,6 +1993,16 @@ export class Store {
       ORDER BY totalTokens DESC, u.provider, u.model`).all(...params).map((row) => ({
       provider: row.provider as string,
       model: row.model as string,
+      ...usageTotalsFromRow(row),
+    }));
+
+    const byHarness: UsageHarnessBreakdown[] = this.db.prepare(`SELECT u.harness AS harness, COUNT(*) AS requests,
+      SUM(u.input) AS input, SUM(u.output) AS output, SUM(u.cache_read) AS cacheRead,
+      SUM(u.cache_write) AS cacheWrite, SUM(u.total_tokens) AS totalTokens, SUM(u.cost) AS cost
+      FROM usage u ${whereClause}
+      GROUP BY u.harness
+      ORDER BY totalTokens DESC, u.harness ASC`).all(...params).map((row) => ({
+      harness: (row.harness as AgentHarnessId | undefined) ?? 'pi',
       ...usageTotalsFromRow(row),
     }));
 
@@ -1686,6 +2091,7 @@ export class Store {
     return {
       totals,
       byModel,
+      byHarness,
       byRole,
       byDevice,
       byClient,
@@ -2076,14 +2482,15 @@ export class Store {
   }
 
   createScheduledTask(record: ScheduledTaskRecord): ScheduledTaskRecord {
+    const harness = record.harness ?? null;
     this.db.prepare(`INSERT INTO scheduled_tasks (
       id, title, mode, source, created_by_session_id, client_id,
       session_id, project_id, project_name, initial_context,
       device_id, device_name, cwd, workspace_mode, worktree_base_ref,
-      model, thinking_level, prompt, rule_json, natural_language, timezone,
+      model, thinking_level, harness, prompt, rule_json, natural_language, timezone,
       status, next_run_at, last_run_at, last_run_status, last_run_id, last_session_id,
       last_error, run_count, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       record.id,
       record.title,
       record.mode,
@@ -2101,6 +2508,7 @@ export class Store {
       record.worktreeBaseRef,
       record.model === null ? null : JSON.stringify(record.model),
       record.thinkingLevel,
+      harness,
       record.prompt,
       JSON.stringify(record.rule),
       record.naturalLanguage,
@@ -2116,7 +2524,7 @@ export class Store {
       record.createdAt,
       record.updatedAt,
     );
-    return record;
+    return { ...record, harness };
   }
 
   getScheduledTask(id: string): ScheduledTaskRecord | undefined {
@@ -2147,11 +2555,12 @@ export class Store {
   }
 
   updateScheduledTask(record: ScheduledTaskRecord): ScheduledTaskRecord {
+    const harness = record.harness ?? null;
     const result = this.db.prepare(`UPDATE scheduled_tasks SET
       title = ?, mode = ?, source = ?, created_by_session_id = ?, client_id = ?,
       session_id = ?, project_id = ?, project_name = ?, initial_context = ?,
       device_id = ?, device_name = ?, cwd = ?, workspace_mode = ?, worktree_base_ref = ?,
-      model = ?, thinking_level = ?, prompt = ?, rule_json = ?, natural_language = ?, timezone = ?,
+      model = ?, thinking_level = ?, harness = ?, prompt = ?, rule_json = ?, natural_language = ?, timezone = ?,
       status = ?, next_run_at = ?, last_run_at = ?, last_run_status = ?, last_run_id = ?,
       last_session_id = ?, last_error = ?, run_count = ?, updated_at = ?
       WHERE id = ?`).run(
@@ -2171,6 +2580,7 @@ export class Store {
       record.worktreeBaseRef,
       record.model === null ? null : JSON.stringify(record.model),
       record.thinkingLevel,
+      harness,
       record.prompt,
       JSON.stringify(record.rule),
       record.naturalLanguage,
@@ -2187,7 +2597,7 @@ export class Store {
       record.id,
     );
     if (result.changes !== 1) throw new Error(`Scheduled task does not exist: ${record.id}`);
-    return record;
+    return { ...record, harness };
   }
 
   deleteScheduledTask(id: string): boolean {
@@ -2308,12 +2718,24 @@ export class Store {
 
   latestAssistantSummaryForTask(sessionId: string, taskId: string): string | null {
     const row = this.db.prepare(`SELECT data FROM events
-      WHERE session_id = ? AND task_id = ? AND type = 'pi.message_end'
+      WHERE session_id = ? AND task_id = ? AND type IN ('pi.message_end', 'agent.message_end')
       ORDER BY id DESC LIMIT 1`).get(sessionId, taskId);
     if (!row) return null;
-    const parsed = JSON.parse(row.data as string) as { message?: { role?: string; content?: unknown } };
-    if (parsed.message?.role !== 'assistant') return null;
-    const text = extractMessageText(parsed.message.content) ?? '';
+    const parsed = JSON.parse(row.data as string) as {
+      message?: { role?: string; content?: unknown };
+      role?: string;
+      text?: unknown;
+      content?: unknown;
+    };
+    let text: string | null = null;
+    if (parsed.message?.role === 'assistant') {
+      text = extractMessageText(parsed.message.content);
+    } else if (parsed.role === 'assistant') {
+      text = typeof parsed.text === 'string'
+        ? parsed.text
+        : (parsed.content !== undefined ? extractMessageText(parsed.content) : null);
+    }
+    if (!text) return null;
     const trimmed = text.trim().replace(/\s+/g, ' ');
     if (!trimmed) return null;
     return trimmed.length <= 240 ? trimmed : `${trimmed.slice(0, 239)}…`;

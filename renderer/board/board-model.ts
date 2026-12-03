@@ -1,7 +1,9 @@
 import type {
+  AgentHarnessId,
   BoardAttentionReason,
   BoardColumn,
   BoardItemSnapshot,
+  DesktopBridge,
   TaskSummary,
   WorktreeSummary,
 } from '../../desktop/contracts.js';
@@ -253,6 +255,8 @@ export function projectTaskQueueColumns(
         projectName,
         item.worktree?.branch ?? '',
         item.session?.title ?? '',
+        item.session?.harness ?? '',
+        item.draftConfig?.harness ?? '',
         gh ? `#${gh.number}` : '',
         gh ? `${gh.kind === 'pull_request' ? 'pr' : 'issue'} #${gh.number}` : '',
         gh?.repoLabel ?? '',
@@ -362,4 +366,47 @@ export function latestTaskBySession(tasks: readonly TaskSummary[]): Map<string, 
     }
   }
   return map;
+}
+
+export function resolveItemHarness(
+  item: Pick<BoardItemSnapshot, 'session' | 'draftConfig'>,
+): AgentHarnessId | null {
+  return item.session?.harness ?? item.draftConfig?.harness ?? null;
+}
+
+export type BoardDispatchPayload = Parameters<DesktopBridge['dispatchBoardItem']>[1];
+
+export function buildBoardDispatchPayload(
+  item: Pick<BoardItemSnapshot, 'title' | 'notes' | 'draftConfig'> & Partial<Pick<BoardItemSnapshot, 'githubSource' | 'githubLink'>>,
+  options: {
+    clientId: string;
+    cwd?: string;
+    projectId?: string | null;
+    hasGitHubRef?: boolean;
+  },
+): BoardDispatchPayload {
+  const draft = item.draftConfig ?? null;
+  const explicitPrompt = draft?.prompt?.trim() || item.notes.trim();
+  const hasGitHubRef = options.hasGitHubRef ?? Boolean(item.githubSource || item.githubLink);
+  const environment = draft?.environment ?? 'local';
+  const deviceId = draft?.deviceId ?? 'local';
+  return {
+    clientId: options.clientId,
+    title: item.title,
+    ...(options.cwd ? { cwd: options.cwd } : {}),
+    projectId: options.projectId,
+    ...(explicitPrompt ? { prompt: explicitPrompt } : hasGitHubRef ? {} : { prompt: item.title }),
+    environment,
+    deviceId,
+    ...(draft?.harness !== undefined && draft.harness !== null ? { harness: draft.harness } : {}),
+    ...(draft?.model !== undefined ? { model: draft.model } : {}),
+    ...(draft?.thinkingLevel !== undefined ? { thinkingLevel: draft.thinkingLevel } : {}),
+    ...(draft?.worktreeMode ? { worktreeMode: draft.worktreeMode } : {}),
+    ...(draft?.baseRef ? { baseRef: draft.baseRef } : {}),
+    ...(draft?.branchName ? { branchName: draft.branchName } : {}),
+    ...(draft?.worktreePath ? { worktreePath: draft.worktreePath } : {}),
+    ...(draft?.reusePath ? { reusePath: draft.reusePath } : {}),
+    ...(draft?.mode ? { mode: draft.mode } : {}),
+    ...(draft?.permission ? { permission: draft.permission } : {}),
+  };
 }

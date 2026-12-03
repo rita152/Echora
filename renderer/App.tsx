@@ -18,13 +18,24 @@ import type {
   WorktreeSummary,
 } from '../desktop/contracts.js';
 import type {
+  AgentHarnessId,
+  HarnessDescriptor,
   ScheduledNotificationRecord,
   ScheduledTaskRecord,
   SessionRecord,
   TaskSummary,
+  ThinkingLevel,
 } from '../src/domain.js';
 import { Composer } from './Composer';
-import { ComposerModels, type ComposerModelPreference } from './composer-model';
+import { ComposerModels, useModelCatalog, type ComposerModelPreference } from './composer-model';
+import {
+  DEFAULT_DRAFT_HARNESS,
+  HARNESS_ORDER,
+  harnessDisplayName,
+  isAgentHarnessId,
+  resolveModelEfforts,
+  sortHarnessDescriptors,
+} from './harness-ui-model';
 import { composerDrafts } from './composer-drafts';
 import { Conversation } from './Conversation';
 import {
@@ -141,6 +152,15 @@ export function App() {
   const [draftWorktree, setDraftWorktree] = useState(false);
   const [draftWorktreeConfig, setDraftWorktreeConfig] = useState<HomeWorktreeDraft>(defaultHomeWorktreeDraft);
   const [draftDeviceId, setDraftDeviceId] = useState<string>('local');
+  const [draftHarness, setDraftHarness] = useState<AgentHarnessId>(() => {
+    const saved = localStorage.getItem('echora.draftHarness');
+    return isAgentHarnessId(saved) ? saved : DEFAULT_DRAFT_HARNESS;
+  });
+  const handleSelectDraftHarness = useCallback((next: AgentHarnessId) => {
+    setDraftHarness(next);
+    localStorage.setItem('echora.draftHarness', next);
+  }, []);
+  const [harnesses, setHarnesses] = useState<HarnessDescriptor[]>([]);
   const [devices, setDevices] = useState<RemoteDeviceSummary[]>([]);
   const [draftProjectWorktrees, setDraftProjectWorktrees] = useState<WorktreeSummary[]>([]);
   const [draftGitRefs, setDraftGitRefs] = useState<WorktreeRefsSnapshot | null>(null);
@@ -150,6 +170,13 @@ export function App() {
   const [createProjectRequest, setCreateProjectRequest] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [page, setPage] = useState<Page>('chat');
+  const [settingsSection, setSettingsSection] = useState<string>('general');
+  const [settingsSectionRequestKey, setSettingsSectionRequestKey] = useState(0);
+  const openSettings = useCallback((section = 'general') => {
+    setSettingsSection(section);
+    setSettingsSectionRequestKey((value) => value + 1);
+    setPage('settings');
+  }, []);
   const [navigation, setNavigation] = useState<{ entries: NavigationLocation[]; index: number }>({ entries: [], index: -1 });
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(true);
@@ -292,7 +319,13 @@ export function App() {
     void window.echora.listDevices().then(setDevices).catch((cause) => {
       console.warn('[echora] Failed to load devices:', cause);
     });
-  }, [bootstrap, page]);
+    const deviceParam = draftDeviceId && draftDeviceId !== 'local' ? `?deviceId=${encodeURIComponent(draftDeviceId)}` : '';
+    void window.echora.request<HarnessDescriptor[]>('GET', `/harnesses${deviceParam}`)
+      .then((list) => setHarnesses(sortHarnessDescriptors(list)))
+      .catch((cause) => {
+        console.warn('[echora] Failed to load harnesses:', cause);
+      });
+  }, [bootstrap, page, draftDeviceId]);
   useEffect(() => {
     setFilesPath(currentWorkingDirectory ? localStorage.getItem(`echora.files.path.${currentWorkingDirectory}`) : null);
   }, [currentWorkingDirectory]);
@@ -595,7 +628,7 @@ export function App() {
         else { setSearchMode(event.key.toLowerCase() === 'p' ? 'files' : 'chats'); setSearchOpen(true); }
       }
       if ((event.metaKey || event.ctrlKey) && event.key === ',') {
-        event.preventDefault(); setPage('settings');
+        event.preventDefault(); openSettings('general');
       }
       if (event.metaKey && event.altKey && event.key.toLowerCase() === 'u') {
         event.preventDefault(); setActivityOpen(value => !value);
@@ -618,7 +651,7 @@ export function App() {
     };
     window.addEventListener('keydown', shortcuts);
     return () => window.removeEventListener('keydown', shortcuts);
-  }, [bootstrap, draftProjectId, openBoard, sidebarPreferences, searchOpen]);
+  }, [bootstrap, draftProjectId, openBoard, openSettings, sidebarPreferences, searchOpen]);
   useEffect(() => {
     if (!bootstrap) return;
     const current = latestSidebar.current;
@@ -1060,10 +1093,14 @@ export function App() {
     preference?: ComposerModelPreference,
   ) {
     const request = promptRequest(text, references, images);
+    const effectiveHarness = preference?.harness ?? draftHarness;
+    if (effectiveHarness !== draftHarness) {
+      handleSelectDraftHarness(effectiveHarness);
+    }
     // Worktree paths contain a random id, so key retries on the request
     // (project + base branch + custom worktree options), not on the checkout it produced.
     const signature = JSON.stringify([
-      workspaceCwd, draftProjectId, draftSectionId, draftWorktree, draftBranch, draftDeviceId, draftWorktreeConfig,
+      workspaceCwd, draftProjectId, draftSectionId, draftWorktree, draftBranch, draftDeviceId, effectiveHarness, draftWorktreeConfig,
     ]);
     const pending = pendingHomeSession.current?.signature === signature
       ? pendingHomeSession.current
@@ -1090,6 +1127,7 @@ export function App() {
     const session = pending?.session ?? (await window.echora.request<SessionRecord>('POST', '/sessions', {
       cwd: sessionCwd,
       projectId: draftProjectId,
+      harness: effectiveHarness,
       title: text.trim().slice(0, 60) || images[0]?.name || '新会话',
       ...(preference && { model: preference.model, thinkingLevel: preference.thinkingLevel, explicitModel: preference.explicit }),
     }));
@@ -1114,6 +1152,7 @@ export function App() {
     }
     openSession(session.id, project);
   }
+  const WorkspaceContainer = page === 'chat' ? 'main' : 'div';
   return (
     <ImageViewerContext.Provider value={imageViewerValue}>
     <ComposerModels ready={!!bootstrap}><div
@@ -1181,7 +1220,7 @@ export function App() {
         onPlugins={() => setPage('custom')}
         onFiles={() => setPage('files')}
         onBrowser={() => { setBrowserReturnToChat(false); setPage('browser'); }}
-        onSettings={() => setPage('settings')}
+        onSettings={() => openSettings('general')}
       />
           <aside className={`sidebar ${archivedSidebarOpen ? 'sidebar-archived' : ''}`} aria-label="主导航" aria-hidden={!chatSidebarVisible} inert={!chatSidebarVisible}>
             <div className="sidebar-brand">
@@ -1235,7 +1274,7 @@ export function App() {
             className="resize-handle left-handle"
             onPointerDown={(event) => resize(event, 'left')}
           />
-      <div className="workspace">
+      <WorkspaceContainer className="workspace">
         {error && (
           <div className="global-error" role="alert">
             <CircleAlert size={15} />
@@ -1339,188 +1378,205 @@ export function App() {
             sidebarOpen={sidebarOpen}
             onResizeSidebar={(event) => resize(event, 'left')}
           />
-        ) : page === 'settings' && bootstrap ? (
-          <SettingsPage
-            bootstrap={bootstrap}
-            session={selected}
-            projects={sourceProjects}
-            activeCwd={currentWorkingDirectory || null}
-            theme={theme}
-            onThemeChange={setTheme}
-            environmentDefaultOpen={environmentDefaultOpen}
-            onEnvironmentDefaultOpenChange={open => { setEnvironmentDefaultOpen(open); setEnvironmentPanelOpen(open); localStorage.setItem('echora.environmentDefaultOpen', String(open)); }}
-            environmentShowRepository={environmentShowRepository}
-            onEnvironmentShowRepositoryChange={value => { setEnvironmentShowRepository(value); localStorage.setItem('echora.environment.showRepository', String(value)); }}
-            environmentShowPullRequest={environmentShowPullRequest}
-            onEnvironmentShowPullRequestChange={value => { setEnvironmentShowPullRequest(value); localStorage.setItem('echora.environment.showPullRequest', String(value)); }}
-            environmentShowEditor={environmentShowEditor}
-            onEnvironmentShowEditorChange={value => { setEnvironmentShowEditor(value); localStorage.setItem('echora.environment.showEditor', String(value)); }}
-            onOpenArchived={() => { setPage('chat'); setSidebarOpen(true); setArchivedSidebarOpen(true); }}
-            onClose={() => {
-              const location = navigation.entries[navigation.index];
-              if (location) restoreLocation(location); else setPage('chat');
-            }}
-          />
-        ) : !selected ? (
-          <div className="home-page">
-            <div className="home-hero">
-              <h1>
-                {draftProject || draftDirectory ? (
-                  <>
-                    你想让我们在{' '}
-                    <button title={draftDirectory} onClick={() => void chooseWorkingDirectory(draftProject ? 'project' : 'recent')}>
-                      {draftWorkspaceName}
-                    </button>{' '}
-                    中构建什么？
-                  </>
-                ) : (
-                  '你想让我们构建什么？'
-                )}
-              </h1>
-            </div>
-            <Composer
-              sessionId=""
-              workspaceCwd={workspaceCwd}
-              draftKey={homeDraftKey}
-              busy={false}
-              topBar={(
-                <HomeContextBar
-                  deviceLabel="此计算机"
-                  devices={devices}
-                  selectedDeviceId={draftDeviceId}
-                  onSelectDevice={setDraftDeviceId}
-                  project={draftProject ?? null}
-                  projectlessDirectoryName={!draftProject && draftDirectory ? draftWorkspaceName : null}
-                  projects={orderedProjects}
-                  branchContext={branchContext}
-                  worktreeEnabled={draftWorktree}
-                  worktreeDraft={draftWorktreeConfig}
-                  onWorktreeDraftChange={setDraftWorktreeConfig}
-                  existingWorktrees={draftProjectWorktrees}
-                  gitRefs={draftGitRefs}
-                  defaultWorktreeRoot={devices.find(d => d.id === draftDeviceId)?.defaultWorktreeRoot ?? null}
-                  onOpenWorktreeManager={() => openBoard({ lens: 'worktrees' })}
-                  onSelectProject={selectHomeProject}
-                  onCreateProject={() => setCreateProjectRequest(value => value + 1)}
-                  onCheckoutBranch={checkoutDraftBranch}
-                  onWorktreeChange={setDraftWorktree}
-                />
-              )}
-              onSubmit={submitHome}
-              onStop={async () => {}}
+        ) : page === 'settings' ? (
+          bootstrap ? (
+            <SettingsPage
+              bootstrap={bootstrap}
+              session={selected}
+              projects={sourceProjects}
+              activeCwd={currentWorkingDirectory || null}
+              initialSection={settingsSection}
+              sectionRequestKey={settingsSectionRequestKey}
+              theme={theme}
+              onThemeChange={setTheme}
+              environmentDefaultOpen={environmentDefaultOpen}
+              onEnvironmentDefaultOpenChange={open => { setEnvironmentDefaultOpen(open); setEnvironmentPanelOpen(open); localStorage.setItem('echora.environmentDefaultOpen', String(open)); }}
+              environmentShowRepository={environmentShowRepository}
+              onEnvironmentShowRepositoryChange={value => { setEnvironmentShowRepository(value); localStorage.setItem('echora.environment.showRepository', String(value)); }}
+              environmentShowPullRequest={environmentShowPullRequest}
+              onEnvironmentShowPullRequestChange={value => { setEnvironmentShowPullRequest(value); localStorage.setItem('echora.environment.showPullRequest', String(value)); }}
+              environmentShowEditor={environmentShowEditor}
+              onEnvironmentShowEditorChange={value => { setEnvironmentShowEditor(value); localStorage.setItem('echora.environment.showEditor', String(value)); }}
+              onOpenArchived={() => { setPage('chat'); setSidebarOpen(true); setArchivedSidebarOpen(true); }}
+              onClose={() => {
+                const location = navigation.entries[navigation.index];
+                if (location) restoreLocation(location); else setPage('chat');
+              }}
             />
-          </div>
+          ) : null
         ) : (
-          <>
-            <header className="chat-header">
-              <div className="chat-heading">
-                {renaming ? (
-                  <input
-                    className="rename-input"
-                    aria-label="会话名称"
-                    value={newTitle}
-                    autoFocus
-                    onChange={(event) => setNewTitle(event.target.value)}
-                    onBlur={() => void rename()}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter') void rename();
-                      if (event.key === 'Escape') setRenaming(false);
+          <div className={`chat-stage ${environmentPanelOpen ? 'is-env-open' : ''}`}>
+            <div className="chat-main">
+              {!selected ? (
+                <div className="home-page">
+                  <div className="home-hero">
+                    <h1>
+                      {draftProject || draftDirectory ? (
+                        <>
+                          你想让我们在{' '}
+                          <button title={draftDirectory} onClick={() => void chooseWorkingDirectory(draftProject ? 'project' : 'recent')}>
+                            {draftWorkspaceName}
+                          </button>{' '}
+                          中构建什么？
+                        </>
+                      ) : (
+                        '你想让我们构建什么？'
+                      )}
+                    </h1>
+                  </div>
+                  <Composer
+                    sessionId=""
+                    workspaceCwd={workspaceCwd}
+                    draftKey={homeDraftKey}
+                    busy={false}
+                    harness={draftHarness}
+                    onChangeHarness={handleSelectDraftHarness}
+                    onOpenSettings={() => openSettings('agent')}
+                    topBar={(
+                      <HomeContextBar
+                        deviceLabel="此计算机"
+                        devices={devices}
+                        selectedDeviceId={draftDeviceId}
+                        onSelectDevice={setDraftDeviceId}
+                        project={draftProject ?? null}
+                        projectlessDirectoryName={!draftProject && draftDirectory ? draftWorkspaceName : null}
+                        projects={orderedProjects}
+                        branchContext={branchContext}
+                        worktreeEnabled={draftWorktree}
+                        worktreeDraft={draftWorktreeConfig}
+                        onWorktreeDraftChange={setDraftWorktreeConfig}
+                        existingWorktrees={draftProjectWorktrees}
+                        gitRefs={draftGitRefs}
+                        defaultWorktreeRoot={devices.find(d => d.id === draftDeviceId)?.defaultWorktreeRoot ?? null}
+                        onOpenWorktreeManager={() => openBoard({ lens: 'worktrees' })}
+                        onSelectProject={selectHomeProject}
+                        onCreateProject={() => setCreateProjectRequest(value => value + 1)}
+                        onCheckoutBranch={checkoutDraftBranch}
+                        onWorktreeChange={setDraftWorktree}
+                      />
+                    )}
+                    onSubmit={submitHome}
+                    onStop={async () => {}}
+                  />
+                </div>
+              ) : (
+                <>
+                  <header className="chat-header">
+                    <div className="chat-heading">
+                      {renaming ? (
+                        <input
+                          className="rename-input"
+                          aria-label="会话名称"
+                          value={newTitle}
+                          autoFocus
+                          onChange={(event) => setNewTitle(event.target.value)}
+                          onBlur={() => void rename()}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter') void rename();
+                            if (event.key === 'Escape') setRenaming(false);
+                          }}
+                        />
+                      ) : (
+                        <button
+                          className="chat-title"
+                          title="重命名会话"
+                          onClick={() => {
+                            setNewTitle(selected.title);
+                            setRenaming(true);
+                          }}
+                        >
+                          {selected.title}
+                        </button>
+                      )}
+                    </div>
+                  </header>
+                  {isDisconnected(feed) && (
+                    <div className="stream-error" role="alert">
+                      <CircleAlert size={14} />
+                      <span>
+                        {streamErrorMessage(feed)}
+                      </span>
+                      <button onClick={feed.reconnect}>重新连接</button>
+                    </div>
+                  )}
+                  <Conversation
+                    key={`conversation:${selected.id}`}
+                    entries={feed.entries}
+                    loading={feed.loading}
+                    runningTaskId={runningTaskId(feed.tasks)}
+                    sessionId={selected.id}
+                    sessionCwd={selected.cwd}
+                    clientId={bootstrap?.clientId ?? 'desktop'}
+                    readOnly={selected.kind === 'worker'}
+                    onOpenUrl={openUrlInSidePanel}
+                    onInteractionResponded={() => {
+                      void refreshSessions();
                     }}
                   />
-                ) : (
-                  <button
-                    className="chat-title"
-                    title="重命名会话"
-                    onClick={() => {
-                      setNewTitle(selected.title);
-                      setRenaming(true);
-                    }}
-                  >
-                    {selected.title}
-                  </button>
-                )}
-              </div>
-            </header>
-            {isDisconnected(feed) && (
-              <div className="stream-error" role="alert">
-                <CircleAlert size={14} />
-                <span>
-                  {streamErrorMessage(feed)}
-                </span>
-                <button onClick={feed.reconnect}>重新连接</button>
-              </div>
-            )}
-            <Conversation
-              key={`conversation:${selected.id}`}
-              entries={feed.entries}
-              loading={feed.loading}
-              runningTaskId={runningTaskId(feed.tasks)}
-              sessionId={selected.id}
-              sessionCwd={selected.cwd}
-              readOnly={selected.kind === 'worker'}
-              onOpenUrl={openUrlInSidePanel}
-            />
-            <Composer
-              key={`composer:${selected.id}`}
-              sessionId={selected.id}
-              busy={busy}
-              readOnly={selected.kind === 'worker'}
+                  <Composer
+                    key={`composer:${selected.id}`}
+                    sessionId={selected.id}
+                    busy={busy}
+                    readOnly={selected.kind === 'worker'}
+                    session={selected}
+                    onOpenSettings={() => openSettings('agent')}
+                    onSubmit={submit}
+                    onStop={stop}
+                  />
+                </>
+              )}
+            </div>
+            <EnvironmentPanel
+              open={environmentPanelOpen}
               session={selected}
-              onSubmit={submit}
-              onStop={stop}
+              draftHarness={draftHarness}
+              cwd={currentWorkingDirectory}
+              draftWorktree={draftWorktree}
+              onDraftWorktreeChange={setDraftWorktree}
+              showRepository={environmentShowRepository}
+              showPullRequest={environmentShowPullRequest}
+              showEditor={environmentShowEditor}
+              lastGitHubUpdateId={feed.lastGitHubUpdateId}
+              lastListUpdateId={feed.lastListUpdateId}
+              onOpenSettings={() => {
+                setEnvironmentPanelOpen(false);
+                openSettings('general');
+              }}
+              onOpenChanges={() => {
+                setEnvironmentPanelOpen(false);
+                openPanelTab(selected ? 'diff' : 'files');
+              }}
+              onOpenEditorView={() => {
+                setEnvironmentPanelOpen(false);
+                openPanelTab('files');
+              }}
+              onOpenTerminal={() => {
+                setEnvironmentPanelOpen(false);
+                openPanelTab('terminal');
+              }}
+              onOpenWorktrees={() => {
+                setEnvironmentPanelOpen(false);
+                openBoard({ lens: 'worktrees' });
+              }}
+              onOpenReviewItem={target => {
+                setEnvironmentPanelOpen(false);
+                openReviewItem(target);
+              }}
+              onOpenCodeReview={() => {
+                setEnvironmentPanelOpen(false);
+                openBoard({ lens: 'review' });
+              }}
+              onOpenUrl={url => {
+                setEnvironmentPanelOpen(false);
+                openUrlInSidePanel(url);
+              }}
+              onBranchChanged={next => {
+                if (!selected) setBranchContext(next);
+              }}
             />
-          </>
+          </div>
         )}
-        {!starting && page === 'chat' && (
-          <EnvironmentPanel
-            open={environmentPanelOpen}
-            session={selected}
-            cwd={currentWorkingDirectory}
-            draftWorktree={draftWorktree}
-            onDraftWorktreeChange={setDraftWorktree}
-            showRepository={environmentShowRepository}
-            showPullRequest={environmentShowPullRequest}
-            showEditor={environmentShowEditor}
-            lastGitHubUpdateId={feed.lastGitHubUpdateId}
-            lastListUpdateId={feed.lastListUpdateId}
-            onOpenSettings={() => {
-              setEnvironmentPanelOpen(false);
-              setPage('settings');
-            }}
-            onOpenChanges={() => {
-              setEnvironmentPanelOpen(false);
-              openPanelTab(selected ? 'diff' : 'files');
-            }}
-            onOpenEditorView={() => {
-              setEnvironmentPanelOpen(false);
-              openPanelTab('files');
-            }}
-            onOpenTerminal={() => {
-              setEnvironmentPanelOpen(false);
-              openPanelTab('terminal');
-            }}
-            onOpenWorktrees={() => {
-              setEnvironmentPanelOpen(false);
-              openBoard({ lens: 'worktrees' });
-            }}
-            onOpenReviewItem={target => {
-              setEnvironmentPanelOpen(false);
-              openReviewItem(target);
-            }}
-            onOpenCodeReview={() => {
-              setEnvironmentPanelOpen(false);
-              openBoard({ lens: 'review' });
-            }}
-            onOpenUrl={url => {
-              setEnvironmentPanelOpen(false);
-              openUrlInSidePanel(url);
-            }}
-            onBranchChanged={next => {
-              if (!selected) setBranchContext(next);
-            }}
-          />
-        )}
-      </div>
+      </WorkspaceContainer>
       {rightPanel && bootstrap && page === 'chat' && <>
         <div className="resize-handle right-handle" onPointerDown={event => resize(event, 'right')} />
         <SidePanel key={selected?.id ?? `draft:${workspaceCwd}`}
@@ -1553,11 +1609,14 @@ export function App() {
           onOpenBrowserFullscreen={openBrowserFullscreen}
           onBrowserTabClosed={handleBrowserTabClosedFromSide}
           onOpenUrl={openUrlInSidePanel}
+          onOpenSettings={() => openSettings('agent')}
           onClose={() => setPanelOpen(false)} refreshSessions={refreshSessions} />
       </>}
       {newSession && (
         <NewSessionDialog
           cwd={newSession.cwd}
+          defaultHarness={draftHarness}
+          harnesses={harnesses}
           onClose={() => setNewSession(null)}
           onCreate={async (session) => {
             const project = placeNewSession(session, newSession.projectId);
@@ -1640,19 +1699,39 @@ export function App() {
 
 function NewSessionDialog({
   cwd: initialCwd,
+  defaultHarness,
+  harnesses,
   onClose,
   onCreate,
 }: {
   cwd: string;
+  defaultHarness: AgentHarnessId;
+  harnesses: HarnessDescriptor[];
   onClose(): void;
   onCreate(session: SessionRecord): Promise<void>;
 }) {
+  const { catalog } = useModelCatalog();
   const [cwd, setCwd] = useState(initialCwd);
   const [title, setTitle] = useState('');
+  const [harness, setHarness] = useState<AgentHarnessId>(defaultHarness);
+  const [selectedModelKey, setSelectedModelKey] = useState('');
+  const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel | ''>('');
   const [provider, setProvider] = useState('');
   const [modelId, setModelId] = useState('');
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const harnessModels = useMemo(
+    () => catalog?.byHarness?.[harness]?.models ?? catalog?.models.filter((m) => (m.harness ?? 'pi') === harness) ?? [],
+    [catalog, harness],
+  );
+  const selectedModel = useMemo(
+    () => harnessModels.find((m) => `${m.provider}::${m.modelId}` === selectedModelKey) ?? null,
+    [harnessModels, selectedModelKey],
+  );
+  const effortLevels = useMemo(
+    () => (selectedModel ? resolveModelEfforts(selectedModel) : []),
+    [selectedModel],
+  );
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !pending && !isImageViewerOverlayOpen()) onClose();
@@ -1666,12 +1745,17 @@ function NewSessionDialog({
     try {
       if (!!provider.trim() !== !!modelId.trim())
         throw new Error('Provider 和模型 ID 需要一起填写。');
+      const explicitModelSelection = selectedModel
+        ? { provider: selectedModel.provider, modelId: selectedModel.modelId }
+        : provider.trim()
+          ? { provider: provider.trim(), modelId: modelId.trim() }
+          : undefined;
       const session = await window.echora.request<SessionRecord>('POST', '/sessions', {
         cwd,
+        harness,
         ...(title.trim() ? { title: title.trim() } : {}),
-        ...(provider.trim()
-          ? { model: { provider: provider.trim(), modelId: modelId.trim() } }
-          : {}),
+        ...(explicitModelSelection ? { model: explicitModelSelection, explicitModel: true } : {}),
+        ...(thinkingLevel ? { thinkingLevel } : {}),
       });
       await onCreate(session);
     } catch (cause) {
@@ -1702,13 +1786,36 @@ function NewSessionDialog({
           </button>
         </div>
         <h2 id="new-session-title">开始一段新会话</h2>
-        <p>选择 agent 的工作目录。</p>
+        <p>选择 agent 引擎与工作目录。</p>
         <form
           onSubmit={(event) => {
             event.preventDefault();
             void create();
           }}
         >
+          <label>
+            Agent 引擎
+            <select
+              aria-label="Agent 引擎"
+              value={harness}
+              onChange={(event) => {
+                const next = isAgentHarnessId(event.target.value) ? event.target.value : DEFAULT_DRAFT_HARNESS;
+                setHarness(next);
+                setSelectedModelKey('');
+                setThinkingLevel('');
+              }}
+            >
+              {HARNESS_ORDER.map((id) => {
+                const desc = harnesses.find((item) => item.id === id);
+                const suffix = desc && !desc.installed ? '（未安装）' : '';
+                return (
+                  <option key={id} value={id}>
+                    {harnessDisplayName(id)}{suffix}
+                  </option>
+                );
+              })}
+            </select>
+          </label>
           <label>
             会话名称
             <input
@@ -1750,8 +1857,48 @@ function NewSessionDialog({
           <details className="model-options">
             <summary>
               <ChevronDown size={13} />
-              指定模型<span>可选 · 默认使用 Pi 配置</span>
+              指定模型<span>可选 · 默认使用 {harnessDisplayName(harness)} 配置</span>
             </summary>
+            {harnessModels.length > 0 && (
+              <label>
+                从列表选择模型
+                <select
+                  aria-label="从列表选择模型"
+                  value={selectedModelKey}
+                  onChange={(event) => {
+                    setSelectedModelKey(event.target.value);
+                    setThinkingLevel('');
+                  }}
+                >
+                  <option value="">默认模型</option>
+                  {harnessModels.map((model) => {
+                    const key = `${model.provider}::${model.modelId}`;
+                    return (
+                      <option key={key} value={key}>
+                        {model.displayName ?? model.name} ({model.provider})
+                      </option>
+                    );
+                  })}
+                </select>
+              </label>
+            )}
+            {effortLevels.length > 0 && (
+              <label>
+                推理强度
+                <select
+                  aria-label="推理强度"
+                  value={thinkingLevel}
+                  onChange={(event) => setThinkingLevel((event.target.value as ThinkingLevel) || '')}
+                >
+                  <option value="">引擎默认</option>
+                  {effortLevels.map((level) => (
+                    <option key={level} value={level}>
+                      {level}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <div>
               <label>
                 Provider

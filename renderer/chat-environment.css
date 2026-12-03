@@ -1,63 +1,73 @@
-/* 1:1 Synara-style Docked Environment Panel + Integrated Echora GitHub Issue/PR Lifecycle */
+/* Docked Environment Panel + Integrated Echora GitHub Issue/PR Lifecycle */
 
 .env-panel-host {
-  position: absolute;
-  top: 46px;
-  right: 0;
-  bottom: 0;
-  z-index: 25;
+  grid-column: 2;
+  grid-row: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+  pointer-events: none;
+  visibility: hidden;
+  transition: visibility 0s linear 240ms;
+}
+
+.env-panel-host.is-open {
+  pointer-events: auto;
+  visibility: visible;
+  transition: visibility 0s;
+}
+
+.env-panel-frame {
+  width: 100%;
+  min-width: 240px;
+  height: 100%;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
-  gap: 12px;
-  max-width: 100%;
-  padding: 12px;
-  pointer-events: none;
-  overflow-x: clip;
-  overflow-y: auto;
+  padding: var(--ref-titlebar-height, 46px) 8px 8px 0;
 }
 
 .env-panel-card {
   position: relative;
   display: flex;
   flex-direction: column;
-  width: 288px;
+  flex: 1;
+  width: 100%;
   min-width: 0;
-  max-width: 100%;
-  max-height: 100%;
+  min-height: 0;
+  height: 100%;
   overflow: hidden;
-  border-radius: 18px;
-  border: 1px solid color-mix(in srgb, var(--ref-text) 7%, transparent);
-  background: color-mix(in srgb, var(--ref-surface) 92%, transparent);
-  backdrop-filter: blur(22px) saturate(150%);
-  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  border-radius: 14px;
+  border: 1px solid var(--ref-border);
+  background: var(--ref-sidebar-surface);
   color: var(--ref-text);
-  box-shadow: 0 4px 18px -6px rgb(13 13 13 / 0.08), 0 1px 3px rgb(13 13 13 / 0.04);
+  box-shadow: 0 1px 3px rgb(13 13 13 / 0.04);
   pointer-events: none;
-  transform: translateX(calc(100% + 16px));
   opacity: 0;
-  transition: transform 220ms ease-out, opacity 220ms ease-out;
+  transition: opacity 180ms ease-out;
 }
 
 [data-theme='dark'] .env-panel-card {
   border-color: color-mix(in srgb, #ffffff 10%, transparent);
-  background: color-mix(in srgb, var(--ref-model-picker-surface) 90%, transparent);
-  box-shadow: 0 6px 24px -10px rgb(0 0 0 / 0.42), 0 1px 4px rgb(0 0 0 / 0.24);
+  background: var(--ref-settings-panel);
+  box-shadow: 0 2px 10px -4px rgb(0 0 0 / 0.36);
 }
 
 .env-panel-card.is-open {
   pointer-events: auto;
-  transform: translateX(0);
   opacity: 1;
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .env-panel-host,
   .env-panel-card {
     transition: none;
   }
 }
 
 .env-panel-scroll {
+  flex: 1;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -86,6 +96,35 @@
   line-height: 19.5px;
   font-weight: 400;
   color: var(--ref-text-secondary);
+}
+
+.env-panel-agent-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px 6px;
+  min-width: 0;
+}
+
+.env-panel-agent-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ref-text) 7%, transparent);
+  color: var(--ref-text);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+}
+
+.env-panel-thread-id {
+  min-width: 0;
+  font-size: 11px;
+  color: var(--ref-text-tertiary);
+  font-family: var(--ref-code-font-family, monospace);
 }
 
 .env-panel-icon-btn {
@@ -618,7 +657,7 @@
   min-width: 0;
 }
 
-/* Floating Portal Submenus (1:1 Synara menu-popup style) */
+/* Floating Portal Submenus */
 .env-submenu-popup {
   z-index: 60;
   display: flex;
@@ -626,9 +665,7 @@
   padding: 4px;
   border-radius: 14px;
   border: 1px solid var(--ref-picker-border, var(--ref-border));
-  background: color-mix(in srgb, var(--ref-picker-surface, var(--ref-surface)) 92%, transparent);
-  backdrop-filter: blur(24px) saturate(150%);
-  -webkit-backdrop-filter: blur(24px) saturate(150%);
+  background: var(--ref-picker-surface, var(--ref-surface));
   color: var(--ref-text);
   box-shadow: 0 6px 24px -6px rgb(13 13 13 / 0.14), 0 1px 3px rgb(13 13 13 / 0.06);
   overflow-y: auto;
@@ -636,7 +673,7 @@
 }
 
 [data-theme='dark'] .env-submenu-popup {
-  background: color-mix(in srgb, var(--ref-picker-surface, #2d2d2d) 92%, transparent);
+  background: var(--ref-picker-surface, #2d2d2d);
   box-shadow: 0 8px 28px -8px rgb(0 0 0 / 0.48), 0 1px 4px rgb(0 0 0 / 0.25);
 }
 

@@ -11,6 +11,8 @@ import {
   rename,
   rm,
   stat,
+  symlink,
+  unlink,
   writeFile,
 } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -34,12 +36,15 @@ import {
   StreamableHttpTransport,
   validateMcpServerConfig,
 } from '@earendil-works/pi-mcp';
+import type { DriverCustomMcpServer } from './agent-driver.js';
 import type {
+  AgentHarnessId,
   CustomDeviceDescriptor,
   CustomDiagnosticItem,
   CustomExtensionCommandInfo,
   CustomExtensionItem,
   CustomExtensionToolInfo,
+  CustomHarnessScope,
   CustomMcpConnectionStatus,
   CustomMcpExposure,
   CustomMcpKeyValueEntry,
@@ -54,6 +59,7 @@ import type {
   CustomSkillItem,
 } from './domain.js';
 import { HttpError, errorMessage } from './errors.js';
+import { parseCodexConfigToml, upsertCodexTomlMcpServer } from './toml.js';
 import { assertDeviceDirectoryAccess, type ServerDevicePolicy } from './workspace.js';
 
 const execFileAsync = promisify(execFile);
@@ -101,8 +107,12 @@ interface RawMcpFile {
 export interface CustomResourceServiceOptions {
   agentDir: string;
   device: ServerDevicePolicy;
-  onConfigChanged?: (affectedCwd?: string) => void;
+  homedir?: string;
+  env?: NodeJS.ProcessEnv;
+  onConfigChanged?: (affectedCwd?: string, affectedHarness?: AgentHarnessId) => Promise<void> | void;
 }
+
+const ALL_HARNESS_IDS: readonly AgentHarnessId[] = ['pi', 'codex', 'claude-code', 'antigravity'];
 
 function toPosixPath(value: string): string {
   return value.replaceAll('\\', '/');
@@ -116,10 +126,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function expandHome(value: string): string {
-  if (value === '~') return homedir();
+function expandHome(value: string, homeDir: string = homedir()): string {
+  if (value === '~') return homeDir;
   if (value.startsWith('~/') || (process.platform === 'win32' && value.startsWith('~\\'))) {
-    return join(homedir(), value.slice(2));
+    return join(homeDir, value.slice(2));
   }
   return value;
 }
@@ -169,17 +179,94 @@ function inferRepoName(url: string): string {
   return sanitizeFolderName(parts.at(-1) ?? 'imported-skill');
 }
 
-function resolveSafeEnvPlaceholder(value: string, label: string): string {
+function resolveSafeEnvPlaceholder(
+  value: string,
+  label: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
   if (value.startsWith('!')) {
     throw new HttpError(400, `${label}: shell command substitution (!cmd) is not allowed`);
   }
   return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_match, envName: string) => {
-    const resolved = process.env[envName];
+    const resolved = env[envName];
     if (resolved === undefined) {
       throw new HttpError(400, `${label}: environment variable "${envName}" is not set`);
     }
     return resolved;
   });
+}
+
+export async function loadEchoraMcpServersForSession(
+  agentDir: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv = process.env,
+  homeDir: string = env.HOME ?? homedir(),
+): Promise<Record<string, DriverCustomMcpServer>> {
+  const readFileSafe = async (filePath: string): Promise<RawMcpFile> => {
+    try {
+      const raw = await readFile(filePath, 'utf8');
+      const parsed = JSON.parse(stripBom(raw)) as unknown;
+      return isRecord(parsed) ? (parsed as RawMcpFile) : {};
+    } catch {
+      return {};
+    }
+  };
+
+  const globalData = await readFileSafe(join(resolve(agentDir), 'mcp.json'));
+  const projectData = await readFileSafe(join(resolve(cwd), '.pi', 'mcp.json'));
+  const merged = new Map<string, RawMcpServerEntry>();
+
+  for (const [name, entry] of Object.entries(globalData.mcpServers ?? {})) {
+    if (!isRecord(entry) || name === 'echora_host') continue;
+    if (typeof validateMcpServerConfig(name, entry) === 'string') continue;
+    merged.set(name, entry);
+  }
+
+  for (const [name, entry] of Object.entries(projectData.mcpServers ?? {})) {
+    if (!isRecord(entry) || name === 'echora_host') continue;
+    if (isMcpServerOverride(entry)) {
+      const base = merged.get(name);
+      if (base) merged.set(name, { ...base, ...entry });
+      continue;
+    }
+    if (typeof validateMcpServerConfig(name, entry) === 'string') continue;
+    merged.set(name, entry);
+  }
+
+  const out: Record<string, DriverCustomMcpServer> = {};
+  for (const [name, raw] of merged.entries()) {
+    if (raw.enabled === false) continue;
+    try {
+      if (typeof raw.url === 'string' && raw.url.length > 0) {
+        const headers: Record<string, string> = {};
+        for (const [k, v] of Object.entries(raw.headers ?? {})) {
+          headers[k] = resolveSafeEnvPlaceholder(String(v), `MCP "${name}" header "${k}"`, env);
+        }
+        out[name] = {
+          transport: 'http',
+          url: raw.url,
+          ...(Object.keys(headers).length > 0 ? { headers } : {}),
+        };
+      } else if (typeof raw.command === 'string' && raw.command.length > 0) {
+        const resolvedEnv: Record<string, string> = {};
+        for (const [k, v] of Object.entries(raw.env ?? {})) {
+          resolvedEnv[k] = resolveSafeEnvPlaceholder(String(v), `MCP "${name}" env "${k}"`, env);
+        }
+        out[name] = {
+          transport: 'stdio',
+          command: expandHome(raw.command, homeDir),
+          args: Array.isArray(raw.args) ? raw.args.map((a) => expandHome(String(a), homeDir)) : [],
+          ...(typeof raw.cwd === 'string' && raw.cwd.trim()
+            ? { cwd: resolve(cwd, expandHome(raw.cwd, homeDir)) }
+            : {}),
+          ...(Object.keys(resolvedEnv).length > 0 ? { env: resolvedEnv } : {}),
+        };
+      }
+    } catch {
+      // Skip individual server entries with unresolvable placeholders rather than failing session boot.
+    }
+  }
+  return out;
 }
 
 function mapDirectoryError(cause: unknown): unknown {
@@ -392,13 +479,45 @@ async function readPackageMetadata(dir: string | undefined): Promise<{ name?: st
 export class CustomResourceService {
   private readonly agentDir: string;
   private readonly device: ServerDevicePolicy;
-  private readonly onConfigChanged?: (affectedCwd?: string) => void;
+  private readonly home: string;
+  private readonly env: NodeJS.ProcessEnv;
+  private readonly onConfigChanged?: (affectedCwd?: string, affectedHarness?: AgentHarnessId) => Promise<void> | void;
   private readonly mcpTestCache = new Map<string, CustomMcpTestResult>();
 
   constructor(options: CustomResourceServiceOptions) {
     this.agentDir = resolve(options.agentDir);
     this.device = options.device;
+    this.env = options.env ?? process.env;
+    this.home = options.homedir ?? this.env.HOME ?? homedir();
     this.onConfigChanged = options.onConfigChanged;
+  }
+
+  private codexHome(): string {
+    return this.env.CODEX_HOME?.trim() || join(this.home, '.codex');
+  }
+
+  private skillRootFor(
+    harness: AgentHarnessId,
+    scope: CustomResourceScope,
+    effectiveCwd: string | null,
+  ): string {
+    if (scope === 'project') {
+      if (!effectiveCwd) {
+        throw new HttpError(400, 'Project scope requires an active project directory (cwd)');
+      }
+      switch (harness) {
+        case 'pi': return join(effectiveCwd, '.pi', 'skills');
+        case 'codex': return join(effectiveCwd, '.agents', 'skills');
+        case 'claude-code': return join(effectiveCwd, '.claude', 'skills');
+        case 'antigravity': return join(effectiveCwd, '.agent', 'skills');
+      }
+    }
+    switch (harness) {
+      case 'pi': return join(this.agentDir, 'skills');
+      case 'codex': return join(this.codexHome(), 'skills');
+      case 'claude-code': return join(this.home, '.claude', 'skills');
+      case 'antigravity': return join(this.home, '.gemini', 'antigravity', 'skills');
+    }
   }
 
   private descriptor(): CustomDeviceDescriptor {
@@ -455,8 +574,8 @@ export class CustomResourceService {
     return join(this.agentDir, 'mcp.json');
   }
 
-  private mcpCacheKey(configPath: string, name: string): string {
-    return `${resolve(configPath)}::${name}`;
+  private mcpCacheKey(configPath: string, harness: CustomHarnessScope, name: string): string {
+    return `${resolve(configPath)}::${harness}::${name}`;
   }
 
   private async readRawMcpFile(filePath: string): Promise<{ data: RawMcpFile; error: string | null }> {
@@ -478,12 +597,13 @@ export class CustomResourceService {
     await atomicWriteFile(filePath, serialized, scope === 'global' ? 0o600 : undefined);
   }
 
-  private notifyAndRefresh(
+  private async notifyAndRefresh(
     scope: CustomResourceScope,
     cwd: string | null,
     deviceId?: string,
+    affectedHarness?: AgentHarnessId,
   ): Promise<CustomResourcesSnapshot> {
-    this.onConfigChanged?.(scope === 'project' ? (cwd ?? undefined) : undefined);
+    await this.onConfigChanged?.(scope === 'project' ? (cwd ?? undefined) : undefined, affectedHarness);
     return this.getSnapshot({ cwd: cwd ?? undefined, deviceId });
   }
 
@@ -494,9 +614,20 @@ export class CustomResourceService {
   }): Promise<{ snapshot: CustomResourcesSnapshot; skill: CustomSkillItem }> {
     const snapshot = await this.getSnapshot({ cwd: options.cwd, deviceId: options.deviceId });
     const target = resolve(options.filePath);
-    const skill = snapshot.skills.find((item) => resolve(item.filePath) === target);
-    if (!skill) throw new HttpError(404, `Skill not found: ${options.filePath}`);
-    return { snapshot, skill };
+    const direct = snapshot.skills.find((item) => resolve(item.filePath) === target);
+    if (direct) return { snapshot, skill: direct };
+
+    // Also match symlinked paths across engines (e.g. .agents/skills/foo/SKILL.md -> .pi/skills/foo/SKILL.md)
+    const targetReal = await realpath(target).catch(() => null);
+    if (targetReal) {
+      for (const item of snapshot.skills) {
+        const itemReal = await realpath(item.filePath).catch(() => resolve(item.filePath));
+        if (itemReal === targetReal) {
+          return { snapshot, skill: item };
+        }
+      }
+    }
+    throw new HttpError(404, `Skill not found: ${options.filePath}`);
   }
 
   private async findExtensionInSnapshot(options: {
@@ -538,7 +669,11 @@ export class CustomResourceService {
     await settingsManager.flush();
   }
 
-  async getSnapshot(options: { cwd?: string; deviceId?: string } = {}): Promise<CustomResourcesSnapshot> {
+  async getSnapshot(options: {
+    cwd?: string;
+    deviceId?: string;
+    harness?: CustomHarnessScope;
+  } = {}): Promise<CustomResourcesSnapshot> {
     const effectiveCwd = await this.resolveProjectCwd(options.cwd, options.deviceId, false);
     const { settingsManager, packageManager, loaderCwd } = this.createManagers(effectiveCwd);
     const diagnostics: CustomDiagnosticItem[] = [];
@@ -572,23 +707,54 @@ export class CustomResourceService {
       diagnostics.push({ category: 'extensions', message: `Extension ${err.path}: ${err.error}`, path: err.path });
     }
 
-    const skills = await this.collectSkills(resolved.skills, loadedSkills.skills, effectiveCwd);
-    const extensions = await this.collectExtensions(
+    const { items: allSkills, diagnostics: skillDiagnostics } = await this.collectSkills(
+      resolved.skills,
+      loadedSkills.skills,
+      effectiveCwd,
+    );
+    diagnostics.push(...skillDiagnostics);
+
+    const piExtensions = await this.collectExtensions(
       resolved.extensions,
       packageManager,
       settingsManager,
       loadedExtensions,
       effectiveCwd,
     );
-    const promptTemplates = this.collectPromptTemplates(
+    const { items: nativeExtensions, diagnostics: nativeDiagnostics } = await this.collectNativeExtensions(effectiveCwd);
+    diagnostics.push(...nativeDiagnostics);
+    const allExtensions = [...piExtensions, ...nativeExtensions]
+      .sort((a, b) => a.name.localeCompare(b.name) || a.scope.localeCompare(b.scope));
+
+    const allPromptTemplates = this.collectPromptTemplates(
       resolved.prompts,
       loadedPrompts.prompts,
       effectiveCwd,
     );
-    const { servers: mcpServers, errors: mcpErrors } = await this.collectMcpServers(effectiveCwd);
+    const { servers: allMcpServers, errors: mcpErrors } = await this.collectMcpServers(effectiveCwd);
     for (const err of mcpErrors) {
       diagnostics.push({ category: 'mcp', message: err });
     }
+
+    const filterHarness = options.harness;
+    const skills = !filterHarness
+      ? allSkills
+      : filterHarness === 'universal'
+        ? allSkills.filter((item) => item.harness === 'universal' || (item.syncedHarnesses?.length ?? 0) > 1)
+        : allSkills.filter((item) => item.harness === filterHarness || item.syncedHarnesses?.includes(filterHarness));
+    const mcpServers = !filterHarness
+      ? allMcpServers
+      : filterHarness === 'universal'
+        ? allMcpServers.filter((item) => (item.syncedHarnesses?.length ?? 0) > 1)
+        : allMcpServers.filter((item) => item.harness === filterHarness || item.syncedHarnesses?.includes(filterHarness));
+    const extensions = !filterHarness
+      ? allExtensions
+      : filterHarness === 'universal'
+        ? []
+        : allExtensions.filter((item) => (item.harness ?? 'pi') === filterHarness);
+    const promptTemplates = !filterHarness || filterHarness === 'pi'
+      ? allPromptTemplates
+      : [];
 
     return {
       device: this.descriptor(),
@@ -607,21 +773,57 @@ export class CustomResourceService {
     resolvedSkills: ResolvedResource[],
     activeSkills: ReturnType<DefaultResourceLoader['getSkills']>['skills'],
     effectiveCwd: string | null,
-  ): Promise<CustomSkillItem[]> {
+  ): Promise<{ items: CustomSkillItem[]; diagnostics: CustomDiagnosticItem[] }> {
     const activeByPath = new Map(activeSkills.map((skill) => [resolve(skill.filePath), skill]));
     const globalSkillsDir = join(this.agentDir, 'skills');
     const projectSkillsDir = effectiveCwd ? join(effectiveCwd, '.pi', 'skills') : null;
-    const seen = new Set<string>();
+    const managedGlobalRoots = await Promise.all(
+      ALL_HARNESS_IDS.map(async (engine) => {
+        const root = this.skillRootFor(engine, 'global', null);
+        return { root, realRoot: await realpath(root).catch(() => resolve(root)) };
+      }),
+    );
+    const managedProjectRoots = effectiveCwd
+      ? await Promise.all(
+          ALL_HARNESS_IDS.map(async (engine) => {
+            const root = this.skillRootFor(engine, 'project', effectiveCwd);
+            return { root, realRoot: await realpath(root).catch(() => resolve(root)) };
+          }),
+        )
+      : [];
+    const seenPaths = new Set<string>();
+    const byRealPath = new Map<string, CustomSkillItem>();
     const items: CustomSkillItem[] = [];
+    const diagnostics: CustomDiagnosticItem[] = [];
+
+    const resolveRealKey = async (filePath: string): Promise<{ realPath: string; symlinkTarget: string | null }> => {
+      const resolved = resolve(filePath);
+      const real = await realpath(resolved).catch(() => resolved);
+      let symlinkTarget: string | null = null;
+      const dirStat = await lstat(dirname(resolved)).catch(() => null);
+      if (dirStat?.isSymbolicLink()) {
+        symlinkTarget = dirname(real);
+      } else {
+        const fileStat = await lstat(resolved).catch(() => null);
+        if (fileStat?.isSymbolicLink()) {
+          symlinkTarget = real;
+        }
+      }
+      return { realPath: real, symlinkTarget };
+    };
 
     const addFromResolved = async (res: ResolvedResource) => {
       const filePath = resolve(res.path);
-      if (seen.has(filePath)) return;
-      seen.add(filePath);
+      if (seenPaths.has(filePath)) return;
+      seenPaths.add(filePath);
 
       const scope: CustomResourceScope = res.metadata.scope === 'project' ? 'project' : 'global';
       const activeSkill = activeByPath.get(filePath);
-      const boundary = scope === 'project' && projectSkillsDir ? projectSkillsDir : globalSkillsDir;
+      const candidateManagedRoots = scope === 'project' ? managedProjectRoots : managedGlobalRoots;
+      const matchingManaged = candidateManagedRoots.find(
+        ({ root, realRoot }) => isUnderDir(filePath, root) || isUnderDir(filePath, realRoot),
+      );
+      const boundary = matchingManaged?.root ?? (scope === 'project' && projectSkillsDir ? projectSkillsDir : globalSkillsDir);
 
       let name = activeSkill?.name ?? '';
       let description = activeSkill?.description ?? '';
@@ -658,8 +860,7 @@ export class CustomResourceService {
       }
 
       const baseDir = dirname(filePath);
-      const inManagedSkillsDir = isUnderDir(filePath, globalSkillsDir)
-        || (projectSkillsDir !== null && isUnderDir(filePath, projectSkillsDir));
+      const inManagedSkillsDir = Boolean(matchingManaged);
       const sourceMeta = inManagedSkillsDir ? await findSkillSourceMeta(baseDir, boundary) : null;
       const gitRoot = inManagedSkillsDir ? findGitRootUpward(baseDir, boundary) : null;
 
@@ -681,14 +882,50 @@ export class CustomResourceService {
       const editable = res.metadata.origin !== 'package' && existsSync(filePath);
       const updatable = Boolean(sourceMeta || gitRoot || res.metadata.origin === 'package');
       const removable = res.metadata.origin !== 'package' && (inManagedSkillsDir || res.metadata.source === 'local');
+      const { realPath, symlinkTarget } = await resolveRealKey(filePath);
+      const posixPath = toPosixPath(filePath);
+      const initialHarness: AgentHarnessId =
+        posixPath.includes('/.agents/skills/') || posixPath.includes('/.codex/skills/')
+          ? 'codex'
+          : posixPath.includes('/.claude/skills/')
+            ? 'claude-code'
+            : posixPath.includes('/.agent/skills/') || posixPath.includes('/.gemini/antigravity/skills/')
+              ? 'antigravity'
+              : 'pi';
 
-      items.push({
+      const existingReal = byRealPath.get(realPath);
+      if (existingReal) {
+        const synced = new Set<AgentHarnessId>(existingReal.syncedHarnesses ?? [existingReal.harness === 'universal' ? 'pi' : (existingReal.harness ?? 'pi')]);
+        synced.add(initialHarness);
+        existingReal.syncedHarnesses = [...synced];
+        if (existingReal.syncedHarnesses.length > 1) {
+          existingReal.harness = 'universal';
+        }
+        if (existingReal.symlinkTarget !== null && symlinkTarget === null && existingReal.origin !== 'package') {
+          existingReal.id = filePath;
+          existingReal.filePath = filePath;
+          existingReal.baseDir = baseDir;
+          existingReal.symlinkTarget = null;
+          existingReal.scope = scope;
+          existingReal.origin = origin;
+          existingReal.source = source;
+          existingReal.editable = editable;
+          existingReal.updatable = updatable;
+          existingReal.removable = removable;
+        }
+        return;
+      }
+
+      const item: CustomSkillItem = {
         id: filePath,
         name: name || basename(filePath),
         description,
         filePath,
         baseDir,
         scope,
+        harness: initialHarness,
+        syncedHarnesses: [initialHarness],
+        symlinkTarget,
         origin,
         source,
         enabled: res.enabled,
@@ -698,7 +935,9 @@ export class CustomResourceService {
         removable,
         disableModelInvocation,
         updatedAt,
-      });
+      };
+      items.push(item);
+      byRealPath.set(realPath, item);
     };
 
     for (const res of resolvedSkills) {
@@ -708,16 +947,20 @@ export class CustomResourceService {
     // Include any active skills registered dynamically by extensions
     for (const activeSkill of activeSkills) {
       const filePath = resolve(activeSkill.filePath);
-      if (seen.has(filePath)) continue;
-      seen.add(filePath);
+      if (seenPaths.has(filePath)) continue;
+      seenPaths.add(filePath);
       const scope: CustomResourceScope = activeSkill.sourceInfo.scope === 'project' ? 'project' : 'global';
-      items.push({
+      const { realPath, symlinkTarget } = await resolveRealKey(filePath);
+      const item: CustomSkillItem = {
         id: filePath,
         name: activeSkill.name,
         description: activeSkill.description,
         filePath,
         baseDir: activeSkill.baseDir,
         scope,
+        harness: 'pi',
+        syncedHarnesses: ['pi'],
+        symlinkTarget,
         origin: activeSkill.sourceInfo.origin === 'package' ? 'package' : 'auto',
         source: activeSkill.sourceInfo.source,
         enabled: true,
@@ -727,10 +970,102 @@ export class CustomResourceService {
         removable: false,
         disableModelInvocation: activeSkill.disableModelInvocation,
         updatedAt: null,
-      });
+      };
+      items.push(item);
+      byRealPath.set(realPath, item);
     }
 
-    return items.sort((a, b) => a.name.localeCompare(b.name) || a.scope.localeCompare(b.scope));
+    // Scan Codex, Claude Code, and Antigravity skill directories
+    const externalRoots: Array<{ engine: Exclude<AgentHarnessId, 'pi'>; scope: CustomResourceScope; dir: string }> = [
+      { engine: 'codex', scope: 'global', dir: this.skillRootFor('codex', 'global', null) },
+      { engine: 'claude-code', scope: 'global', dir: this.skillRootFor('claude-code', 'global', null) },
+      { engine: 'antigravity', scope: 'global', dir: this.skillRootFor('antigravity', 'global', null) },
+      ...(effectiveCwd
+        ? [
+            { engine: 'codex' as const, scope: 'project' as const, dir: this.skillRootFor('codex', 'project', effectiveCwd) },
+            { engine: 'claude-code' as const, scope: 'project' as const, dir: this.skillRootFor('claude-code', 'project', effectiveCwd) },
+            { engine: 'antigravity' as const, scope: 'project' as const, dir: this.skillRootFor('antigravity', 'project', effectiveCwd) },
+          ]
+        : []),
+    ];
+
+    for (const rootEntry of externalRoots) {
+      if (!existsSync(rootEntry.dir)) continue;
+      const loaded = loadSkillsFromDir({ dir: rootEntry.dir, source: rootEntry.scope });
+      for (const diag of loaded.diagnostics) {
+        diagnostics.push({ category: 'skills', message: diag.message, ...(diag.path ? { path: diag.path } : {}) });
+      }
+      for (const sk of loaded.skills) {
+        const filePath = resolve(sk.filePath);
+        const { realPath, symlinkTarget } = await resolveRealKey(filePath);
+        const existing = byRealPath.get(realPath);
+        if (existing) {
+          const synced = new Set<AgentHarnessId>(existing.syncedHarnesses ?? ['pi']);
+          synced.add(rootEntry.engine);
+          existing.syncedHarnesses = [...synced];
+          if (existing.syncedHarnesses.length > 1) {
+            existing.harness = 'universal';
+          }
+          if (existing.symlinkTarget !== null && symlinkTarget === null && existing.origin !== 'package') {
+            const baseDir = dirname(filePath);
+            const sourceMeta = await findSkillSourceMeta(baseDir, rootEntry.dir);
+            const gitRoot = findGitRootUpward(baseDir, rootEntry.dir);
+            existing.id = filePath;
+            existing.filePath = filePath;
+            existing.baseDir = baseDir;
+            existing.symlinkTarget = null;
+            existing.scope = rootEntry.scope;
+            existing.origin = sourceMeta ? sourceMeta.meta.sourceType : gitRoot ? 'git' : 'auto';
+            existing.source = sourceMeta ? sourceMeta.meta.source : gitRoot ?? rootEntry.engine;
+            existing.editable = existsSync(filePath);
+            existing.updatable = Boolean(sourceMeta || gitRoot);
+            existing.removable = true;
+          }
+          seenPaths.add(filePath);
+          continue;
+        }
+        if (seenPaths.has(filePath)) continue;
+        seenPaths.add(filePath);
+
+        const baseDir = dirname(filePath);
+        const sourceMeta = await findSkillSourceMeta(baseDir, rootEntry.dir);
+        const gitRoot = findGitRootUpward(baseDir, rootEntry.dir);
+        let updatedAt: string | null = null;
+        try {
+          updatedAt = (await stat(filePath)).mtime.toISOString();
+        } catch {
+          // ignore
+        }
+
+        const item: CustomSkillItem = {
+          id: filePath,
+          name: sk.name,
+          description: sk.description,
+          filePath,
+          baseDir,
+          scope: rootEntry.scope,
+          harness: rootEntry.engine,
+          syncedHarnesses: [rootEntry.engine],
+          symlinkTarget,
+          origin: sourceMeta ? sourceMeta.meta.sourceType : gitRoot ? 'git' : 'auto',
+          source: sourceMeta ? sourceMeta.meta.source : gitRoot ?? rootEntry.engine,
+          enabled: true,
+          active: true,
+          editable: existsSync(filePath),
+          updatable: Boolean(sourceMeta || gitRoot),
+          removable: true,
+          disableModelInvocation: sk.disableModelInvocation,
+          updatedAt,
+        };
+        items.push(item);
+        byRealPath.set(realPath, item);
+      }
+    }
+
+    return {
+      items: items.sort((a, b) => a.name.localeCompare(b.name) || a.scope.localeCompare(b.scope)),
+      diagnostics,
+    };
   }
 
   private async collectExtensions(
@@ -821,6 +1156,8 @@ export class CustomResourceService {
         source: res.metadata.source === 'auto' ? 'auto' : filePath,
         kind: gitRoot ? 'git' : inferExtensionKind(res.metadata.source, res.metadata.origin),
         scope,
+        harness: 'pi',
+        editable: false,
         enabled: res.enabled,
         active: Boolean(res.enabled && loaded && !loadError),
         loadError,
@@ -884,6 +1221,8 @@ export class CustomResourceService {
         source: group.source,
         kind,
         scope: group.scope,
+        harness: 'pi',
+        editable: false,
         enabled: anyEnabled && !explicitlyDisabled,
         active: anyEnabled && !explicitlyDisabled && loadErrors.length === 0 && (group.resources.length === 0 || loadedCount > 0),
         loadError: loadErrors.length > 0 ? loadErrors.join('; ') : null,
@@ -897,6 +1236,335 @@ export class CustomResourceService {
     }
 
     return items.sort((a, b) => a.name.localeCompare(b.name) || a.scope.localeCompare(b.scope));
+  }
+
+  private async collectNativeExtensions(effectiveCwd: string | null): Promise<{
+    items: CustomExtensionItem[];
+    diagnostics: CustomDiagnosticItem[];
+  }> {
+    const items: CustomExtensionItem[] = [];
+    const diagnostics: CustomDiagnosticItem[] = [];
+
+    const readJsonDiagnostic = async (
+      filePath: string,
+      category: CustomDiagnosticItem['category'],
+    ): Promise<Record<string, unknown> | null> => {
+      if (!existsSync(filePath)) return null;
+      try {
+        const raw = await readFile(filePath, 'utf8');
+        const parsed = JSON.parse(stripBom(raw)) as unknown;
+        if (!isRecord(parsed)) {
+          diagnostics.push({ category, message: `${filePath}: expected JSON object`, path: filePath });
+          return null;
+        }
+        return parsed;
+      } catch (error) {
+        diagnostics.push({ category, message: `${filePath}: ${errorMessage(error)}`, path: filePath });
+        return null;
+      }
+    };
+
+    // 1. Codex [plugins.*] + AGENTS.md rule
+    const codexTomlPaths: Array<{ scope: CustomResourceScope; path: string }> = [
+      { scope: 'global', path: join(this.codexHome(), 'config.toml') },
+      ...(effectiveCwd ? [{ scope: 'project' as const, path: join(effectiveCwd, '.codex', 'config.toml') }] : []),
+    ];
+    for (const entry of codexTomlPaths) {
+      if (!existsSync(entry.path)) continue;
+      try {
+        const parsed = parseCodexConfigToml(await readFile(entry.path, 'utf8'));
+        for (const err of parsed.errors) {
+          diagnostics.push({ category: 'plugins', message: `${entry.path}: ${err}`, path: entry.path });
+        }
+        for (const [name, plugin] of Object.entries(parsed.plugins)) {
+          const enabled = plugin.enabled !== false;
+          items.push({
+            id: `codex:${entry.scope}:plugin:${name}`,
+            name,
+            description: `Codex plugin (${entry.path})`,
+            path: entry.path,
+            source: entry.path,
+            kind: 'plugin',
+            scope: entry.scope,
+            harness: 'codex',
+            editable: false,
+            enabled,
+            active: enabled,
+            loadError: null,
+            version: null,
+            updatable: false,
+            removable: false,
+            packageSource: null,
+            tools: [],
+            commands: [],
+          });
+        }
+      } catch (error) {
+        diagnostics.push({ category: 'plugins', message: `${entry.path}: ${errorMessage(error)}`, path: entry.path });
+      }
+    }
+    if (effectiveCwd && existsSync(join(effectiveCwd, 'AGENTS.md'))) {
+      const agentsPath = join(effectiveCwd, 'AGENTS.md');
+      items.push({
+        id: `codex:project:rule:${agentsPath}`,
+        name: 'AGENTS.md',
+        description: 'Codex project instructions (AGENTS.md)',
+        path: agentsPath,
+        source: agentsPath,
+        kind: 'rule',
+        scope: 'project',
+        harness: 'codex',
+        editable: false,
+        enabled: true,
+        active: true,
+        loadError: null,
+        version: null,
+        updatable: false,
+        removable: false,
+        packageSource: null,
+        tools: [],
+        commands: [],
+      });
+    }
+
+    // 2. Claude plugins, hooks, and CLAUDE.md rule
+    const claudeSettingsFiles: Array<{ scope: CustomResourceScope; path: string }> = [
+      { scope: 'global', path: join(this.home, '.claude', 'settings.json') },
+      { scope: 'global', path: join(this.home, '.claude', 'settings.local.json') },
+      ...(effectiveCwd
+        ? [
+            { scope: 'project' as const, path: join(effectiveCwd, '.claude', 'settings.json') },
+            { scope: 'project' as const, path: join(effectiveCwd, '.claude', 'settings.local.json') },
+          ]
+        : []),
+    ];
+    for (const entry of claudeSettingsFiles) {
+      const parsed = await readJsonDiagnostic(entry.path, 'plugins');
+      if (!parsed) continue;
+      if (isRecord(parsed.enabledPlugins)) {
+        for (const [pluginName, val] of Object.entries(parsed.enabledPlugins)) {
+          const enabled = val !== false;
+          items.push({
+            id: `claude:${entry.scope}:plugin:${pluginName}:${entry.path}`,
+            name: pluginName,
+            description: `Claude Code plugin (${entry.path})`,
+            path: entry.path,
+            source: entry.path,
+            kind: 'plugin',
+            scope: entry.scope,
+            harness: 'claude-code',
+            editable: false,
+            enabled,
+            active: enabled,
+            loadError: null,
+            version: null,
+            updatable: false,
+            removable: false,
+            packageSource: null,
+            tools: [],
+            commands: [],
+          });
+        }
+      }
+      if (isRecord(parsed.hooks)) {
+        for (const [eventName, matchers] of Object.entries(parsed.hooks)) {
+          const count = Array.isArray(matchers) ? matchers.length : 1;
+          items.push({
+            id: `claude:${entry.scope}:hook:${eventName}:${entry.path}`,
+            name: `Hook: ${eventName}`,
+            description: `${count} matcher(s) configured in ${entry.path}`,
+            path: entry.path,
+            source: entry.path,
+            kind: 'hook',
+            scope: entry.scope,
+            harness: 'claude-code',
+            editable: false,
+            enabled: true,
+            active: true,
+            loadError: null,
+            version: null,
+            updatable: false,
+            removable: false,
+            packageSource: null,
+            tools: [],
+            commands: [],
+          });
+        }
+      }
+    }
+    const installedPluginsPath = join(this.home, '.claude', 'plugins', 'installed_plugins.json');
+    const installedPlugins = await readJsonDiagnostic(installedPluginsPath, 'plugins');
+    if (installedPlugins && isRecord(installedPlugins.plugins)) {
+      for (const [pluginName, meta] of Object.entries(installedPlugins.plugins)) {
+        const version = isRecord(meta) && typeof meta.version === 'string' ? meta.version : null;
+        items.push({
+          id: `claude:global:installed-plugin:${pluginName}`,
+          name: pluginName,
+          description: `Installed Claude Code plugin (${installedPluginsPath})`,
+          path: installedPluginsPath,
+          source: installedPluginsPath,
+          kind: 'plugin',
+          scope: 'global',
+          harness: 'claude-code',
+          editable: false,
+          enabled: true,
+          active: true,
+          loadError: null,
+          version,
+          updatable: false,
+          removable: false,
+          packageSource: null,
+          tools: [],
+          commands: [],
+        });
+      }
+    }
+    if (effectiveCwd && existsSync(join(effectiveCwd, 'CLAUDE.md'))) {
+      const claudeMd = join(effectiveCwd, 'CLAUDE.md');
+      items.push({
+        id: `claude:project:rule:${claudeMd}`,
+        name: 'CLAUDE.md',
+        description: 'Claude Code project instructions (CLAUDE.md)',
+        path: claudeMd,
+        source: claudeMd,
+        kind: 'rule',
+        scope: 'project',
+        harness: 'claude-code',
+        editable: false,
+        enabled: true,
+        active: true,
+        loadError: null,
+        version: null,
+        updatable: false,
+        removable: false,
+        packageSource: null,
+        tools: [],
+        commands: [],
+      });
+    }
+
+    // 3. Antigravity plugins, hooks, and .agent/rules
+    const geminiSettingsPath = join(this.home, '.gemini', 'settings.json');
+    const geminiSettings = await readJsonDiagnostic(geminiSettingsPath, 'hooks');
+    if (geminiSettings) {
+      if (isRecord(geminiSettings.hooks)) {
+        for (const [hookName] of Object.entries(geminiSettings.hooks)) {
+          items.push({
+            id: `antigravity:global:hook:${hookName}`,
+            name: `Hook: ${hookName}`,
+            description: `Antigravity hook (${geminiSettingsPath})`,
+            path: geminiSettingsPath,
+            source: geminiSettingsPath,
+            kind: 'hook',
+            scope: 'global',
+            harness: 'antigravity',
+            editable: false,
+            enabled: true,
+            active: true,
+            loadError: null,
+            version: null,
+            updatable: false,
+            removable: false,
+            packageSource: null,
+            tools: [],
+            commands: [],
+          });
+        }
+      }
+      if (isRecord(geminiSettings.extensions)) {
+        for (const [extName, val] of Object.entries(geminiSettings.extensions)) {
+          const enabled = isRecord(val) ? val.enabled !== false : val !== false;
+          items.push({
+            id: `antigravity:global:plugin:${extName}`,
+            name: extName,
+            description: `Antigravity extension (${geminiSettingsPath})`,
+            path: geminiSettingsPath,
+            source: geminiSettingsPath,
+            kind: 'plugin',
+            scope: 'global',
+            harness: 'antigravity',
+            editable: false,
+            enabled,
+            active: enabled,
+            loadError: null,
+            version: null,
+            updatable: false,
+            removable: false,
+            packageSource: null,
+            tools: [],
+            commands: [],
+          });
+        }
+      }
+    }
+    const agyPluginsDir = join(this.home, '.gemini', 'antigravity', 'plugins');
+    if (existsSync(agyPluginsDir)) {
+      try {
+        const entries = await readdir(agyPluginsDir, { withFileTypes: true });
+        for (const entry of entries) {
+          if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+          const pPath = join(agyPluginsDir, entry.name);
+          items.push({
+            id: `antigravity:global:plugin-dir:${entry.name}`,
+            name: entry.name,
+            description: `Antigravity plugin directory (${pPath})`,
+            path: pPath,
+            source: pPath,
+            kind: 'plugin',
+            scope: 'global',
+            harness: 'antigravity',
+            editable: false,
+            enabled: true,
+            active: true,
+            loadError: null,
+            version: null,
+            updatable: false,
+            removable: false,
+            packageSource: null,
+            tools: [],
+            commands: [],
+          });
+        }
+      } catch {
+        // ignore unreadable plugin dir
+      }
+    }
+    if (effectiveCwd) {
+      const rulesDir = join(effectiveCwd, '.agent', 'rules');
+      if (existsSync(rulesDir)) {
+        try {
+          const ruleEntries = await readdir(rulesDir, { withFileTypes: true });
+          for (const entry of ruleEntries) {
+            if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.md')) continue;
+            const rPath = join(rulesDir, entry.name);
+            items.push({
+              id: `antigravity:project:rule:${rPath}`,
+              name: entry.name,
+              description: `Antigravity rule (${rPath})`,
+              path: rPath,
+              source: rPath,
+              kind: 'rule',
+              scope: 'project',
+              harness: 'antigravity',
+              editable: false,
+              enabled: true,
+              active: true,
+              loadError: null,
+              version: null,
+              updatable: false,
+              removable: false,
+              packageSource: null,
+              tools: [],
+              commands: [],
+            });
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    return { items, diagnostics };
   }
 
   private collectPromptTemplates(
@@ -957,6 +1625,221 @@ export class CustomResourceService {
     return items.sort((a, b) => a.name.localeCompare(b.name) || a.scope.localeCompare(b.scope));
   }
 
+  private buildMcpItem(input: {
+    name: string;
+    scope: CustomResourceScope;
+    harness: AgentHarnessId;
+    editable: boolean;
+    removable: boolean;
+    hasProjectOverride: boolean;
+    configPath: string;
+    raw: RawMcpServerEntry;
+    extraSecretHeaders?: CustomMcpKeyValueEntry[];
+  }): CustomMcpServerItem {
+    const enabled = input.raw.enabled !== false;
+    const rawUrl = typeof input.raw.url === 'string' && input.raw.url.length > 0 ? input.raw.url : null;
+    const isHttp = rawUrl !== null;
+    const transport: CustomMcpTransport = isHttp ? 'http' : 'stdio';
+    const exposure: CustomMcpExposure = VALID_MCP_EXPOSURES.has(input.raw.exposure as CustomMcpExposure)
+      ? (input.raw.exposure as CustomMcpExposure)
+      : 'direct';
+    const cached = this.mcpTestCache.get(this.mcpCacheKey(input.configPath, input.harness, input.name));
+    const status: CustomMcpConnectionStatus = !enabled
+      ? 'disabled'
+      : cached
+        ? cached.status
+        : 'unknown';
+    const maskedHeaders = isHttp
+      ? maskKeyValueMap(isRecord(input.raw.headers) ? input.raw.headers as Record<string, string> : undefined)
+      : [];
+    const headers = [...maskedHeaders];
+    for (const extra of input.extraSecretHeaders ?? []) {
+      if (!headers.some((h) => h.key.toLowerCase() === extra.key.toLowerCase())) {
+        headers.push(extra);
+      }
+    }
+
+    return {
+      name: input.name,
+      scope: input.scope,
+      harness: input.harness,
+      syncedHarnesses: [input.harness],
+      editable: input.editable,
+      removable: input.removable,
+      hasProjectOverride: input.hasProjectOverride,
+      transport,
+      enabled,
+      exposure,
+      description: typeof input.raw.description === 'string' && input.raw.description.trim()
+        ? input.raw.description.trim()
+        : null,
+      timeout: typeof input.raw.timeout === 'number' && Number.isFinite(input.raw.timeout)
+        ? input.raw.timeout
+        : null,
+      command: !isHttp && typeof input.raw.command === 'string' ? input.raw.command : null,
+      args: !isHttp && Array.isArray(input.raw.args) ? input.raw.args.map(String) : [],
+      cwd: !isHttp && typeof input.raw.cwd === 'string' ? input.raw.cwd : null,
+      env: !isHttp ? maskKeyValueMap(isRecord(input.raw.env) ? input.raw.env as Record<string, string> : undefined) : [],
+      url: rawUrl,
+      headers,
+      configPath: input.configPath,
+      status,
+      lastError: cached?.error ?? null,
+      lastCheckedAt: cached?.checkedAt ?? null,
+      latencyMs: cached?.latencyMs ?? null,
+      serverVersion: cached?.serverVersion ?? null,
+      instructions: cached?.instructions ?? null,
+      hasResources: cached?.hasResources ?? false,
+      tools: cached?.tools ?? [],
+    };
+  }
+
+  private async collectNativeMcpConfigs(effectiveCwd: string | null): Promise<{
+    entries: Array<{
+      name: string;
+      scope: CustomResourceScope;
+      harness: Exclude<AgentHarnessId, 'pi'>;
+      configPath: string;
+      raw: RawMcpServerEntry;
+      extraSecretHeaders?: CustomMcpKeyValueEntry[];
+    }>;
+    errors: string[];
+  }> {
+    const entries: Array<{
+      name: string;
+      scope: CustomResourceScope;
+      harness: Exclude<AgentHarnessId, 'pi'>;
+      configPath: string;
+      raw: RawMcpServerEntry;
+      extraSecretHeaders?: CustomMcpKeyValueEntry[];
+    }> = [];
+    const errors: string[] = [];
+
+    // 1. Codex config.toml
+    const codexConfigs: Array<{ scope: CustomResourceScope; path: string }> = [
+      { scope: 'global', path: join(this.codexHome(), 'config.toml') },
+      ...(effectiveCwd ? [{ scope: 'project' as const, path: join(effectiveCwd, '.codex', 'config.toml') }] : []),
+    ];
+    for (const cfg of codexConfigs) {
+      if (!existsSync(cfg.path)) continue;
+      try {
+        const parsed = parseCodexConfigToml(await readFile(cfg.path, 'utf8'));
+        for (const err of parsed.errors) errors.push(`${cfg.path}: ${err}`);
+        for (const [name, srv] of Object.entries(parsed.mcpServers)) {
+          const timeout = srv.tool_timeout_sec ?? srv.startup_timeout_sec;
+          const extraSecretHeaders: CustomMcpKeyValueEntry[] = srv.bearer_token_env_var
+            ? [{ key: 'Authorization', value: '', secret: true, hasValue: true }]
+            : [];
+          entries.push({
+            name,
+            scope: cfg.scope,
+            harness: 'codex',
+            configPath: cfg.path,
+            raw: {
+              ...(srv.command ? { command: srv.command } : {}),
+              ...(srv.args ? { args: srv.args } : {}),
+              ...(srv.cwd ? { cwd: srv.cwd } : {}),
+              ...(srv.env ? { env: srv.env } : {}),
+              ...(srv.url ? { url: srv.url } : {}),
+              ...(srv.http_headers ? { headers: srv.http_headers } : {}),
+              ...(srv.enabled !== undefined ? { enabled: srv.enabled } : {}),
+              ...(timeout !== undefined ? { timeout } : {}),
+            },
+            ...(extraSecretHeaders.length > 0 ? { extraSecretHeaders } : {}),
+          });
+        }
+      } catch (error) {
+        errors.push(`${cfg.path}: ${errorMessage(error)}`);
+      }
+    }
+
+    // 2. Claude ~/.claude.json & <cwd>/.mcp.json
+    const claudeGlobalPath = join(this.home, '.claude.json');
+    if (existsSync(claudeGlobalPath)) {
+      try {
+        const raw = JSON.parse(stripBom(await readFile(claudeGlobalPath, 'utf8'))) as unknown;
+        if (isRecord(raw)) {
+          if (isRecord(raw.mcpServers)) {
+            for (const [name, srv] of Object.entries(raw.mcpServers)) {
+              if (!isRecord(srv)) continue;
+              entries.push({
+                name,
+                scope: 'global',
+                harness: 'claude-code',
+                configPath: claudeGlobalPath,
+                raw: srv as RawMcpServerEntry,
+              });
+            }
+          }
+          if (effectiveCwd && isRecord(raw.projects)) {
+            const projEntry = raw.projects[effectiveCwd];
+            if (isRecord(projEntry) && isRecord(projEntry.mcpServers)) {
+              for (const [name, srv] of Object.entries(projEntry.mcpServers)) {
+                if (!isRecord(srv)) continue;
+                entries.push({
+                  name,
+                  scope: 'project',
+                  harness: 'claude-code',
+                  configPath: claudeGlobalPath,
+                  raw: srv as RawMcpServerEntry,
+                });
+              }
+            }
+          }
+        }
+      } catch (error) {
+        errors.push(`${claudeGlobalPath}: ${errorMessage(error)}`);
+      }
+    }
+    if (effectiveCwd) {
+      const claudeProjectPath = join(effectiveCwd, '.mcp.json');
+      const projectRead = await this.readRawMcpFile(claudeProjectPath);
+      if (projectRead.error) errors.push(projectRead.error);
+      for (const [name, srv] of Object.entries(projectRead.data.mcpServers ?? {})) {
+        if (!isRecord(srv)) continue;
+        entries.push({
+          name,
+          scope: 'project',
+          harness: 'claude-code',
+          configPath: claudeProjectPath,
+          raw: srv,
+        });
+      }
+    }
+
+    // 3. Antigravity ~/.gemini/config/mcp_config.json & <cwd>/.gemini/mcp_config.json
+    const agyConfigs: Array<{ scope: CustomResourceScope; path: string }> = [
+      { scope: 'global', path: join(this.home, '.gemini', 'config', 'mcp_config.json') },
+      ...(effectiveCwd ? [{ scope: 'project' as const, path: join(effectiveCwd, '.gemini', 'mcp_config.json') }] : []),
+    ];
+    for (const cfg of agyConfigs) {
+      const readRes = await this.readRawMcpFile(cfg.path);
+      if (readRes.error) errors.push(readRes.error);
+      for (const [name, srv] of Object.entries(readRes.data.mcpServers ?? {})) {
+        if (!isRecord(srv)) continue;
+        const normalizedUrl = typeof srv.url === 'string' && srv.url
+          ? srv.url
+          : typeof srv.serverUrl === 'string' && srv.serverUrl
+            ? srv.serverUrl
+            : typeof srv.httpUrl === 'string' && srv.httpUrl
+              ? srv.httpUrl
+              : undefined;
+        entries.push({
+          name,
+          scope: cfg.scope,
+          harness: 'antigravity',
+          configPath: cfg.path,
+          raw: {
+            ...srv,
+            ...(normalizedUrl ? { url: normalizedUrl } : {}),
+          },
+        });
+      }
+    }
+
+    return { entries, errors };
+  }
+
   private async collectMcpServers(effectiveCwd: string | null): Promise<{
     servers: CustomMcpServerItem[];
     errors: string[];
@@ -970,7 +1853,7 @@ export class CustomResourceService {
     const projectRead = projectPath ? await this.readRawMcpFile(projectPath) : { data: {}, error: null };
     if (projectRead.error) errors.push(projectRead.error);
 
-    const merged = new Map<string, {
+    const mergedPi = new Map<string, {
       name: string;
       scope: CustomResourceScope;
       hasProjectOverride: boolean;
@@ -985,7 +1868,7 @@ export class CustomResourceService {
         errors.push(`${globalPath}: ${validated}`);
         continue;
       }
-      merged.set(name, {
+      mergedPi.set(name, {
         name,
         scope: 'global',
         hasProjectOverride: false,
@@ -998,12 +1881,12 @@ export class CustomResourceService {
       for (const [name, entry] of Object.entries(projectRead.data.mcpServers ?? {})) {
         if (!isRecord(entry)) continue;
         if (isMcpServerOverride(entry)) {
-          const base = merged.get(name);
+          const base = mergedPi.get(name);
           if (!base) {
             errors.push(`${projectPath}: server "${name}" needs "command" or "url", or a global server to override`);
             continue;
           }
-          merged.set(name, {
+          mergedPi.set(name, {
             ...base,
             hasProjectOverride: true,
             raw: { ...base.raw, ...entry },
@@ -1015,7 +1898,7 @@ export class CustomResourceService {
           errors.push(`${projectPath}: ${validated}`);
           continue;
         }
-        merged.set(name, {
+        mergedPi.set(name, {
           name,
           scope: 'project',
           hasProjectOverride: false,
@@ -1026,59 +1909,107 @@ export class CustomResourceService {
     }
 
     const servers: CustomMcpServerItem[] = [];
-    for (const item of merged.values()) {
-      const enabled = item.raw.enabled !== false;
-      const rawUrl = typeof item.raw.url === 'string' && item.raw.url.length > 0 ? item.raw.url : null;
-      const isHttp = rawUrl !== null;
-      const transport: CustomMcpTransport = isHttp ? 'http' : 'stdio';
-      const exposure: CustomMcpExposure = VALID_MCP_EXPOSURES.has(item.raw.exposure as CustomMcpExposure)
-        ? (item.raw.exposure as CustomMcpExposure)
-        : 'direct';
-      const cached = this.mcpTestCache.get(this.mcpCacheKey(item.configPath, item.name));
-      const status: CustomMcpConnectionStatus = !enabled
-        ? 'disabled'
-        : cached
-          ? cached.status
-          : 'unknown';
+    for (const item of mergedPi.values()) {
+      servers.push(this.buildMcpItem({
+        ...item,
+        harness: 'pi',
+        editable: true,
+        removable: true,
+      }));
+    }
 
-      servers.push({
+    const native = await this.collectNativeMcpConfigs(effectiveCwd);
+    errors.push(...native.errors);
+    for (const item of native.entries) {
+      servers.push(this.buildMcpItem({
         name: item.name,
         scope: item.scope,
-        hasProjectOverride: item.hasProjectOverride,
-        transport,
-        enabled,
-        exposure,
-        description: typeof item.raw.description === 'string' && item.raw.description.trim()
-          ? item.raw.description.trim()
-          : null,
-        timeout: typeof item.raw.timeout === 'number' && Number.isFinite(item.raw.timeout)
-          ? item.raw.timeout
-          : null,
-        command: !isHttp && typeof item.raw.command === 'string' ? item.raw.command : null,
-        args: !isHttp && Array.isArray(item.raw.args) ? item.raw.args.map(String) : [],
-        cwd: !isHttp && typeof item.raw.cwd === 'string' ? item.raw.cwd : null,
-        env: !isHttp ? maskKeyValueMap(isRecord(item.raw.env) ? item.raw.env as Record<string, string> : undefined) : [],
-        url: rawUrl,
-        headers: isHttp ? maskKeyValueMap(isRecord(item.raw.headers) ? item.raw.headers as Record<string, string> : undefined) : [],
+        harness: item.harness,
+        editable: false,
+        removable: false,
+        hasProjectOverride: false,
         configPath: item.configPath,
-        status,
-        lastError: cached?.error ?? null,
-        lastCheckedAt: cached?.checkedAt ?? null,
-        latencyMs: cached?.latencyMs ?? null,
-        serverVersion: cached?.serverVersion ?? null,
-        instructions: cached?.instructions ?? null,
-        hasResources: cached?.hasResources ?? false,
-        tools: cached?.tools ?? [],
-      });
+        raw: item.raw,
+        extraSecretHeaders: item.extraSecretHeaders,
+      }));
+    }
+
+    // Annotate syncedHarnesses per server name across engines
+    const harnessesByName = new Map<string, Set<AgentHarnessId>>();
+    for (const srv of servers) {
+      const h = srv.harness;
+      if (!h || h === 'universal') continue;
+      let set = harnessesByName.get(srv.name);
+      if (!set) {
+        set = new Set<AgentHarnessId>();
+        harnessesByName.set(srv.name, set);
+      }
+      set.add(h);
+    }
+    for (const srv of servers) {
+      const set = harnessesByName.get(srv.name);
+      if (set) {
+        srv.syncedHarnesses = [...set];
+      }
     }
 
     return {
-      servers: servers.sort((a, b) => a.name.localeCompare(b.name)),
+      servers: servers.sort((a, b) => a.name.localeCompare(b.name) || String(a.harness ?? 'pi').localeCompare(String(b.harness ?? 'pi'))),
       errors,
     };
   }
 
   // ---- Skills Operations ----
+
+  private resolveSkillTargets(
+    harness?: CustomHarnessScope,
+    syncTargets?: ReadonlyArray<AgentHarnessId>,
+  ): AgentHarnessId[] {
+    if (syncTargets && syncTargets.length > 0) {
+      return [...new Set(syncTargets)];
+    }
+    if (harness === 'universal') {
+      return [...ALL_HARNESS_IDS];
+    }
+    if (harness) {
+      return [harness];
+    }
+    return ['pi'];
+  }
+
+  private async linkSkillDirToTargets(
+    canonicalDir: string,
+    folderName: string,
+    targets: ReadonlyArray<AgentHarnessId>,
+    scope: CustomResourceScope,
+    effectiveCwd: string | null,
+    overwrite = false,
+  ): Promise<void> {
+    const canonicalReal = await realpath(canonicalDir).catch(() => resolve(canonicalDir));
+    for (const target of targets) {
+      const targetRoot = this.skillRootFor(target, scope, effectiveCwd);
+      const targetDir = join(targetRoot, folderName);
+      if (resolve(targetDir) === resolve(canonicalDir)) continue;
+      await mkdir(targetRoot, { recursive: true });
+      const existingStat = await lstat(targetDir).catch(() => null);
+      if (existingStat) {
+        const existingReal = await realpath(targetDir).catch(() => null);
+        if (existingReal === canonicalReal) continue;
+        if (!overwrite) continue;
+        await rm(targetDir, { recursive: true, force: true });
+      }
+      try {
+        await symlink(canonicalDir, targetDir, 'dir');
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'EPERM' || code === 'ENOTSUP' || code === 'EACCES') {
+          await copySkillDir(canonicalDir, targetDir);
+        } else {
+          throw error;
+        }
+      }
+    }
+  }
 
   async readSkillContent(options: { filePath: string; cwd?: string; deviceId?: string }): Promise<CustomSkillContent> {
     const { skill } = await this.findSkillInSnapshot(options);
@@ -1103,7 +2034,25 @@ export class CustomResourceService {
       throw new HttpError(403, 'This skill is read-only and cannot be edited directly');
     }
     await atomicWriteFile(skill.filePath, options.content);
-    this.onConfigChanged?.(skill.scope === 'project' ? (snapshot.cwd ?? undefined) : undefined);
+
+    // Propagate writes to any non-symlink synced copies (e.g. copy fallback on Windows)
+    const canonicalReal = await realpath(skill.filePath).catch(() => resolve(skill.filePath));
+    const folderName = basename(skill.baseDir);
+    if (basename(skill.filePath) === 'SKILL.md' && (skill.syncedHarnesses?.length ?? 0) > 1) {
+      for (const engine of skill.syncedHarnesses ?? []) {
+        if (skill.scope === 'project' && !snapshot.cwd) continue;
+        const root = this.skillRootFor(engine, skill.scope, snapshot.cwd);
+        const candidate = join(root, folderName, 'SKILL.md');
+        if (!existsSync(candidate)) continue;
+        const candidateReal = await realpath(candidate).catch(() => resolve(candidate));
+        if (candidateReal !== canonicalReal) {
+          await atomicWriteFile(candidate, options.content);
+        }
+      }
+    }
+
+    const affectedHarness = skill.harness && skill.harness !== 'universal' ? skill.harness : undefined;
+    await this.onConfigChanged?.(skill.scope === 'project' ? (snapshot.cwd ?? undefined) : undefined, affectedHarness);
 
     const { frontmatter } = parseFrontmatter<{ name?: string }>(options.content);
     return {
@@ -1121,14 +2070,16 @@ export class CustomResourceService {
     description: string;
     content: string;
     disableModelInvocation?: boolean;
+    harness?: CustomHarnessScope;
+    syncTargets?: AgentHarnessId[];
     cwd?: string;
     deviceId?: string;
   }): Promise<CustomResourcesSnapshot> {
     const effectiveCwd = await this.resolveProjectCwd(options.cwd, options.deviceId, options.scope === 'project');
     const folderName = sanitizeFolderName(options.name);
-    const targetBase = options.scope === 'project'
-      ? join(effectiveCwd!, '.pi', 'skills')
-      : join(this.agentDir, 'skills');
+    const targets = this.resolveSkillTargets(options.harness, options.syncTargets);
+    const canonicalHarness: AgentHarnessId = targets.includes('pi') ? 'pi' : targets[0]!;
+    const targetBase = this.skillRootFor(canonicalHarness, options.scope, effectiveCwd);
     const skillDir = join(targetBase, folderName);
     const skillFile = join(skillDir, 'SKILL.md');
     if (existsSync(skillFile)) {
@@ -1150,7 +2101,12 @@ export class CustomResourceService {
         ].join('\n');
 
     await atomicWriteFile(skillFile, finalContent);
-    return this.notifyAndRefresh(options.scope, effectiveCwd, options.deviceId);
+    await this.linkSkillDirToTargets(skillDir, folderName, targets, options.scope, effectiveCwd, false);
+    const affectedHarness = (options.harness && options.harness !== 'universal' && targets.length === 1)
+      || (options.syncTargets && targets.length === 1)
+      ? targets[0]
+      : undefined;
+    return this.notifyAndRefresh(options.scope, effectiveCwd, options.deviceId, affectedHarness);
   }
 
   async importSkill(options: {
@@ -1159,6 +2115,8 @@ export class CustomResourceService {
     sourceType?: 'auto' | 'local' | 'git';
     name?: string;
     subpath?: string;
+    harness?: CustomHarnessScope;
+    syncTargets?: AgentHarnessId[];
     cwd?: string;
     deviceId?: string;
   }): Promise<{ imported: string[]; snapshot: CustomResourcesSnapshot }> {
@@ -1172,15 +2130,16 @@ export class CustomResourceService {
         ? 'git'
         : 'local';
 
-    const targetRoot = options.scope === 'project'
-      ? join(effectiveCwd!, '.pi', 'skills')
-      : join(this.agentDir, 'skills');
+    const targets = this.resolveSkillTargets(options.harness, options.syncTargets);
+    const canonicalHarness: AgentHarnessId = targets.includes('pi') ? 'pi' : targets[0]!;
+    const targetRoot = this.skillRootFor(canonicalHarness, options.scope, effectiveCwd);
     await mkdir(targetRoot, { recursive: true });
 
     const imported: string[] = [];
+    let syncedDir: { dir: string; folderName: string } | null = null;
 
     if (detectedType === 'local') {
-      const expanded = resolve(expandHome(rawSource));
+      const expanded = resolve(expandHome(rawSource, this.home));
       if (!existsSync(expanded)) {
         throw new HttpError(404, `Local skill source not found: ${expanded}`);
       }
@@ -1200,6 +2159,7 @@ export class CustomResourceService {
         await cp(sourceReal, join(destDir, 'SKILL.md'), { force: true });
         await writeSkillMeta(destDir, { sourceType: 'local', source: sourceReal, importedAt: now, updatedAt: now });
         imported.push(join(destDir, 'SKILL.md'));
+        syncedDir = { dir: destDir, folderName };
       } else if (sourceStat.isDirectory()) {
         const subDir = options.subpath?.trim() ? resolve(sourceReal, options.subpath.trim()) : sourceReal;
         if (!isUnderDir(subDir, sourceReal) || !existsSync(subDir)) {
@@ -1225,6 +2185,7 @@ export class CustomResourceService {
         });
         const reloaded = loadSkillsFromDir({ dir: destDir, source: 'import' });
         imported.push(...reloaded.skills.map((s) => s.filePath));
+        syncedDir = { dir: destDir, folderName };
       } else {
         throw new HttpError(400, 'Skill source must be a file or directory');
       }
@@ -1262,13 +2223,45 @@ export class CustomResourceService {
         });
         const reloaded = loadSkillsFromDir({ dir: destDir, source: 'import' });
         imported.push(...reloaded.skills.map((s) => s.filePath));
+        syncedDir = { dir: destDir, folderName };
       } finally {
         await rm(tempDir, { recursive: true, force: true });
       }
     }
 
-    const snapshot = await this.notifyAndRefresh(options.scope, effectiveCwd, options.deviceId);
+    if (syncedDir) {
+      await this.linkSkillDirToTargets(syncedDir.dir, syncedDir.folderName, targets, options.scope, effectiveCwd, true);
+    }
+
+    const affectedHarness = (options.harness && options.harness !== 'universal' && targets.length === 1)
+      || (options.syncTargets && targets.length === 1)
+      ? targets[0]
+      : undefined;
+    const snapshot = await this.notifyAndRefresh(options.scope, effectiveCwd, options.deviceId, affectedHarness);
     return { imported, snapshot };
+  }
+
+  async syncSkill(options: {
+    filePath: string;
+    targets: AgentHarnessId[];
+    scope?: CustomResourceScope;
+    cwd?: string;
+    deviceId?: string;
+  }): Promise<CustomResourcesSnapshot> {
+    const { snapshot, skill } = await this.findSkillInSnapshot(options);
+    const targetScope = options.scope ?? skill.scope;
+    if (targetScope === 'project' && !snapshot.cwd) {
+      throw new HttpError(400, 'Project scope requires an active project directory (cwd)');
+    }
+    const targets = [...new Set(options.targets)];
+    if (targets.length === 0) {
+      throw new HttpError(400, 'At least one target harness is required');
+    }
+    const canonicalDir = await realpath(skill.baseDir).catch(() => resolve(skill.baseDir));
+    const folderName = sanitizeFolderName(basename(canonicalDir) || basename(skill.baseDir) || skill.name);
+    await this.linkSkillDirToTargets(canonicalDir, folderName, targets, targetScope, snapshot.cwd, true);
+    const affectedHarness = targets.length === 1 ? targets[0] : undefined;
+    return this.notifyAndRefresh(targetScope, snapshot.cwd, options.deviceId, affectedHarness);
   }
 
   async updateSkill(options: {
@@ -1278,9 +2271,25 @@ export class CustomResourceService {
   }): Promise<{ updated: boolean; message: string; snapshot: CustomResourcesSnapshot }> {
     const { snapshot, skill } = await this.findSkillInSnapshot(options);
 
-    const boundary = skill.scope === 'project' && snapshot.cwd
+    const candidateRootEntries = await Promise.all(
+      ALL_HARNESS_IDS.map(async (engine) => {
+        const root = this.skillRootFor(engine, skill.scope, skill.scope === 'project' ? snapshot.cwd : null);
+        return { root, realRoot: await realpath(root).catch(() => resolve(root)) };
+      }),
+    );
+    const canonicalFile = await realpath(skill.filePath).catch(() => resolve(skill.filePath));
+    const canonicalDir = basename(canonicalFile) === 'SKILL.md'
+      ? dirname(canonicalFile)
+      : await realpath(skill.baseDir).catch(() => resolve(skill.baseDir));
+    const matchedRoot = candidateRootEntries.find(
+      ({ root, realRoot }) => isUnderDir(canonicalFile, root) || isUnderDir(canonicalFile, realRoot),
+    );
+    const fallbackBoundary = skill.scope === 'project' && snapshot.cwd
       ? join(snapshot.cwd, '.pi', 'skills')
       : join(this.agentDir, 'skills');
+    const boundary = matchedRoot
+      ? (isUnderDir(canonicalFile, matchedRoot.realRoot) ? matchedRoot.realRoot : matchedRoot.root)
+      : await realpath(fallbackBoundary).catch(() => resolve(fallbackBoundary));
 
     if (skill.origin === 'package') {
       const { packageManager } = this.createManagers(snapshot.cwd);
@@ -1289,7 +2298,7 @@ export class CustomResourceService {
       return { updated: true, message: `已更新技能包 ${skill.source}`, snapshot: refreshed };
     }
 
-    const gitRoot = findGitRootUpward(skill.baseDir, boundary);
+    const gitRoot = findGitRootUpward(canonicalDir, boundary);
     if (gitRoot) {
       const before = (await runGit(['rev-parse', 'HEAD'], gitRoot)).stdout;
       await runGit(['pull', '--ff-only'], gitRoot);
@@ -1308,7 +2317,7 @@ export class CustomResourceService {
       };
     }
 
-    const sourceMeta = await findSkillSourceMeta(skill.baseDir, boundary);
+    const sourceMeta = await findSkillSourceMeta(canonicalDir, boundary);
     if (sourceMeta) {
       const { dir, meta } = sourceMeta;
       const now = new Date().toISOString();
@@ -1391,15 +2400,77 @@ export class CustomResourceService {
       throw new HttpError(403, 'Skills provided by an extension package must be removed via Extensions');
     }
 
-    const globalSkillsDir = join(this.agentDir, 'skills');
-    const projectSkillsDir = snapshot.cwd ? join(snapshot.cwd, '.pi', 'skills') : null;
-    const managedRoot = skill.scope === 'project' ? projectSkillsDir : globalSkillsDir;
+    const requestedResolved = resolve(options.filePath);
+    const requestedParent = dirname(requestedResolved);
+    const requestedFileStat = await lstat(requestedResolved).catch(() => null);
+    const requestedParentStat = await lstat(requestedParent).catch(() => null);
+    const isRequestedSymlinkOnly = Boolean(
+      requestedFileStat?.isSymbolicLink() || requestedParentStat?.isSymbolicLink(),
+    );
 
-    if (managedRoot && isUnderDir(skill.filePath, managedRoot)) {
-      if (basename(skill.filePath) === 'SKILL.md' && resolve(skill.baseDir) !== resolve(managedRoot)) {
-        await rm(skill.baseDir, { recursive: true, force: true });
+    if (isRequestedSymlinkOnly) {
+      if (requestedFileStat?.isSymbolicLink()) {
+        await unlink(requestedResolved).catch(() => undefined);
+      } else if (requestedParentStat?.isSymbolicLink()) {
+        await unlink(requestedParent).catch(() => undefined);
+      }
+      const affectedHarness = skill.harness && skill.harness !== 'universal' ? skill.harness : undefined;
+      return this.notifyAndRefresh(skill.scope, snapshot.cwd, options.deviceId, affectedHarness);
+    }
+
+    const canonicalFile = await realpath(skill.filePath).catch(() => resolve(skill.filePath));
+    const canonicalDir = basename(canonicalFile) === 'SKILL.md'
+      ? dirname(canonicalFile)
+      : await realpath(skill.baseDir).catch(() => resolve(skill.baseDir));
+    const managedRoots = ALL_HARNESS_IDS.flatMap((engine) => {
+      if (skill.scope === 'project') {
+        return snapshot.cwd ? [this.skillRootFor(engine, 'project', snapshot.cwd)] : [];
+      }
+      return [this.skillRootFor(engine, 'global', null)];
+    });
+    const managedRootEntries = await Promise.all(
+      managedRoots.map(async (rootDir) => ({
+        rootDir,
+        realRootDir: await realpath(rootDir).catch(() => resolve(rootDir)),
+      })),
+    );
+
+    // Clean up symlinks in all engine skill directories that point to this canonical skill
+    for (const { rootDir } of managedRootEntries) {
+      if (!existsSync(rootDir)) continue;
+      const entries = await readdir(rootDir, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        const candidate = join(rootDir, entry.name);
+        if (entry.isSymbolicLink()) {
+          const targetReal = await realpath(candidate).catch(() => null);
+          if (targetReal === canonicalDir || targetReal === canonicalFile) {
+            await unlink(candidate).catch(() => undefined);
+          }
+        } else if (entry.isDirectory()) {
+          const candidateSkill = join(candidate, 'SKILL.md');
+          const fileStat = await lstat(candidateSkill).catch(() => null);
+          if (fileStat?.isSymbolicLink()) {
+            const targetReal = await realpath(candidateSkill).catch(() => null);
+            if (targetReal === canonicalFile) {
+              await unlink(candidateSkill).catch(() => undefined);
+            }
+          }
+        }
+      }
+    }
+
+    const managedRootEntry = managedRootEntries.find(
+      ({ rootDir, realRootDir }) => isUnderDir(canonicalFile, rootDir) || isUnderDir(canonicalFile, realRootDir),
+    );
+    if (managedRootEntry) {
+      if (
+        basename(canonicalFile) === 'SKILL.md'
+        && resolve(canonicalDir) !== resolve(managedRootEntry.rootDir)
+        && resolve(canonicalDir) !== resolve(managedRootEntry.realRootDir)
+      ) {
+        await rm(canonicalDir, { recursive: true, force: true });
       } else {
-        await rm(skill.filePath, { force: true });
+        await rm(canonicalFile, { force: true });
       }
     }
 
@@ -1409,14 +2480,17 @@ export class CustomResourceService {
     const current = skill.scope === 'project'
       ? (settingsManager.getProjectSettings().skills ?? [])
       : (settingsManager.getGlobalSettings().skills ?? []);
-    const rel = toPosixPath(relative(baseDir, skill.filePath));
-    const abs = toPosixPath(skill.filePath);
-    const parentRel = toPosixPath(relative(baseDir, skill.baseDir));
-    const parentAbs = toPosixPath(skill.baseDir);
-    const cleaned = current.filter((entry) => {
-      const normalized = normalizeOverrideEntry(entry);
-      return normalized !== rel && normalized !== abs && normalized !== parentRel && normalized !== parentAbs;
-    });
+    const candidateTargets = new Set([
+      toPosixPath(relative(baseDir, skill.filePath)),
+      toPosixPath(skill.filePath),
+      toPosixPath(relative(baseDir, skill.baseDir)),
+      toPosixPath(skill.baseDir),
+      toPosixPath(relative(baseDir, canonicalFile)),
+      toPosixPath(canonicalFile),
+      toPosixPath(relative(baseDir, canonicalDir)),
+      toPosixPath(canonicalDir),
+    ]);
+    const cleaned = current.filter((entry) => !candidateTargets.has(normalizeOverrideEntry(entry)));
     if (cleaned.length !== current.length) {
       if (skill.scope === 'project') {
         settingsManager.setProjectSkillPaths(cleaned);
@@ -1426,7 +2500,8 @@ export class CustomResourceService {
       await settingsManager.flush();
     }
 
-    return this.notifyAndRefresh(skill.scope, snapshot.cwd, options.deviceId);
+    const affectedHarness = skill.harness && skill.harness !== 'universal' ? skill.harness : undefined;
+    return this.notifyAndRefresh(skill.scope, snapshot.cwd, options.deviceId, affectedHarness);
   }
 
   // ---- MCP Server Operations ----
@@ -1520,7 +2595,7 @@ export class CustomResourceService {
     servers[name] = entry;
     data.mcpServers = servers;
     await this.writeRawMcpFile(configPath, data, options.scope);
-    this.mcpTestCache.delete(this.mcpCacheKey(configPath, name));
+    this.mcpTestCache.delete(this.mcpCacheKey(configPath, 'pi', name));
 
     return this.notifyAndRefresh(options.scope, effectiveCwd, options.deviceId);
   }
@@ -1577,14 +2652,156 @@ export class CustomResourceService {
     delete servers[options.name];
     data.mcpServers = servers;
     await this.writeRawMcpFile(configPath, data, options.scope);
-    this.mcpTestCache.delete(this.mcpCacheKey(configPath, options.name));
+    this.mcpTestCache.delete(this.mcpCacheKey(configPath, 'pi', options.name));
 
     return this.notifyAndRefresh(options.scope, effectiveCwd, options.deviceId);
+  }
+
+  async syncMcpServer(options: {
+    name: string;
+    scope?: CustomResourceScope;
+    targets: AgentHarnessId[];
+    cwd?: string;
+    deviceId?: string;
+  }): Promise<CustomResourcesSnapshot> {
+    const effectiveCwd = await this.resolveProjectCwd(options.cwd, options.deviceId, options.scope === 'project');
+    const globalPath = this.mcpConfigPath('global', effectiveCwd);
+    const projectPath = effectiveCwd ? this.mcpConfigPath('project', effectiveCwd) : null;
+
+    let sourceScope: CustomResourceScope = options.scope ?? 'global';
+    let rawEntry: RawMcpServerEntry | undefined;
+
+    if (projectPath && (!options.scope || options.scope === 'project')) {
+      const projectRead = await this.readRawMcpFile(projectPath);
+      const projEntry = projectRead.data.mcpServers?.[options.name];
+      if (projEntry && !isMcpServerOverride(projEntry)) {
+        sourceScope = 'project';
+        rawEntry = projEntry;
+      } else if (projEntry && isMcpServerOverride(projEntry)) {
+        const globalRead = await this.readRawMcpFile(globalPath);
+        const base = globalRead.data.mcpServers?.[options.name];
+        if (base) {
+          sourceScope = 'global';
+          rawEntry = { ...base, ...projEntry };
+        }
+      }
+    }
+    if (!rawEntry && (!options.scope || options.scope === 'global')) {
+      const globalRead = await this.readRawMcpFile(globalPath);
+      const globalEntry = globalRead.data.mcpServers?.[options.name];
+      if (globalEntry) {
+        sourceScope = 'global';
+        rawEntry = globalEntry;
+      }
+    }
+    if (!rawEntry) {
+      throw new HttpError(404, `MCP server "${options.name}" not found in Echora configuration`);
+    }
+
+    const targets = [...new Set(options.targets)].filter((t): t is Exclude<AgentHarnessId, 'pi'> => t !== 'pi');
+    if (targets.length === 0) {
+      throw new HttpError(400, 'At least one external target harness (codex, claude-code, antigravity) is required');
+    }
+
+    for (const target of targets) {
+      if (target === 'codex') {
+        const codexPath = sourceScope === 'project'
+          ? join(effectiveCwd!, '.codex', 'config.toml')
+          : join(this.codexHome(), 'config.toml');
+        const existingToml = existsSync(codexPath) ? await readFile(codexPath, 'utf8') : '';
+        const nextToml = upsertCodexTomlMcpServer(existingToml, options.name, {
+          ...(typeof rawEntry.command === 'string' ? { command: rawEntry.command } : {}),
+          ...(Array.isArray(rawEntry.args) ? { args: rawEntry.args.map(String) } : {}),
+          ...(typeof rawEntry.cwd === 'string' ? { cwd: rawEntry.cwd } : {}),
+          ...(isRecord(rawEntry.env) ? { env: rawEntry.env as Record<string, string> } : {}),
+          ...(typeof rawEntry.url === 'string' ? { url: rawEntry.url } : {}),
+          ...(isRecord(rawEntry.headers) ? { http_headers: rawEntry.headers as Record<string, string> } : {}),
+          ...(rawEntry.enabled !== undefined ? { enabled: rawEntry.enabled !== false } : {}),
+          ...(typeof rawEntry.timeout === 'number' ? { tool_timeout_sec: Math.round(rawEntry.timeout) } : {}),
+        });
+        await atomicWriteFile(codexPath, nextToml, sourceScope === 'global' ? 0o600 : undefined);
+      } else if (target === 'claude-code') {
+        const disabled = rawEntry.enabled === false;
+        if (sourceScope === 'project') {
+          const mcpJsonPath = join(effectiveCwd!, '.mcp.json');
+          const current = await this.readRawMcpFile(mcpJsonPath);
+          const nextServers = { ...(current.data.mcpServers ?? {}) };
+          if (disabled) {
+            if (options.name in nextServers) {
+              delete nextServers[options.name];
+              await this.writeRawMcpFile(mcpJsonPath, { ...current.data, mcpServers: nextServers }, 'project');
+            }
+          } else {
+            nextServers[options.name] = this.toNativeJsonMcpEntry(rawEntry);
+            await this.writeRawMcpFile(mcpJsonPath, { ...current.data, mcpServers: nextServers }, 'project');
+          }
+        } else {
+          const claudeJsonPath = join(this.home, '.claude.json');
+          const parsed: Record<string, unknown> = existsSync(claudeJsonPath)
+            ? ((await readJsonFileIfExists<Record<string, unknown>>(claudeJsonPath).catch(() => ({}))) ?? {})
+            : {};
+          const existingMcp = isRecord(parsed.mcpServers) ? { ...parsed.mcpServers } : {};
+          if (disabled) {
+            if (options.name in existingMcp) {
+              delete existingMcp[options.name];
+              await atomicWriteFile(
+                claudeJsonPath,
+                `${JSON.stringify({ ...parsed, mcpServers: existingMcp }, null, 2)}\n`,
+                0o600,
+              );
+            }
+          } else {
+            existingMcp[options.name] = this.toNativeJsonMcpEntry(rawEntry);
+            await atomicWriteFile(
+              claudeJsonPath,
+              `${JSON.stringify({ ...parsed, mcpServers: existingMcp }, null, 2)}\n`,
+              0o600,
+            );
+          }
+        }
+      } else if (target === 'antigravity') {
+        const disabled = rawEntry.enabled === false;
+        const agyPath = sourceScope === 'project'
+          ? join(effectiveCwd!, '.gemini', 'mcp_config.json')
+          : join(this.home, '.gemini', 'config', 'mcp_config.json');
+        const current = await this.readRawMcpFile(agyPath);
+        const nextServers = { ...(current.data.mcpServers ?? {}) };
+        if (disabled) {
+          if (options.name in nextServers) {
+            delete nextServers[options.name];
+            await this.writeRawMcpFile(agyPath, { ...current.data, mcpServers: nextServers }, sourceScope);
+          }
+        } else {
+          nextServers[options.name] = this.toNativeJsonMcpEntry(rawEntry);
+          await this.writeRawMcpFile(agyPath, { ...current.data, mcpServers: nextServers }, sourceScope);
+        }
+      }
+    }
+
+    const affectedHarness = targets.length === 1 ? targets[0] : undefined;
+    return this.notifyAndRefresh(sourceScope, effectiveCwd, options.deviceId, affectedHarness);
+  }
+
+  private toNativeJsonMcpEntry(raw: RawMcpServerEntry): Record<string, unknown> {
+    if (typeof raw.url === 'string' && raw.url.length > 0) {
+      return {
+        type: 'http',
+        url: raw.url,
+        ...(isRecord(raw.headers) && Object.keys(raw.headers).length > 0 ? { headers: raw.headers } : {}),
+      };
+    }
+    return {
+      command: raw.command,
+      ...(Array.isArray(raw.args) && raw.args.length > 0 ? { args: raw.args } : {}),
+      ...(typeof raw.cwd === 'string' && raw.cwd.trim() ? { cwd: raw.cwd } : {}),
+      ...(isRecord(raw.env) && Object.keys(raw.env).length > 0 ? { env: raw.env } : {}),
+    };
   }
 
   async testMcpServer(options: {
     name: string;
     scope?: CustomResourceScope;
+    harness?: AgentHarnessId;
     cwd?: string;
     deviceId?: string;
   }): Promise<{ result: CustomMcpTestResult; snapshot: CustomResourcesSnapshot }> {
@@ -1593,34 +2810,55 @@ export class CustomResourceService {
     const projectPath = effectiveCwd ? this.mcpConfigPath('project', effectiveCwd) : null;
 
     let targetScope: CustomResourceScope = options.scope ?? 'global';
+    let targetHarness: AgentHarnessId = options.harness ?? 'pi';
     let targetConfigPath = globalPath;
     let rawEntry: RawMcpServerEntry | undefined;
 
-    if (projectPath && (!options.scope || options.scope === 'project')) {
-      const projectRead = await this.readRawMcpFile(projectPath);
-      const projEntry = projectRead.data.mcpServers?.[options.name];
-      if (projEntry && !isMcpServerOverride(projEntry)) {
-        targetScope = 'project';
-        targetConfigPath = projectPath;
-        rawEntry = projEntry;
-      } else if (projEntry && isMcpServerOverride(projEntry)) {
+    if (!options.harness || options.harness === 'pi') {
+      if (projectPath && (!options.scope || options.scope === 'project')) {
+        const projectRead = await this.readRawMcpFile(projectPath);
+        const projEntry = projectRead.data.mcpServers?.[options.name];
+        if (projEntry && !isMcpServerOverride(projEntry)) {
+          targetScope = 'project';
+          targetHarness = 'pi';
+          targetConfigPath = projectPath;
+          rawEntry = projEntry;
+        } else if (projEntry && isMcpServerOverride(projEntry)) {
+          const globalRead = await this.readRawMcpFile(globalPath);
+          const base = globalRead.data.mcpServers?.[options.name];
+          if (base) {
+            targetScope = 'global';
+            targetHarness = 'pi';
+            targetConfigPath = globalPath;
+            rawEntry = { ...base, ...projEntry };
+          }
+        }
+      }
+
+      if (!rawEntry && (!options.scope || options.scope === 'global')) {
         const globalRead = await this.readRawMcpFile(globalPath);
-        const base = globalRead.data.mcpServers?.[options.name];
-        if (base) {
+        const globalEntry = globalRead.data.mcpServers?.[options.name];
+        if (globalEntry) {
           targetScope = 'global';
+          targetHarness = 'pi';
           targetConfigPath = globalPath;
-          rawEntry = { ...base, ...projEntry };
+          rawEntry = globalEntry;
         }
       }
     }
 
-    if (!rawEntry && (!options.scope || options.scope === 'global')) {
-      const globalRead = await this.readRawMcpFile(globalPath);
-      const globalEntry = globalRead.data.mcpServers?.[options.name];
-      if (globalEntry) {
-        targetScope = 'global';
-        targetConfigPath = globalPath;
-        rawEntry = globalEntry;
+    if (!rawEntry && options.harness !== 'pi') {
+      const native = await this.collectNativeMcpConfigs(effectiveCwd);
+      const matched = native.entries.find(
+        (item) => item.name === options.name
+          && (!options.harness || item.harness === options.harness)
+          && (!options.scope || item.scope === options.scope),
+      );
+      if (matched) {
+        targetScope = matched.scope;
+        targetHarness = matched.harness;
+        targetConfigPath = matched.configPath;
+        rawEntry = matched.raw;
       }
     }
 
@@ -1647,7 +2885,7 @@ export class CustomResourceService {
       if (typeof rawEntry.url === 'string' && rawEntry.url.length > 0) {
         const headers: Record<string, string> = {};
         for (const [k, v] of Object.entries(rawEntry.headers ?? {})) {
-          headers[k] = resolveSafeEnvPlaceholder(String(v), `MCP server "${options.name}" header "${k}"`);
+          headers[k] = resolveSafeEnvPlaceholder(String(v), `MCP server "${options.name}" header "${k}"`, this.env);
         }
         transport = new StreamableHttpTransport({
           url: rawEntry.url,
@@ -1656,14 +2894,14 @@ export class CustomResourceService {
       } else if (typeof rawEntry.command === 'string' && rawEntry.command.length > 0) {
         const env: Record<string, string> = {};
         for (const [k, v] of Object.entries(rawEntry.env ?? {})) {
-          env[k] = resolveSafeEnvPlaceholder(String(v), `MCP server "${options.name}" env "${k}"`);
+          env[k] = resolveSafeEnvPlaceholder(String(v), `MCP server "${options.name}" env "${k}"`, this.env);
         }
         const stdioCwd = rawEntry.cwd
-          ? resolve(effectiveCwd ?? this.agentDir, expandHome(rawEntry.cwd))
+          ? resolve(effectiveCwd ?? this.agentDir, expandHome(rawEntry.cwd, this.home))
           : (effectiveCwd ?? this.agentDir);
         const stdio = new StdioTransport({
-          command: expandHome(rawEntry.command),
-          args: Array.isArray(rawEntry.args) ? rawEntry.args.map((arg) => expandHome(String(arg))) : [],
+          command: expandHome(rawEntry.command, this.home),
+          args: Array.isArray(rawEntry.args) ? rawEntry.args.map((arg) => expandHome(String(arg), this.home)) : [],
           cwd: stdioCwd,
           env,
           stderr: 'pipe',
@@ -1687,6 +2925,7 @@ export class CustomResourceService {
       result = {
         name: options.name,
         scope: targetScope,
+        harness: targetHarness,
         status: 'connected',
         latencyMs: Math.max(1, Date.now() - startedAt),
         serverName: init.serverInfo?.name ?? null,
@@ -1706,6 +2945,7 @@ export class CustomResourceService {
       result = {
         name: options.name,
         scope: targetScope,
+        harness: targetHarness,
         status: needsAuth ? 'needs-auth' : 'failed',
         latencyMs: Math.max(1, Date.now() - startedAt),
         serverName: null,
@@ -1720,7 +2960,7 @@ export class CustomResourceService {
       await client.close().catch(() => undefined);
     }
 
-    this.mcpTestCache.set(this.mcpCacheKey(targetConfigPath, options.name), result);
+    this.mcpTestCache.set(this.mcpCacheKey(targetConfigPath, targetHarness, options.name), result);
     const snapshot = await this.getSnapshot({ cwd: effectiveCwd ?? undefined, deviceId: options.deviceId });
     return { result, snapshot };
   }
@@ -1745,7 +2985,7 @@ export class CustomResourceService {
       await packageManager.installAndPersist(source, { local });
       await settingsManager.flush();
     } else {
-      const resolvedPath = resolve(effectiveCwd ?? this.agentDir, expandHome(source));
+      const resolvedPath = resolve(effectiveCwd ?? this.agentDir, expandHome(source, this.home));
       if (!existsSync(resolvedPath)) {
         throw new HttpError(404, `Local extension path not found: ${resolvedPath}`);
       }
@@ -1788,6 +3028,9 @@ export class CustomResourceService {
     deviceId?: string;
   }): Promise<{ updated: boolean; message: string; snapshot: CustomResourcesSnapshot }> {
     const { snapshot, ext } = await this.findExtensionInSnapshot(options);
+    if (ext.harness && ext.harness !== 'pi') {
+      throw new HttpError(403, 'Native coding agent plugins, hooks, and rules are read-only in Echora');
+    }
 
     const { packageManager } = this.createManagers(snapshot.cwd);
     if (ext.packageSource) {
@@ -1823,6 +3066,9 @@ export class CustomResourceService {
     deviceId?: string;
   }): Promise<CustomResourcesSnapshot> {
     const { snapshot, ext } = await this.findExtensionInSnapshot(options);
+    if (ext.harness && ext.harness !== 'pi') {
+      throw new HttpError(403, 'Native coding agent plugins, hooks, and rules are read-only in Echora');
+    }
 
     const targetScope = options.scope ?? ext.scope;
     if (targetScope === 'project' && !snapshot.cwd) {
@@ -1873,6 +3119,9 @@ export class CustomResourceService {
     deviceId?: string;
   }): Promise<CustomResourcesSnapshot> {
     const { snapshot, ext } = await this.findExtensionInSnapshot(options);
+    if (ext.harness && ext.harness !== 'pi') {
+      throw new HttpError(403, 'Native coding agent plugins, hooks, and rules are read-only in Echora');
+    }
 
     const { settingsManager, packageManager } = this.createManagers(snapshot.cwd);
     const local = ext.scope === 'project';
@@ -1955,7 +3204,7 @@ export class CustomResourceService {
       throw new HttpError(403, 'This prompt template is read-only');
     }
     await atomicWriteFile(template.filePath, options.content);
-    this.onConfigChanged?.(template.scope === 'project' ? (snapshot.cwd ?? undefined) : undefined);
+    await this.onConfigChanged?.(template.scope === 'project' ? (snapshot.cwd ?? undefined) : undefined, 'pi');
     return {
       filePath: template.filePath,
       name: template.name,

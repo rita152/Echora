@@ -29,12 +29,15 @@ node dist/cli.js stop
 | --- | --- |
 | `--cwd /absolute/project` | 新会话的本地工作目录，必须存在且为目录 |
 | `--session UUID` | 恢复已保存会话及其原工作目录 |
+| `--harness pi\|codex\|claude-code\|antigravity` | 新建会话默认使用的执行引擎，默认 `pi` |
 | `--provider NAME --model ID` | 为新会话指定模型，两者一起提供 |
 | `--prompt TEXT` | 执行一次任务后退出客户端 |
 | `--data-dir /absolute/data` | Echora 数据目录，默认 `~/.echora` |
 | `--agent-dir /absolute/pi` | Pi 认证与资源目录，默认 SDK `getAgentDir()` |
 | `--client-id ID` | 本次客户端发起任务的用量归属，默认本地持久 UUID |
 | `--port PORT` | `serve` 或 `local` 新启动 server 的端口，默认 `0`；复用已有 server 时沿用其端口 |
+
+另提供子命令 `node dist/cli.js mcp-host`（或 `echora mcp-host`），作为仅在无 HTTP MCP 支持或显式 stdio 桥接模式下使用的宿主 MCP stdio-to-HTTP 转发器。
 
 同一数据目录只允许一个 server。连接已有 server 时继续使用它的 Pi 配置和进程环境；改变 `--agent-dir`、provider 环境变量或模型配置后，先停止再启动 server。使用自定义 `--data-dir` 时，聊天和管理命令必须指向同一目录。
 
@@ -67,8 +70,8 @@ curl -fsS "$ECHORA_URL/health"
 
 | 方法与路径 | 请求内容或查询 | 响应 |
 | --- | --- | --- |
-| `GET /health` | 无需 token | 运行状态、`apiVersion`（当前 `10`）、运行模式、`device` 信息、SDK 名称和版本 |
-| `POST /sessions` | `{cwd, model?: {provider, modelId}, thinkingLevel?, explicitModel?, title?, kind?, parentSessionId?, projectId?, worktreeId?}` | `201`，SessionRecord |
+| `GET /health` | 无需 token | 运行状态、`apiVersion`（当前 `11`）、运行模式、`device` 信息、SDK 名称和版本 |
+| `POST /sessions` | `{cwd, harness?, harnessConfig?, model?: {provider, modelId}, thinkingLevel?, explicitModel?, title?, kind?, parentSessionId?, projectId?, worktreeId?}` | `201`，SessionRecord |
 | `GET /sessions` | 无 | SessionRecord 数组 |
 | `GET /sessions/:id` | 无 | `{session, runtime, lastEventId}` |
 | `POST /sessions/:id/prompts` | `{clientId, text, images?: [{type, data, mimeType, assetId?}]}` | `202`，TaskRecord（传 `assetId` 时同时写入 `session_task_images` 绑定） |
@@ -106,6 +109,9 @@ SessionRecord 示例：
   "title": "新会话",
   "kind": "orchestrator",
   "parentSessionId": null,
+  "harness": "pi",
+  "externalSessionId": null,
+  "harnessConfig": null,
   "cwd": "/absolute/project",
   "sessionFile": null,
   "model": { "provider": "openai", "modelId": "已配置的模型 ID" },
@@ -194,6 +200,12 @@ Pi SDK 事件和执行进程通知以 `pi.` 前缀保存，例如：
 | `pi.extension_error` | 扩展路径、事件名称与错误原因 |
 | `pi.model_warning` | 模型自动选择或回退的说明 `message` |
 | `pi.history_persisted` | worker 已读取会话文件，确认其中存在 user 或 assistant 对话条目；data 为 `{type: "history_persisted"}` |
+| `agent.history_persisted` | 非 Pi 原生引擎确认原生会话上下文已建立持久化标识 |
+| `agent.message_start` / `agent.message_update` / `agent.message_end` | 归一化文本增量、思考推理增量与完整消息条目（兼容 Codex / Claude Code / Antigravity） |
+| `agent.tool_execution_start` / `agent.tool_execution_update` / `agent.tool_execution_end` | 归一化工具调用开始、增量输出/Diff 与完成状态 |
+| `agent.plan_updated` | 原生引擎推送的执行计划步骤快照 |
+| `agent.interaction_requested` / `agent.interaction_resolved` | 原生权限审批或提问请求及其响应结算（供 `/sessions/:id/interactions/:interactionId/respond` 使用） |
+| `session.handoff` | 跨引擎或同引擎会话交接记录（`sourceSessionId`、`targetSessionId`、`sourceHarness`、`targetHarness`） |
 
 `pi.agent_end` 之后还可能自动重试或压缩，客户端应依据 `task.*` 终态显示任务完成。重连时发送最后已处理的事件 ID，避免重复处理已展示内容。SSE 的 `: connected` 和 `: heartbeat` 是连接注释，不是持久化事件。
 
@@ -239,7 +251,7 @@ curl -fsS "$ECHORA_URL/usage?clientId=api-example" \
 | `client-id` | 默认 CLI 客户端 UUID，重启后保持一致 |
 | `github-credentials.json` | 独立 GitHub API 凭据及传输/刷新偏好，权限 `0600`（不返回原始 token） |
 | `server.lock.sqlite` | 数据目录的进程独占锁；文件保留，锁在 server 退出时自动释放 |
-| `server.sqlite` 及 WAL 文件 | 会话索引、任务、事件、用量、`github_links`、`board_items`、`image_assets`/`session_task_images`、定时任务调度表与 Worktree/同步验证表（`user_version = 14`） |
+| `server.sqlite` 及 WAL 文件 | 会话索引（含 `harness`、`external_session_id`、`harness_config_json`）、任务、事件、用量（含 `harness`）、`github_links`、`board_items`、`image_assets`/`session_task_images`、定时任务调度表（含 `harness`）与 Worktree/同步验证表（`user_version = 15`） |
 | `image-assets/<assetId>/` | 按资产 ID 隔离存放原图与合成图二进制文件，权限 `0600`（删除会话时清理独占目录） |
 | `sessions/<sessionId>/` | Pi JSONL 历史和 runtime.log |
 
@@ -257,9 +269,9 @@ worker 在 Pi 历史中记录 taskId。若 Pi 已落盘用量而 server 在 SQLi
 
 ## 当前阶段范围
 
-当前支持 local server、每个会话一个 Pi agent、文件工具和前台 bash、skills 与无 UI 扩展、流式输出、上下文压缩、任务队列、历史恢复、用量查询、定时任务、Worktree 并行开发、GitHub Issue/PR 同步、Custom 资源管理与内置浏览器。
+当前支持 local server、Pi 与原生多 Coding Agent（`codex`、`claude-code`、`antigravity`）统一驱动与会话持久化、Echora Host MCP Bridge（`/mcp/host` 与 `echora mcp-host`）、原生交互式审批/提问（`/interactions/:interactionId/respond`）、文件工具与前台 bash、跨引擎 skills/MCP/扩展发现与同步、流式输出、上下文压缩、任务队列、历史恢复、多维度用量查询、定时任务、异构 Worktree 并行开发、GitHub Issue/PR 同步、统一看板与内置浏览器。
 
-文件、命令和扩展以当前本机用户权限运行；原生多 Coding Agent 接入、OS sandbox 和权限审批、完整 TUI 扩展 UI、后台 bash、monitor、多 agent 编排、Web Search、自动化远端接入和手机端按路线图第 11–19 阶段推进（见 [完整功能路线图](feature-roadmap.md)）。
+文件、命令和扩展以当前本机用户权限运行；OS sandbox 和命令授权规则、完整 TUI 扩展 UI、后台 bash、monitor、多 agent 编排、Web Search、自动化远端接入和手机端按路线图第 12–19 阶段推进（见 [完整功能路线图](feature-roadmap.md)）。
 
 ## 桌面工作区与独立讨论
 
@@ -267,10 +279,10 @@ Electron 主进程通过相同 Bearer API 访问本地 server，界面不直接�
 
 | 方法与路径 | 请求或响应 |
 | --- | --- |
-| `POST /sessions` | 原有输入外可传 `title`、`kind`、`parentSessionId`；kind 默认 `orchestrator` |
+| `POST /sessions` | 原有输入外可传 `title`、`kind`、`parentSessionId`、`harness`、`harnessConfig`；`kind` 默认 `orchestrator`，`harness` 默认 `pi` |
 | `PATCH /sessions/:id` | `{title}`，去除首尾空白后 1–200 字符，返回更新后的 SessionRecord |
 | `GET /tasks` | 所有会话的任务摘要，包含 `id`、`sessionId`、`kind`、`title`、`status`、`error`、`createdAt` 和 `finishedAt`。任务全文可通过 `GET /tasks/:id` 查询 |
-| `POST /sessions/:id/handoff` | `{clientId,text}`；仅 side_chat 可调用，返回父会话新建的 TaskRecord（202） |
+| `POST /sessions/:id/handoff` | `side_chat` 未传 `targetHarness` 时 `{clientId,text}` 返回父会话新建 TaskRecord（`202`）；传入 `targetHarness`（`pi`/`codex`/`claude-code`/`antigravity`）时创建目标引擎新会话并可选派发首轮摘要任务，返回 `{session,task}`（`201`） |
 | `GET /sessions/:id/workspace/tree?path=` | `{path,entries:[{name,path,kind}]}`；kind 为 `directory` 或 `file` |
 | `GET /sessions/:id/workspace/search?q=` | `[{path,kind}]`，最多返回 50 项 |
 | `PATCH /sessions/:id/workspace/file` | `{path,content,expectedContent}` 保存已有 UTF-8 文本。`expectedContent` 与原文件逐字比较，包括换行和 BOM。内容冲突时返回 `409`，worker 返回 `403` |
@@ -282,7 +294,7 @@ Electron 主进程通过相同 Bearer API 访问本地 server，界面不直接�
 | `GET /sessions/:id/terminal` | 该会话的 TerminalRecord 数组 |
 | `POST /sessions/:id/terminal/:terminalId/stop` | 停止对应命令及进程树，返回当前 TerminalRecord |
 
-`GET /models` 返回 Pi 当前可用模型，`GET /sessions/search?q=` 按标题与路径搜索会话。桌面端使用的其余工作区、图片资产、账号与 GitHub 接口：
+`GET /models`（支持可选 `?harness=&deviceId=`）聚合已安装且已注册引擎的模型列表与 `byHarness` 分组（含 `effortLevels`/`defaultEffort` 推理强度档位，自动排除未安装引擎），`GET /sessions/search?q=` 按标题与路径搜索会话。桌面端使用的其余工作区、图片资产、账号与 GitHub 接口：
 
 | 方法与路径 | 请求或响应 |
 | --- | --- |
@@ -294,7 +306,7 @@ Electron 主进程通过相同 Bearer API 访问本地 server，界面不直接�
 | `PATCH /workspace/file` | `{cwd,path,content,expectedContent}`，创建会话前保存文本 |
 | `GET /sessions/:id/workspace/summary` | 会话工作区的文件与目录统计 |
 | `GET /workspace/worktrees?cwd=` / `GET /sessions/:id/workspace/worktrees` | 读取工作区或会话所属仓库的 Git worktree 列表（支持 `?deviceId=`） |
-| `GET /workspace/commands?cwd=` / `GET /sessions/:id/commands` | 读取工作区或会话可用的 Slash 命令、Skills、提示词模板与扩展命令（支持 `?worktree=&deviceId=`） |
+| `GET /workspace/commands?cwd=` / `GET /sessions/:id/commands` | 读取工作区或会话可用的内置 `/` 命令、原生引擎命令与跨引擎 `$` Skills / 提示词模板 / 扩展命令（支持 `?worktree=&harness=&deviceId=`） |
 | `POST /images` / `PATCH /images/:id` | 创建或更新图片资产、标注与评论 |
 | `GET /images?lookupKey=&deviceId=` | 按稳定查找键读取图片资产 |
 | `GET /images/:id?deviceId=` / `GET /sessions/:id/images` | 读取图片资产或会话绑定列表 |
@@ -382,7 +394,7 @@ server 内置常驻 `SchedulerService`（`src/scheduler.ts`、`src/schedule-expr
 | --- | --- | --- |
 | `GET /schedules` | 可选 `?mode=&status=&sessionId=&projectId=&source=` | 定时任务列表（`ScheduledTaskRecord[]`） |
 | `POST /schedules/parse` | `{naturalLanguage?, rule?, timezone?}` | 解析中英文自然语言或结构化规则，返回 `ParsedSchedulePreview` 及后续预计执行时间 |
-| `POST /schedules` | `{mode, prompt, clientId, rule?, naturalLanguage?, timezone?, sessionId?, cwd?, workspaceMode?, initialContext?, model?, ...}` | `201`，创建定时任务；`trigger` 模式仅允许绑定 `orchestrator` 会话（`worker`/`side_chat` 返回 `403`） |
+| `POST /schedules` | `{mode, prompt, clientId, harness?, rule?, naturalLanguage?, timezone?, sessionId?, cwd?, workspaceMode?, initialContext?, model?, ...}` | `201`，创建定时任务（`new_session` 可指定目标 `harness`）；`trigger` 模式仅允许绑定 `orchestrator` 会话（`worker`/`side_chat` 返回 `403`） |
 | `GET /schedules/:id` / `PATCH /schedules/:id` | 更新规则、时区、上下文、模型或工作区配置 | `ScheduledTaskRecord` |
 | `POST /schedules/:id/pause` / `resume` / `delete` | 无 | 暂停、恢复或删除定时任务（同步支持 `DELETE /schedules/:id`） |
 | `POST /schedules/:id/run` | 无 | `202`，立即执行一次并返回 `ScheduledTaskRunRecord` |
@@ -415,7 +427,7 @@ server 内置 `WorktreeService`（`src/worktree.ts`、`src/worktree-worker-tool.
 | `POST /worktrees/sync/verify` | `{path, command, timeoutMs?}` | 在目标设备同步后的 Worktree 中执行验证命令并捕获退出码与输出 |
 | `GET /worktrees/sync/records` / `POST /worktrees/sync/records` | `?sourcePath=&commit=&limit=` | 查询或持久化跨设备同步与跨平台验证记录 |
 | `GET /sessions/:id/workers` | 无 | 列出 `orchestrator` 会话下的全部并行 Worktree Worker 及其任务与 Worktree 状态 |
-| `POST /sessions/:id/workers` / `/workers/batch` | `{title?, prompt, clientId, worktreeMode?, baseRef?, branchName?, worktreePath?, reusePath?}` | `201`，将并行 `worker` 绑定到隔离 Worktree 并派发执行（用户直接向 `worker` 发送 prompt 仍返回 `403`） |
+| `POST /sessions/:id/workers` / `/workers/batch` | `{title?, prompt, clientId, harness?, harnessConfig?, worktreeMode?, baseRef?, branchName?, worktreePath?, reusePath?}` | `201`，将并行 `worker`（支持同构或异构 `harness`）绑定到隔离 Worktree 并派发执行（用户直接向 `worker` 发送 prompt 仍返回 `403`） |
 | `POST /sessions/:id/workers/:workerId/stop` / `collect` | `{handoffToOrchestrator?, clientId?}` | 停止并行 Worker 或汇总其结果/改动统计并可选交接回主会话 |
 
 ## 多 Provider 订阅 / API 管理与多维 Token 用量统计（`apiVersion: 7`）
@@ -432,22 +444,22 @@ server 升级 `Accounts`（`src/account.ts`）与 SQLite 用量归属表结构�
 | `POST /account/profiles/remove` | `{profileId?, providerId?}` | 移除凭据配置；若为当前生效凭据同步从 `auth.json` 注销 |
 | `POST /account/logout` | `{providerId?, profileId?}` | 退出当前登录态并保留配置项以便重新登录（不传参默认注销 `openai-codex`） |
 | `POST /account/default` | `{providerId, modelId?}` | 更新 `<agentDir>/settings.json` 中的默认 Provider 与默认模型 |
-| `GET /usage/report` | 可选 `?clientId=&from=&to=&deviceId=&agentRole=` | 返回 `UsageReport`，包含总览、按 `provider + model`、按 `agentRole`（`orchestrator`/`worker`/`side_chat`/`scheduled`）、按 `deviceId`、按 `clientId` 及按跨端会话族 `rootSessionId` 的完整明细；桌面主进程自动汇总本机与所有已连接远端设备 |
+| `GET /usage/report` | 可选 `?clientId=&from=&to=&deviceId=&agentRole=&harness=` | 返回 `UsageReport`，包含总览、按 `provider + model`、按 `harness`（`byHarness`）、按 `agentRole`（`orchestrator`/`worker`/`side_chat`/`scheduled`）、按 `deviceId`、按 `clientId` 及按跨端会话族 `rootSessionId` 的完整明细；桌面主进程自动汇总本机与所有已连接远端设备 |
 
-## Custom 资源管理：Skills、MCP 与 Extensions（`apiVersion: 8`）
+## Custom 资源管理：Skills、MCP 与 Extensions（`apiVersion: 8` / 跨引擎升级 `apiVersion: 11`）
 
-server 内置 `CustomResourceService`（`src/custom.ts`），按执行设备及 `global`（`<agentDir>`）/ `project`（`<cwd>/.pi`）作用域管理 Pi Skills、MCP 服务器、Pi Extensions 与提示词模板，校验 `deviceId` 与 `allowedRoots` 权限并在变更后回收空闲 Pi Worker 进程以即时生效：
+server 内置跨引擎 `CustomResourceService`（`src/custom.ts`），按执行设备、`harness`（`universal` / `pi` / `codex` / `claude-code` / `antigravity`）及 `global` / `project` 作用域统一管理 Skills、MCP 服务器、Extensions/Plugins/Hooks/Rules 与提示词模板，校验 `deviceId` 与 `allowedRoots` 权限并在变更后等待回收全部关联引擎的空闲 Worker 进程（`recycleIdleWorkers()`）：
 
 | 方法与路径 | 请求内容或查询 | 响应与说明 |
 | --- | --- | --- |
-| `GET /custom/resources` | 可选 `?cwd=&deviceId=` | 返回 `CustomResourcesSnapshot`，包含执行设备信息、`agentDir`、`cwd`、全部 Skills、MCP 服务器（含连接状态与工具）、Extensions（含注册工具与命令）、Prompt Templates 及诊断列表 |
-| `GET /custom/skills/content` / `PATCH /custom/skills/content` | `?path=&cwd=&deviceId=` / `{path, content, cwd?, deviceId?}` | 读取或保存指定技能的 `SKILL.md` 内容（只读包技能返回 `403`） |
-| `POST /custom/skills/create` / `import` | `{scope, name, description, content, ...}` / `{scope, source, sourceType?, name?, subpath?, cwd?}` | `201`，新建技能，或从本地目录/文件或 Git 仓库（支持子路径）导入技能 |
-| `POST /custom/skills/update` / `toggle` / `remove` | `{path, cwd?}` / `{path, enabled, scope?, cwd?}` | 从本地源/Git 仓库/Pi 包拉取更新，或通过 Pi `settings.json` 规则启停与移除技能 |
-| `POST /custom/mcp/servers` / `PATCH /custom/mcp/servers/:name` | `{name, scope, transport: 'stdio'\|'http', command?, args?, cwd?, env?, url?, headers?, exposure?, description?, timeout?, enabled?, projectCwd?}` | 保存全局（`0600`）或项目 `mcp.json` 配置，敏感 env/header 脱敏并支持 `keepExisting: true` 保留原值 |
-| `POST /custom/mcp/servers/:name/toggle` / `remove` | `{enabled, scope, cwd?}` / `{scope, cwd?}` | 启停（支持项目级覆盖全局服务器）或移除 MCP 服务器 |
-| `POST /custom/mcp/servers/:name/test` | `{scope?, cwd?, deviceId?}` | 在当前执行设备上通过 `@earendil-works/pi-mcp` 实测连接，返回延迟、版本、说明及可用工具列表与 Schema |
-| `POST /custom/extensions/install` / `update` / `toggle` / `remove` | `{scope, source, cwd?}` / `{id, scope?, enabled?, cwd?}` | 安装（`npm:` / Git / 本地包或模块）、更新、启停（路径规则或包 `extensions: []`）与卸载 Pi 扩展 |
+| `GET /custom/resources` | 可选 `?cwd=&harness=&deviceId=` | 返回 `CustomResourcesSnapshot`，包含执行设备信息、`agentDir`、`cwd`、跨引擎 Skills（按 `realpath` 去重与 `syncedHarnesses`）、MCP 服务器（含 Codex `config.toml`、Claude `.claude.json`/`.mcp.json`、Antigravity `mcp_config.json`，敏感值严格脱敏）、Pi Extensions 与原生只读 Plugins/Hooks/Rules、Prompt Templates 及诊断列表 |
+| `GET /custom/skills/content` / `PATCH /custom/skills/content` | `?path=&cwd=&deviceId=` / `{path, content, cwd?, deviceId?}` | 读取或保存指定技能的 `SKILL.md` 内容并同步更新非符号链接副本（只读包技能返回 `403`） |
+| `POST /custom/skills/create` / `import` / `POST /custom/skills/sync` | `{scope, name, description, content, harness?, syncTargets?, ...}` / `{scope, source, ...}` / `{path, targets, scope?, cwd?}` | 新建或导入技能并在指定引擎目录间创建安全符号链接同步（`.pi/skills`、`.agents/skills` / `~/.codex/skills`、`.claude/skills`、`.agent/skills` / `~/.gemini/antigravity/skills`），或将既有技能同步到多个目标引擎 |
+| `POST /custom/skills/update` / `toggle` / `remove` | `{path, cwd?}` / `{path, enabled, scope?, cwd?}` | 从本地源/Git 仓库/Pi 包拉取更新，或按引擎目录启停与移除技能 |
+| `POST /custom/mcp/servers` / `PATCH /custom/mcp/servers/:name` | `{name, scope, transport: 'stdio'\|'http', command?, args?, cwd?, env?, url?, headers?, exposure?, description?, timeout?, enabled?, projectCwd?}` | 保存全局（`0600`）或项目 `mcp.json` 配置（随新会话自动注入 Codex/Claude/Antigravity 进程），敏感 env/header 脱敏并支持 `keepExisting: true` 保留原值 |
+| `POST /custom/mcp/servers/:name/toggle` / `remove` / `POST /custom/mcp/servers/:name/sync` | `{enabled, scope, cwd?}` / `{scope, cwd?}` / `{scope?, targets, cwd?}` | 启停、移除或将 Echora 托管的 MCP 配置同步写入 Codex `config.toml`、Claude `.mcp.json` / `~/.claude.json` 与 Antigravity `mcp_config.json` |
+| `POST /custom/mcp/servers/:name/test` | `{scope?, harness?, cwd?, deviceId?}` | 在当前执行设备上离线/直连实测 stdio 或 HTTP MCP 服务器，返回延迟、版本、说明及可用工具列表与 Schema |
+| `POST /custom/extensions/install` / `update` / `toggle` / `remove` | `{scope, source, cwd?}` / `{id, scope?, enabled?, cwd?}` | 安装/更新/启停/卸载 Pi 扩展（原生 Codex/Claude/Antigravity 插件、Hooks 与规则为只读展示，写操作返回 `403`） |
 | `GET /custom/templates/content` / `PATCH` / `POST /create` / `remove` | 提示词模板读写、新建与移除 | 管理全局与项目 `.pi/prompts` 模板文件 |
 
 ## 统一看板 API（`apiVersion: 10`）
@@ -463,5 +475,18 @@ server 内置 `CustomResourceService`（`src/custom.ts`），按执行设备及 
 | `POST /board/items` | `{title, projectId?, notes?, priority?, draftConfig?, githubImport?, ...}` | `201`，创建工作项或从 GitHub Issue/PR 导入 |
 | `PATCH /board/items/:id` | 属性、列覆盖、置顶、审阅标记等 | 更新工作项；`markReviewed` 写入 `review_seen_at` |
 | `POST /board/items/reorder` | `{entries:[{id, sortOrder}]}` | 批量更新看板列内排序 |
-| `POST /board/items/:id/dispatch` | `{clientId, prompt?, environment?, deviceId?, worktree..., model?...}` | 原子准备 Worktree、创建会话并提交任务 |
+| `POST /board/items/:id/dispatch` | `{clientId, prompt?, harness?, environment?, deviceId?, worktree..., model?...}` | 原子准备 Worktree、按指定 `harness` 创建会话并提交任务 |
 | `DELETE /board/items/:id` | `?mode=archive\|delete&removeWorktree=&deleteBranch=&forceWorktree=` | 归档/删除工作项；会话派生卡片以归档 tombstone 隐藏 |
+
+## 原生多 Coding Agent 与 Echora Host MCP Bridge（apiVersion: 11）
+
+server 默认通过 `registerDefaultDrivers()` 注册 `pi`、`codex`、`claude-code`、`antigravity` 四套驱动与探测探针，并提供统一引擎发现、登录引导、限额查询、交互响应与宿主 MCP 工具桥接：
+
+| 方法与路径 | 请求内容或查询 | 响应与说明 |
+| --- | --- | --- |
+| `GET /harnesses` | 可选 `?deviceId=` | 列出四套引擎的 `HarnessDescriptor[]`（安装状态、版本、认证状态、能力矩阵、账号摘要、`rateLimits` 与 `loginGuide`） |
+| `POST /harnesses/:id/check` | `{executablePath?, deviceId?}` | 实时重新探测指定引擎 CLI 路径、版本、认证状态与配额（不提取 OAuth Token、不修改用户原生配置文件） |
+| `POST /harnesses/:id/login` / `logout` | `{method?, deviceId?}` / `{deviceId?}` | 返回原生 CLI 登录/登出指令引导与当前状态（`codex login` / `claude auth login` / `agy acp --login`），并触发该引擎空闲 Worker 回收 |
+| `GET /harnesses/:id/rate-limits` | 可选 `?deviceId=` | 查询指定引擎的用量限额快照（`rateLimits`）与账号摘要（`account`） |
+| `POST /sessions/:id/interactions/:interactionId/respond` | `{decision?: 'allow'\|'allow_session'\|'deny'\|'cancel', answers?, updatedInput?, reason?, clientId?, deviceId?}` | 向处于阻塞等待中的原生驱动（Codex / Claude Code / Antigravity）回传权限审批或用户输入结果 |
+| `POST /mcp/host` | MCP JSON-RPC 2.0（携带会话专属短效 Bearer Token） | Echora Host MCP Bridge（Streamable HTTP + `echora mcp-host` stdio 代理），按调用会话角色隔离提供 `schedule`、`worktree_worker` 与 `browser` 工具 |

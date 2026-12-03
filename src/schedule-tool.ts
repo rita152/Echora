@@ -1,8 +1,10 @@
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
-import type {
-  ScheduledTaskRecord,
-  ScheduledTaskRunRecord,
-  SessionRecord,
+import { z } from 'zod';
+import {
+  agentHarnessIdSchema,
+  type ScheduledTaskRecord,
+  type ScheduledTaskRunRecord,
+  type SessionRecord,
 } from './domain.js';
 import { errorMessage } from './errors.js';
 import { describeScheduleRule, formatDateTimeInZone } from './schedule-expr.js';
@@ -12,7 +14,54 @@ export type ScheduleToolInvoker = (
   signal?: AbortSignal,
 ) => Promise<unknown>;
 
-function buildScheduleToolSchema(allowTrigger: boolean) {
+export const scheduleToolActions = [
+  'create',
+  'list',
+  'get',
+  'update',
+  'pause',
+  'resume',
+  'delete',
+  'run_now',
+  'history',
+] as const;
+
+export function buildScheduleToolInputSchema(allowTrigger: boolean) {
+  const modeDescription = allowTrigger
+    ? 'Execution mode: "trigger" binds to the current orchestrator session and wakes it with an event when due (returns immediately so you can end this turn without waiting/polling); "new_session" creates a fresh isolated session on every fire.'
+    : 'Execution mode: must be "new_session" (creates a fresh isolated session on every fire).';
+
+  return z.object({
+    action: z.enum(scheduleToolActions).describe('Operation to perform on the Echora scheduler.'),
+    id: z.string().optional().describe('Scheduled task ID (required for get, update, pause, resume, delete, run_now, history).'),
+    mode: (allowTrigger
+      ? z.enum(['trigger', 'new_session'])
+      : z.enum(['new_session'])).optional().describe(modeDescription),
+    title: z.string().optional().describe('Short human-readable name for the scheduled task.'),
+    prompt: z.string().optional().describe('Prompt or instructions to deliver when the schedule fires.'),
+    schedule: z.string().optional().describe('Natural language schedule or cron expression (e.g. "in 10 minutes", "5分钟后", "every day at 09:00", "每天 09:00", "weekdays at 09:00", "每月1号 09:00", "0 9 * * 1-5").'),
+    rule: z.record(z.string(), z.unknown()).optional().describe('Optional structured schedule rule instead of natural language. Kinds: once ({kind:"once", runAt}), delay ({kind:"delay", delaySeconds}), interval ({kind:"interval", intervalSeconds}), daily ({kind:"daily", hour, minute}), weekly ({kind:"weekly", daysOfWeek:[0..6], hour, minute}), monthly ({kind:"monthly", dayOfMonth, hour, minute}), cron ({kind:"cron", expression}).'),
+    timezone: z.string().optional().describe('IANA timezone name (e.g. "Asia/Shanghai", "America/Los_Angeles", "UTC"). Defaults to the server timezone.'),
+    cwd: z.string().optional().describe('Working directory for new_session mode. Defaults to the current session working directory.'),
+    workspaceMode: z.enum(['local', 'worktree']).optional().describe('Workspace environment for new_session mode ("local" or isolated git "worktree").'),
+    worktreeBaseRef: z.string().nullable().optional().describe('Optional git base ref/branch when workspaceMode is "worktree".'),
+    projectId: z.string().optional().describe('Optional project identifier for new_session mode.'),
+    projectName: z.string().optional().describe('Optional display name of the project for new_session mode.'),
+    initialContext: z.string().nullable().optional().describe('Optional initial context prepended when starting each new_session run.'),
+    deviceId: z.string().optional().describe('Target execution device ID (defaults to the current server device).'),
+    harness: agentHarnessIdSchema.nullable().optional().describe('Optional target coding agent harness for new_session mode (pi, codex, claude-code, antigravity).'),
+    model: z.object({
+      provider: z.string(),
+      modelId: z.string(),
+    }).strict().nullable().optional().describe('Optional model selection { provider, modelId } for new_session mode.'),
+    thinkingLevel: z.string().nullable().optional().describe('Optional thinking/reasoning level for new_session mode.'),
+    status: z.enum(['active', 'paused', 'completed', 'error']).optional().describe('Optional status filter when action is "list".'),
+    paused: z.boolean().optional().describe('When true during create, creates the schedule in paused state.'),
+    limit: z.number().int().optional().describe('Optional maximum number of runs to return for action "history".'),
+  }).strict();
+}
+
+export function buildScheduleToolSchema(allowTrigger: boolean) {
   const modeEnum = allowTrigger ? ['trigger', 'new_session'] : ['new_session'];
   const modeDescription = allowTrigger
     ? 'Execution mode: "trigger" binds to the current orchestrator session and wakes it with an event when due (returns immediately so you can end this turn without waiting/polling); "new_session" creates a fresh isolated session on every fire.'
@@ -86,6 +135,11 @@ function buildScheduleToolSchema(allowTrigger: boolean) {
         type: 'string',
         description: 'Target execution device ID (defaults to the current server device).',
       },
+      harness: {
+        type: 'string',
+        enum: ['pi', 'codex', 'claude-code', 'antigravity'],
+        description: 'Optional target coding agent harness for new_session mode.',
+      },
       model: {
         type: 'object',
         additionalProperties: false,
@@ -98,8 +152,7 @@ function buildScheduleToolSchema(allowTrigger: boolean) {
       },
       thinkingLevel: {
         type: 'string',
-        enum: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
-        description: 'Optional thinking level for new_session mode.',
+        description: 'Optional thinking/reasoning level for new_session mode.',
       },
       status: {
         type: 'string',
@@ -125,7 +178,7 @@ function formatScheduleLine(task: ScheduledTaskRecord): string {
     : 'none';
   const target = task.mode === 'trigger'
     ? `session=${task.sessionId ?? 'unknown'}`
-    : `cwd=${task.cwd ?? 'unknown'} (${task.workspaceMode})`;
+    : `cwd=${task.cwd ?? 'unknown'} (${task.workspaceMode}), harness=${task.harness ?? 'pi'}`;
   return `- [${task.status}] ${task.id} · "${task.title}" (${task.mode}, source=${task.source}, ${target}, rule=${ruleText}, next=${nextText}, runs=${task.runCount})`;
 }
 
@@ -179,22 +232,28 @@ function formatScheduleToolResult(action: string, data: unknown): string {
   return JSON.stringify(data, null, 2);
 }
 
-export function createScheduleToolDefinition(options: {
-  sessionKind: SessionRecord['kind'];
-  invoke: ScheduleToolInvoker;
-}): ToolDefinition {
-  const allowTrigger = options.sessionKind === 'orchestrator';
+export interface ScheduleToolExecutionResult {
+  content: Array<{ type: 'text'; text: string }>;
+  details: Record<string, unknown>;
+  isError?: boolean;
+}
+
+export function getScheduleToolMetadata(allowTrigger: boolean): {
+  description: string;
+  promptSnippet: string;
+  promptGuidelines: string[];
+} {
   const description = allowTrigger
     ? [
         'Manage persistent scheduled tasks on Echora\'s always-on scheduler (shared with the Tasks UI).',
         'Supports two explicit modes:',
         '(1) mode="trigger": binds to your current orchestrator session and returns immediately; when due, the server delivers an event and wakes this session with full existing context so you can finish your turn without sleeping or polling.',
-        '(2) mode="new_session": creates a fresh independent session with the chosen project/cwd/worktree, initialContext, model, and prompt every time it fires.',
+        '(2) mode="new_session": creates a fresh independent session with the chosen project/cwd/worktree, initialContext, harness, model, and prompt every time it fires.',
         'Supports exact datetimes, delays, fixed intervals, daily/weekly/monthly recurrences, 5-field cron expressions, and natural language with timezone preservation.',
       ].join(' ')
     : [
         'Manage persistent scheduled tasks (new_session mode) on Echora\'s always-on scheduler.',
-        'Each fire creates a fresh independent session with the configured working directory/worktree, initialContext, model, and prompt.',
+        'Each fire creates a fresh independent session with the configured working directory/worktree, initialContext, harness, model, and prompt.',
         'Supports exact datetimes, delays, fixed intervals, daily/weekly/monthly recurrences, 5-field cron expressions, and natural language with timezone preservation.',
       ].join(' ');
 
@@ -210,34 +269,60 @@ export function createScheduleToolDefinition(options: {
       ];
 
   return {
-    name: 'schedule',
-    label: 'Scheduled Tasks',
     description,
     promptSnippet: allowTrigger
       ? 'Create, query, update, pause, resume, or delete persistent scheduled tasks (mode: "trigger" for current session or "new_session" for isolated sessions)'
       : 'Create, query, update, pause, resume, or delete persistent new_session scheduled tasks',
     promptGuidelines,
+  };
+}
+
+export async function executeScheduleTool(
+  options: { allowTrigger: boolean; invoke: ScheduleToolInvoker },
+  rawParams: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<ScheduleToolExecutionResult> {
+  const params = (rawParams ?? {}) as Record<string, unknown>;
+  const action = typeof params.action === 'string' ? params.action : '';
+  try {
+    if (!options.allowTrigger && params.mode === 'trigger') {
+      throw new Error('Scheduled trigger mode is only available to orchestrator sessions.');
+    }
+    const data = await options.invoke(params, signal);
+    return {
+      content: [{ type: 'text', text: formatScheduleToolResult(action, data) }],
+      details: { action, data },
+    };
+  } catch (error) {
+    return {
+      content: [{ type: 'text', text: errorMessage(error) }],
+      details: { action, error: errorMessage(error) },
+      isError: true,
+    };
+  }
+}
+
+export function createScheduleToolDefinition(options: {
+  sessionKind: SessionRecord['kind'];
+  invoke: ScheduleToolInvoker;
+}): ToolDefinition {
+  const allowTrigger = options.sessionKind === 'orchestrator';
+  const meta = getScheduleToolMetadata(allowTrigger);
+
+  return {
+    name: 'schedule',
+    label: 'Scheduled Tasks',
+    description: meta.description,
+    promptSnippet: meta.promptSnippet,
+    promptGuidelines: meta.promptGuidelines,
     parameters: buildScheduleToolSchema(allowTrigger) as unknown as ToolDefinition['parameters'],
     executionMode: 'sequential',
     async execute(_toolCallId, rawParams, signal) {
-      const params = (rawParams ?? {}) as Record<string, unknown>;
-      const action = typeof params.action === 'string' ? params.action : '';
-      try {
-        if (!allowTrigger && params.mode === 'trigger') {
-          throw new Error('Scheduled trigger mode is only available to orchestrator sessions.');
-        }
-        const data = await options.invoke(params, signal);
-        return {
-          content: [{ type: 'text', text: formatScheduleToolResult(action, data) }],
-          details: { action, data },
-        };
-      } catch (error) {
-        return {
-          content: [{ type: 'text', text: errorMessage(error) }],
-          details: { action, error: errorMessage(error) },
-          isError: true,
-        };
-      }
+      return executeScheduleTool(
+        { allowTrigger, invoke: options.invoke },
+        (rawParams ?? {}) as Record<string, unknown>,
+        signal,
+      );
     },
   };
 }

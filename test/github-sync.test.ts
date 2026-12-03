@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { createServer } from '../src/server.js';
+import { createOfflineTestEnv } from './fixtures/isolated-server.js';
 import type {
   GitHubAccountsSnapshot,
   GitHubInboxList,
@@ -516,12 +517,16 @@ test('github credentials storage redacts tokens, sets 0600 permissions, and sani
   const root = await mkdtemp(join(tmpdir(), 'echora-github-creds-'));
   const dataDir = join(root, 'data');
   const agentDir = join(root, 'agent');
+  const home = join(root, 'home');
   await mkdir(agentDir, { recursive: true });
+  await mkdir(home, { recursive: true });
   const secretToken = 'ghp_super_secret_token_do_not_leak_123456';
   const mock = await startMockGitHub(secretToken);
   const server = await createServer({
     dataDir,
     agentDir,
+    homedir: home,
+    env: createOfflineTestEnv(home),
     githubApiBaseUrl: mock.baseUrl,
     githubPollIntervalMs: 0,
   });
@@ -581,13 +586,17 @@ test('Direct GitHub API supports ETag 304 caching, full review mutations, and ca
   const root = await mkdtemp(join(tmpdir(), 'echora-github-api-'));
   const dataDir = join(root, 'data');
   const agentDir = join(root, 'agent');
+  const home = join(root, 'home');
   await mkdir(agentDir, { recursive: true });
+  await mkdir(home, { recursive: true });
   const repoDir = await createGitHubRepoFixture(root);
   const secretToken = 'ghp_api_test_token_123456';
   const mock = await startMockGitHub(secretToken);
   const server = await createServer({
     dataDir,
     agentDir,
+    homedir: home,
+    env: createOfflineTestEnv(home),
     githubApiBaseUrl: mock.baseUrl,
     githubPollIntervalMs: 0,
   });
@@ -691,13 +700,17 @@ test('Lifecycle correlation, SSE background updates, worker protection, and unli
   const root = await mkdtemp(join(tmpdir(), 'echora-github-lifecycle-'));
   const dataDir = join(root, 'data');
   const agentDir = join(root, 'agent');
+  const home = join(root, 'home');
   await mkdir(agentDir, { recursive: true });
+  await mkdir(home, { recursive: true });
   const repoDir = await createGitHubRepoFixture(root);
   const secretToken = 'ghp_lifecycle_token_123456';
   const mock = await startMockGitHub(secretToken);
   const server = await createServer({
     dataDir,
     agentDir,
+    homedir: home,
+    env: createOfflineTestEnv(home),
     githubApiBaseUrl: mock.baseUrl,
     githubPollIntervalMs: 60,
   });

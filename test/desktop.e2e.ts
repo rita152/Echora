@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { copyFile, mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -12,6 +13,18 @@ import { addSidebarProject, defaultSidebarPreferences } from '../renderer/sideba
 import { isolatedEnvironment, modelConfiguration, startLocalModel } from './fixtures/local-model.js';
 
 const run = promisify(execFile);
+
+function e2eDesktopEnv(root: string, overrides: NodeJS.ProcessEnv): Record<string, string> {
+  const home = join(root, 'home');
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, '.zshrc'), '# isolated e2e\n', 'utf8');
+  return isolatedEnvironment({
+    HOME: home,
+    CODEX_HOME: join(home, '.codex'),
+    ECHORA_OFFLINE_PROBE_ONLY: '1',
+    ...overrides,
+  });
+}
 
 function modelPause() {
   let resolve!: () => void;
@@ -56,7 +69,7 @@ test('desktop displays saved projects and chats while startup requests are pendi
     }));
     desktop = await _electron.launch({
       args: [resolve('.')],
-      env: isolatedEnvironment({ ECHORA_DATA_DIR: root, ECHORA_USER_DATA_DIR: join(root, 'desktop') }),
+      env: e2eDesktopEnv(root, { ECHORA_DATA_DIR: root, ECHORA_USER_DATA_DIR: join(root, 'desktop') }),
     });
     const page = await desktop.firstWindow();
     await page.getByRole('button', { name: '新建会话', exact: true }).waitFor();
@@ -161,7 +174,7 @@ test('desktop launches a new chat in the last used working directory', async () 
       token: 'echora-launch-test-token-0123456789',
       pid: process.pid,
     }));
-    const environment = isolatedEnvironment({
+    const environment = e2eDesktopEnv(root, {
       ECHORA_DATA_DIR: root,
       ECHORA_USER_DATA_DIR: join(root, 'desktop'),
     });
@@ -243,7 +256,7 @@ test('home context rail mirrors the ChatGPT app controls in both themes', async 
     }));
     desktop = await _electron.launch({
       args: [resolve('.')],
-      env: isolatedEnvironment({ ECHORA_DATA_DIR: root, ECHORA_USER_DATA_DIR: join(root, 'desktop') }),
+      env: e2eDesktopEnv(root, { ECHORA_DATA_DIR: root, ECHORA_USER_DATA_DIR: join(root, 'desktop') }),
     });
     const page = await desktop.firstWindow();
     await desktop.evaluate(({ BrowserWindow }) => {
@@ -489,7 +502,7 @@ test('desktop connects a real server and restores workspace, terminal, conversat
     }));
     desktop = await _electron.launch({
       args: [resolve('.')],
-      env: isolatedEnvironment({
+      env: e2eDesktopEnv(root, {
         ECHORA_DATA_DIR: dataDir, ECHORA_AGENT_DIR: agentDir, ECHORA_USER_DATA_DIR: join(root, 'desktop'),
       }),
     });
@@ -594,16 +607,32 @@ async function runDesktopFlow(page: Page, desktop: ElectronApplication, cwd: str
   const modelPicker = page.getByRole('button', { name: '选择模型和思考强度', exact: true });
   await expect(modelPicker).toContainText('Local integration fixture高');
   await modelPicker.click();
+  // Unified single-view popover shows both effort slider and model list immediately on open.
   const powerSlider = page.getByRole('slider', { name: '推理强度', exact: true });
+  await expect(powerSlider).toBeVisible();
   await expect(powerSlider).toHaveAttribute('aria-valuetext', '高');
+  await expect(page.locator('.model-picker-row')).toHaveCount(2);
+  await expect(page.getByRole('menuitem', { name: '选择模型', exact: true })).toHaveCount(0);
   await page.locator('.model-power-step').nth(3).click();
   await expect(powerSlider).toHaveAttribute('aria-valuetext', '中');
   await expect.poll(async () => (await page.evaluate(
     () => window.echora.request<SessionRecord[]>('GET', '/sessions'),
   )).find(session => session.id === main.id)?.thinkingLevel).toBe('medium');
-  await page.getByRole('menuitem', { name: '选择模型', exact: true }).click();
-  await expect(page.locator('.model-picker-row')).toHaveCount(3);
+  // Favorite toggle + Favorites tab filtering.
+  await page.getByRole('button', { name: '收藏 Local alternate fixture', exact: true }).click();
+  await page.getByTestId('model-picker-tab-favorites').click();
+  await expect(page.locator('.model-picker-row')).toHaveCount(1);
+  await expect(page.getByRole('menuitemradio', { name: 'Local alternate fixture', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '取消收藏 Local alternate fixture', exact: true }).click();
+  await expect(page.getByTestId('model-picker-empty')).toBeVisible();
+  await page.getByTestId('model-picker-tab-pi').click();
+  await expect(page.locator('.model-picker-row')).toHaveCount(2);
+  // Search input filters model rows and selecting a model closes the popover.
+  const modelSearch = page.getByLabel('搜索模型', { exact: true });
+  await modelSearch.fill('alternate');
+  await expect(page.locator('.model-picker-row')).toHaveCount(1);
   await page.getByRole('menuitemradio', { name: 'Local alternate fixture', exact: true }).click();
+  await expect(page.locator('.model-picker-menu')).toBeHidden();
   await expect(modelPicker).toContainText('Local alternate fixture中');
   await expect.poll(async () => (await page.evaluate(
     () => window.echora.request<SessionRecord[]>('GET', '/sessions'),
@@ -612,7 +641,6 @@ async function runDesktopFlow(page: Page, desktop: ElectronApplication, cwd: str
     modelOverride: { provider: 'echora-test', modelId: 'other' },
     thinkingLevel: 'medium',
   });
-  await page.keyboard.press('Escape');
   await page.getByRole('button', { name: '展开工作区', exact: true }).click();
   await expect(page.getByRole('tab', { name: '新标签页', exact: true })).toBeVisible();
   await page.getByRole('navigation', { name: '应用导航', exact: true }).getByRole('button', { name: '文件', exact: true }).click();
@@ -914,7 +942,7 @@ async function runDesktopFlow(page: Page, desktop: ElectronApplication, cwd: str
   expect(JSON.stringify(model.requests[0]?.messages)).toContain('after desktop');
 
   await modelPicker.click();
-  await page.getByRole('menuitem', { name: '重置为默认模型', exact: true }).click();
+  await page.getByRole('button', { name: '恢复默认', exact: true }).click();
   await expect(modelPicker).toContainText('Local integration fixture高');
   await expect.poll(async () => (await page.evaluate(
     () => window.echora.request<SessionRecord[]>('GET', '/sessions'),
@@ -951,7 +979,7 @@ async function runDesktopFlow(page: Page, desktop: ElectronApplication, cwd: str
   await addWorkspaceTool(page, 'Diff');
   await expect(page.getByRole('tabpanel', { name: '变更', exact: true })).toContainText('after desktop');
   await page.screenshot({ path: test.info().outputPath('desktop-workspace.png') });
-  await copyFile(test.info().outputPath('desktop-workspace.png'), '/tmp/echora-desktop-workspace.png');
+  await copyFile(test.info().outputPath('desktop-workspace.png'), test.info().outputPath('echora-desktop-workspace.png'));
   await page.getByRole('navigation', { name: '应用导航', exact: true }).getByRole('button', { name: '文件', exact: true }).click();
   await page.getByRole('treeitem', { name: 'pixel.png', exact: true }).click();
   await expect(page.getByRole('img', { name: 'pixel.png', exact: true })).toBeVisible();
@@ -1431,7 +1459,7 @@ test('running tool groups expand without jitter and command details expand downw
     }));
     desktop = await _electron.launch({
       args: [resolve('.')],
-      env: isolatedEnvironment({ ECHORA_DATA_DIR: root, ECHORA_USER_DATA_DIR: join(root, 'desktop') }),
+      env: e2eDesktopEnv(root, { ECHORA_DATA_DIR: root, ECHORA_USER_DATA_DIR: join(root, 'desktop') }),
     });
     const page = await desktop.firstWindow();
     await page.getByRole('button', { name: '新建会话', exact: true }).waitFor();
@@ -1584,7 +1612,7 @@ test('running tool groups expand without jitter and command details expand downw
     // leaks no text below or beside composer, aligns horizontally, adapts to dynamic composer height,
     // and leaves the home page composer placement intact.
     const workspace = page.locator('.workspace');
-    const composerWrap = workspace.locator('> .composer-wrap');
+    const composerWrap = workspace.locator('.chat-main > .composer-wrap');
     const workspaceBox = (await workspace.boundingBox())!;
     const transcriptBottomBox = (await transcript.boundingBox())!;
     const composerInitialBox = (await composerWrap.boundingBox())!;
@@ -1819,7 +1847,7 @@ test('sidebar thread title fade mask applies only to overflowing titles', async 
     }));
     desktop = await _electron.launch({
       args: [resolve('.')],
-      env: isolatedEnvironment({ ECHORA_DATA_DIR: root, ECHORA_USER_DATA_DIR: join(root, 'desktop') }),
+      env: e2eDesktopEnv(root, { ECHORA_DATA_DIR: root, ECHORA_USER_DATA_DIR: join(root, 'desktop') }),
     });
     const page = await desktop.firstWindow();
     const shortRow = page.locator(`.sidebar [data-session-id="${shortSession.id}"]`);
@@ -2054,7 +2082,7 @@ test('desktop syncs GitHub issues and PRs via Direct API, tracks Issue-to-PR ses
 
     desktop = await _electron.launch({
       args: [resolve('.')],
-      env: isolatedEnvironment({
+      env: e2eDesktopEnv(root, {
         ECHORA_DATA_DIR: dataDir,
         ECHORA_AGENT_DIR: agentDir,
         ECHORA_USER_DATA_DIR: join(root, 'desktop'),
@@ -2133,10 +2161,27 @@ test('desktop syncs GitHub issues and PRs via Direct API, tracks Issue-to-PR ses
     await detailDrawer.getByRole('button', { name: '交给 Agent', exact: true }).click();
     await detailDrawer.getByRole('button', { name: '打开完整对话', exact: true }).click();
     await expect(page.getByLabel('主会话消息')).toContainText('Investigated Issue #7 and prepared fix on fix/issue-7.');
+    const conversationBeforeEnv = await page.getByLabel('主会话消息').boundingBox();
+    expect(conversationBeforeEnv).not.toBeNull();
 
     await page.getByRole('button', { name: '切换环境面板', exact: true }).click();
     const envPanel = page.getByRole('dialog', { name: '会话环境面板', exact: true });
     await expect(envPanel).toBeVisible();
+    await expect.poll(async () => {
+      const conversationBox = await page.getByLabel('主会话消息').boundingBox();
+      const envPanelBox = await envPanel.boundingBox();
+      if (!conversationBox || !envPanelBox || !conversationBeforeEnv) return null;
+      return {
+        compressed: conversationBox.width < conversationBeforeEnv.width - 200,
+        nonOverlapping: conversationBox.x + conversationBox.width <= envPanelBox.x + 1,
+      };
+    }).toEqual({ compressed: true, nonOverlapping: true });
+    const envPanelStyle = await envPanel.evaluate(element => {
+      const style = getComputedStyle(element);
+      return { backgroundColor: style.backgroundColor, backdropFilter: style.backdropFilter };
+    });
+    expect(envPanelStyle.backgroundColor).toMatch(/^rgb\(/);
+    expect(envPanelStyle.backdropFilter).toBe('none');
     await expect(envPanel).toContainText('acme/widgets');
     await expect(envPanel).toContainText('fix/issue-7');
     await expect(envPanel).toContainText('PR #42');
@@ -2232,7 +2277,7 @@ test('built-in browser standalone workspace, inline model URLs, fullscreen jump,
   try {
     const app = await _electron.launch({
       args: [resolve('.')],
-      env: isolatedEnvironment({
+      env: e2eDesktopEnv(root, {
         ECHORA_DATA_DIR: dataDir,
         ECHORA_AGENT_DIR: agentDir,
         ECHORA_USER_DATA_DIR: join(root, 'desktop'),
@@ -2450,7 +2495,7 @@ test('settings page manages multi-provider API profiles and renders real token u
 
     const app = await _electron.launch({
       args: [resolve('.')],
-      env: isolatedEnvironment({
+      env: e2eDesktopEnv(root, {
         ECHORA_DATA_DIR: dataDir,
         ECHORA_AGENT_DIR: agentDir,
         ECHORA_USER_DATA_DIR: join(root, 'desktop'),
@@ -2631,7 +2676,7 @@ rl.on('line', (line) => {
 
     const app = await _electron.launch({
       args: [resolve('.')],
-      env: isolatedEnvironment({
+      env: e2eDesktopEnv(root, {
         ECHORA_DATA_DIR: dataDir,
         ECHORA_AGENT_DIR: agentDir,
         ECHORA_USER_DATA_DIR: join(root, 'desktop'),

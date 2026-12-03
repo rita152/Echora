@@ -3,7 +3,7 @@ import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import type { OAuthAuth, OAuthCredential, Provider } from '@earendil-works/pi-ai';
+import type { Credential, CredentialStore, OAuthAuth, OAuthCredential, Provider } from '@earendil-works/pi-ai';
 import { anthropicProvider } from '@earendil-works/pi-ai/providers/anthropic';
 import { openaiCodexProvider } from '@earendil-works/pi-ai/providers/openai-codex';
 import { Accounts, type AccountSnapshot } from '../src/account.js';
@@ -31,8 +31,9 @@ function fakeProvider(login: OAuthAuth['login']): Provider {
   const base = openaiCodexProvider();
   return { ...base, auth: { oauth: { ...base.auth.oauth!, login } } };
 }
-async function until(accounts: Accounts, predicate: (snapshot: AccountSnapshot) => boolean): Promise<AccountSnapshot> {
-  for (let attempt = 0; attempt < 100; attempt++) {
+async function until(accounts: Accounts, predicate: (snapshot: AccountSnapshot) => boolean, timeoutMs = 5_000): Promise<AccountSnapshot> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
     const snapshot = await accounts.snapshot();
     if (predicate(snapshot)) return snapshot;
     await new Promise(resolve => setTimeout(resolve, 5));
@@ -257,4 +258,122 @@ test('multi-provider OAuth supports non-codex providers with device code and cus
   assert.equal(profile.status, 'connected');
   assert.equal(profile.activeForProvider, true);
   assert.ok(!JSON.stringify(done).includes('claude-secret-refresh'));
+});
+
+test('Accounts.snapshot retries across >=4 concurrent login/logout transitions without returning a torn snapshot', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'echora-account-torn-'));
+  const agentDir = join(root, 'agent');
+  await mkdir(agentDir);
+
+  const stored = new Map<string, Credential>([
+    ['openai-codex', { type: 'api_key', key: 'sk-dummy-1234567890' }],
+  ]);
+
+  let notifyFn: ((event: { type: 'info' | 'progress'; message: string }) => void) | null = null;
+  let resolveLoginPrompt!: (code: string) => void;
+  let loginPromptReady!: () => void;
+  const loginPromptPromise = new Promise<void>(resolve => { loginPromptReady = resolve; });
+  let loginSettled = false;
+  let loginDoneResolve!: () => void;
+  const loginDonePromise = new Promise<void>(resolve => { loginDoneResolve = resolve; });
+
+  const baseAnthropic = anthropicProvider();
+  const fakeAnthropic: Provider = {
+    ...baseAnthropic,
+    auth: {
+      ...baseAnthropic.auth,
+      oauth: {
+        ...baseAnthropic.auth.oauth!,
+        login: async (interaction) => {
+          notifyFn = (event) => interaction.notify(event);
+          loginPromptReady();
+          const code = await new Promise<string>((resolve) => {
+            resolveLoginPrompt = resolve;
+          });
+          assert.equal(code, 'finish-code');
+          loginSettled = true;
+          return {
+            type: 'oauth',
+            access: `h.${Buffer.from(JSON.stringify({ email: 'race@acme.test' })).toString('base64url')}.s`,
+            refresh: 'race-secret-refresh',
+            expires: Date.now() + 7_200_000,
+          };
+        },
+      },
+    },
+  };
+
+  let interceptReads = false;
+  let mutating = false;
+  let readCallCount = 0;
+  let accounts!: Accounts;
+
+  const customCredentials: CredentialStore = {
+    async list() {
+      return [...stored.entries()].map(([providerId, cred]) => ({ providerId, type: cred.type }));
+    },
+    async read(providerId) {
+      if (interceptReads && !mutating && providerId === 'openai-codex') {
+        const call = readCallCount++;
+        if (call === 0) {
+          notifyFn?.({ type: 'info', message: 'transition-1' });
+        } else if (call === 1) {
+          notifyFn?.({ type: 'progress', message: 'transition-2' });
+        } else if (call === 2) {
+          mutating = true;
+          try {
+            resolveLoginPrompt('finish-code');
+            await loginDonePromise;
+            // Allow runLogin's post-notifyChanged setLoginState('completed') and finally block to settle.
+            await new Promise(resolve => setImmediate(resolve));
+          } finally {
+            mutating = false;
+          }
+        } else if (call === 3) {
+          mutating = true;
+          try {
+            await accounts.setDefaultProvider(null);
+            await accounts.logout({ providerId: 'anthropic' });
+          } finally {
+            mutating = false;
+          }
+        }
+      }
+      return stored.get(providerId);
+    },
+    async modify(providerId, fn) {
+      const next = await fn(stored.get(providerId));
+      if (next) stored.set(providerId, next);
+      return next;
+    },
+    async delete(providerId) {
+      stored.delete(providerId);
+    },
+  };
+
+  accounts = new Accounts(agentDir, {
+    credentials: customCredentials,
+    provider: fakeAnthropic,
+    onCredentialsChanged: (providerId) => {
+      if (providerId === 'anthropic' && loginSettled) {
+        queueMicrotask(() => loginDoneResolve());
+      }
+    },
+  });
+  t.after(async () => {
+    await accounts.close();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 10 });
+  });
+
+  await accounts.startLogin({ providerId: 'anthropic', setAsDefault: true });
+  await loginPromptPromise;
+
+  interceptReads = true;
+  const snap = await accounts.snapshot();
+
+  assert.ok(readCallCount >= 5, `Expected >=5 read attempts across 4 transitions, got ${readCallCount}`);
+  assert.equal(snap.login.phase, 'idle');
+  assert.equal(snap.loginTarget, null);
+  assert.equal(snap.defaultProvider, null);
+  assert.equal(snap.profiles.some(p => p.providerId === 'anthropic' && p.status === 'connected'), false);
 });

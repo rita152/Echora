@@ -18,10 +18,12 @@ import {
   Sparkles,
 } from 'lucide-react';
 import type { BoardItemSnapshot } from '../../../desktop/contracts.js';
+import { harnessDisplayName } from '../../harness-ui-model.js';
 import type { SidebarProject } from '../../sidebar-state.js';
 import {
   BOARD_ATTENTION_LABELS,
   moveIdInQueue,
+  resolveItemHarness,
   resolveItemProjectId,
 } from '../board-model.js';
 import '../board-views.css';
@@ -306,9 +308,17 @@ export function QueueBoardView({
                   </div>
 
                   <div className="qb-card-body">
-                    {badge || projectLabel ? (
+                    {badge || projectLabel || resolveItemHarness(item) ? (
                       <div className="qb-card-top">
                         {badge ? <SourceBadge badge={badge} /> : null}
+                        {(() => {
+                          const itemHarness = resolveItemHarness(item);
+                          return itemHarness ? (
+                            <span className="qb-harness-chip" title={`引擎: ${harnessDisplayName(itemHarness)}`}>
+                              {harnessDisplayName(itemHarness)}
+                            </span>
+                          ) : null;
+                        })()}
                         {projectLabel ? (
                           <span className="qb-project-chip" title={projectLabel}>
                             {projectLabel}
@@ -423,9 +433,17 @@ export function QueueBoardView({
                   onKeyDown={event => handleCardKeyDown(item, false, event)}
                 >
                   <div className="qb-card-body">
-                    {badge || projectLabel ? (
+                    {badge || projectLabel || resolveItemHarness(item) ? (
                       <div className="qb-card-top">
                         {badge ? <SourceBadge badge={badge} /> : null}
+                        {(() => {
+                          const itemHarness = resolveItemHarness(item);
+                          return itemHarness ? (
+                            <span className="qb-harness-chip" title={`引擎: ${harnessDisplayName(itemHarness)}`}>
+                              {harnessDisplayName(itemHarness)}
+                            </span>
+                          ) : null;
+                        })()}
                         {projectLabel ? (
                           <span className="qb-project-chip" title={projectLabel}>
                             {projectLabel}
@@ -533,9 +551,17 @@ export function QueueBoardView({
                   onKeyDown={event => handleCardKeyDown(item, false, event)}
                 >
                   <div className="qb-card-body">
-                    {badge || projectLabel ? (
+                    {badge || projectLabel || resolveItemHarness(item) ? (
                       <div className="qb-card-top">
                         {badge ? <SourceBadge badge={badge} /> : null}
+                        {(() => {
+                          const itemHarness = resolveItemHarness(item);
+                          return itemHarness ? (
+                            <span className="qb-harness-chip" title={`引擎: ${harnessDisplayName(itemHarness)}`}>
+                              {harnessDisplayName(itemHarness)}
+                            </span>
+                          ) : null;
+                        })()}
                         {projectLabel ? (
                           <span className="qb-project-chip" title={projectLabel}>
                             {projectLabel}

@@ -19,7 +19,8 @@ import type {
   ProjectRepository,
   SessionEnvironmentSnapshot,
 } from '../desktop/contracts.js';
-import type { SessionRecord } from '../src/domain.js';
+import type { AgentHarnessId, SessionRecord } from '../src/domain.js';
+import { harnessDisplayName } from './harness-ui-model';
 import { Icon } from './Icon';
 import { useFocusRefresh } from './focus';
 import './chat-environment.css';
@@ -276,6 +277,7 @@ function FloatingMenuPortal({
 interface EnvironmentPanelProps {
   open: boolean;
   session: SessionRecord | null;
+  draftHarness?: AgentHarnessId;
   cwd: string;
   draftWorktree: boolean;
   onDraftWorktreeChange?(enabled: boolean): void;
@@ -298,6 +300,7 @@ interface EnvironmentPanelProps {
 export function EnvironmentPanel({
   open,
   session,
+  draftHarness = 'pi',
   cwd,
   draftWorktree,
   onDraftWorktreeChange,
@@ -556,16 +559,17 @@ export function EnvironmentPanel({
 
   return (
     <div
-      className="env-panel-host"
+      className={`env-panel-host ${open ? 'is-open' : ''}`}
       data-environment-panel-variant="docked"
       aria-hidden={!open}
       inert={!open ? true : undefined}
     >
-      <section
-        className={`env-panel-card ${open ? 'is-open' : ''}`}
-        role="dialog"
-        aria-label="会话环境面板"
-      >
+      <div className="env-panel-frame">
+        <section
+          className={`env-panel-card ${open ? 'is-open' : ''}`}
+          role="dialog"
+          aria-label="会话环境面板"
+        >
         <div className="env-panel-scroll">
           <div className="env-panel-body">
             {/* Header */}
@@ -580,6 +584,18 @@ export function EnvironmentPanel({
               >
                 <Icon name="env-settings-gear" size={14} />
               </button>
+            </div>
+
+            <div className="env-panel-agent-meta" aria-label="会话引擎信息">
+              <span className="env-panel-agent-pill">
+                <Icon name="settings-agent" size={12} />
+                <span>{harnessDisplayName(session?.harness ?? draftHarness)}</span>
+              </span>
+              {session?.externalSessionId && (
+                <span className="env-panel-thread-id truncate" title={session.externalSessionId}>
+                  线程 {session.externalSessionId}
+                </span>
+              )}
             </div>
 
             {/* Primary Workspace & Git rows */}
@@ -1129,6 +1145,7 @@ export function EnvironmentPanel({
           </div>
         </div>
       </section>
+      </div>
 
       {/* Portal Submenu: Work in (Local / New worktree) */}
       {submenu === 'workIn' && (

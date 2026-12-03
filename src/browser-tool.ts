@@ -45,7 +45,7 @@ const browserResponseSchema = z.object({
   message: z.string().optional(),
 }).passthrough();
 
-type BrowserToolParams = {
+export type BrowserToolParams = {
   action:
     | 'list_tabs'
     | 'new_tab'
@@ -80,6 +80,51 @@ type BrowserToolParams = {
   maxLength?: number;
   depth?: number;
 };
+
+export const browserToolActions = [
+  'list_tabs',
+  'new_tab',
+  'switch_tab',
+  'close_tab',
+  'navigate',
+  'back',
+  'forward',
+  'reload',
+  'get_dom',
+  'get_accessibility_tree',
+  'screenshot',
+  'click',
+  'type',
+  'press_key',
+  'scroll',
+] as const;
+
+export const browserToolInputSchema = z.object({
+  action: z.enum(browserToolActions).describe('Browser CDP action to execute in Echora built-in browser.'),
+  tabId: z.string().optional().describe('Optional browser tab ID. Omit to use the active tab.'),
+  url: z.string().optional().describe('HTTP/HTTPS URL for navigate or new_tab.'),
+  selector: z.string().optional().describe('CSS selector for get_dom, click, type, or scroll.'),
+  backendNodeId: z.number().int().optional().describe('Accessibility tree ref (backendDOMNodeId) for click, type, or scroll.'),
+  x: z.number().optional().describe('Viewport X coordinate in pixels for click or scroll.'),
+  y: z.number().optional().describe('Viewport Y coordinate in pixels for click or scroll.'),
+  text: z.string().optional().describe('Text to type when action is "type".'),
+  clear: z.boolean().optional().describe('Whether to clear existing input value before typing.'),
+  pressEnter: z.boolean().optional().describe('Whether to press Enter after typing.'),
+  key: z.string().optional().describe('Key name for press_key (e.g. Enter, Tab, Escape, ArrowDown).'),
+  direction: z.enum(['up', 'down', 'left', 'right', 'top', 'bottom']).optional().describe('Scroll direction when action is "scroll".'),
+  deltaX: z.number().optional().describe('Horizontal scroll wheel delta in pixels.'),
+  deltaY: z.number().optional().describe('Vertical scroll wheel delta in pixels.'),
+  amount: z.number().optional().describe('Scroll distance in pixels for directional scrolling.'),
+  fullPage: z.boolean().optional().describe('Capture full scrollable page when action is "screenshot".'),
+  maxLength: z.number().int().optional().describe('Maximum character length for DOM or accessibility tree output.'),
+  depth: z.number().int().optional().describe('Optional traversal depth for DOM or accessibility tree.'),
+}).strict();
+
+export const browserToolDescription = [
+  'Control Echora\'s built-in Chromium browser via Chrome DevTools Protocol (CDP).',
+  'Supports opening URLs, inspecting DOM and accessibility trees, taking screenshots, clicking elements, typing text, pressing keys, scrolling, and managing browser tabs.',
+  'Pages opened or controlled by this tool are shown live in the user\'s Echora browser panel so the user can view and interact with the same page.',
+].join(' ');
 
 const browserToolJsonSchema = {
   type: 'object',
@@ -144,7 +189,7 @@ async function readBridgeConfig(bridgePath: string): Promise<{ url: string; toke
   return { url: parsed.data.url, token: parsed.data.token };
 }
 
-async function invokeBrowserBridge(
+export async function invokeBrowserBridge(
   bridgePath: string,
   sessionId: string,
   params: BrowserToolParams,
@@ -178,7 +223,7 @@ async function invokeBrowserBridge(
   return browserResponseSchema.parse(payload);
 }
 
-function formatBrowserToolSummary(result: z.infer<typeof browserResponseSchema>): string {
+export function formatBrowserToolSummary(result: z.infer<typeof browserResponseSchema>): string {
   const headerLines: string[] = [];
   if (result.tabId) headerLines.push(`Tab: ${result.tabId}`);
   if (result.title) headerLines.push(`Title: ${result.title}`);
@@ -232,6 +277,52 @@ function formatBrowserToolSummary(result: z.infer<typeof browserResponseSchema>)
   return [...headerLines, result.message ?? `Browser action "${result.action}" completed.`].filter(Boolean).join('\n');
 }
 
+export type BrowserToolContentItem =
+  | { type: 'text'; text: string }
+  | { type: 'image'; data: string; mimeType: string };
+
+export interface BrowserToolExecutionResult {
+  content: BrowserToolContentItem[];
+  details: Record<string, unknown>;
+  isError?: boolean;
+}
+
+export async function executeBrowserTool(
+  sessionId: string,
+  bridgePath: string,
+  params: BrowserToolParams,
+  signal?: AbortSignal,
+): Promise<BrowserToolExecutionResult> {
+  try {
+    const result = await invokeBrowserBridge(bridgePath, sessionId, params, signal);
+    const content: BrowserToolContentItem[] = [
+      { type: 'text', text: formatBrowserToolSummary(result) },
+    ];
+    if (result.screenshotBase64) {
+      content.push({
+        type: 'image',
+        data: result.screenshotBase64,
+        mimeType: result.mimeType ?? 'image/png',
+      });
+    }
+    return {
+      content,
+      details: {
+        action: result.action,
+        tabId: result.tabId,
+        url: result.url,
+        title: result.title,
+      },
+    };
+  } catch (error) {
+    return {
+      content: [{ type: 'text', text: errorMessage(error) }],
+      details: { action: params.action, error: errorMessage(error) },
+      isError: true,
+    };
+  }
+}
+
 export function createBrowserToolDefinition(
   sessionId: string,
   bridgePath: string,
@@ -239,11 +330,7 @@ export function createBrowserToolDefinition(
   return {
     name: 'browser',
     label: 'Built-in Browser (CDP)',
-    description: [
-      'Control Echora\'s built-in Chromium browser via Chrome DevTools Protocol (CDP).',
-      'Supports opening URLs, inspecting DOM and accessibility trees, taking screenshots, clicking elements, typing text, pressing keys, scrolling, and managing browser tabs.',
-      'Pages opened or controlled by this tool are shown live in the user\'s Echora browser panel so the user can view and interact with the same page.',
-    ].join(' '),
+    description: browserToolDescription,
     promptSnippet: 'Control the built-in browser via CDP (navigate, DOM, accessibility tree, screenshot, click, type, scroll, tabs)',
     promptGuidelines: [
       'Use browser with action "navigate" to open a web page, "get_accessibility_tree" or "get_dom" to inspect elements, "screenshot" to visually inspect the page, and "click"/"type"/"scroll" to interact.',
@@ -252,35 +339,7 @@ export function createBrowserToolDefinition(
     parameters: browserToolJsonSchema as unknown as ToolDefinition['parameters'],
     executionMode: 'sequential',
     async execute(_toolCallId, rawParams, signal) {
-      const params = rawParams as BrowserToolParams;
-      try {
-        const result = await invokeBrowserBridge(bridgePath, sessionId, params, signal);
-        const content: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }> = [
-          { type: 'text', text: formatBrowserToolSummary(result) },
-        ];
-        if (result.screenshotBase64) {
-          content.push({
-            type: 'image',
-            data: result.screenshotBase64,
-            mimeType: result.mimeType ?? 'image/png',
-          });
-        }
-        return {
-          content,
-          details: {
-            action: result.action,
-            tabId: result.tabId,
-            url: result.url,
-            title: result.title,
-          },
-        };
-      } catch (error) {
-        return {
-          content: [{ type: 'text', text: errorMessage(error) }],
-          details: { action: params.action, error: errorMessage(error) },
-          isError: true,
-        };
-      }
+      return executeBrowserTool(sessionId, bridgePath, rawParams as BrowserToolParams, signal);
     },
   };
 }

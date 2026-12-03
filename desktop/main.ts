@@ -735,6 +735,7 @@ function registerDesktopApi(): void {
       to: date.optional(),
       deviceId: z.string().min(1).max(200).optional(),
       agentRole: z.enum(['orchestrator', 'worker', 'side_chat', 'scheduled']).optional(),
+      harness: z.enum(['pi', 'codex', 'claude-code', 'antigravity']).optional(),
     }).strict().parse(raw ?? {});
     const local = await connectedServer();
     return aggregateUsageReport(local, deviceRegistry, input, hostname());
@@ -1153,8 +1154,10 @@ function registerDesktopApi(): void {
         branchName: z.string().max(500).optional(),
         worktreePath: projectRepositoryPathSchema.optional(),
         reusePath: projectRepositoryPathSchema.optional(),
+        harness: z.enum(['pi', 'codex', 'claude-code', 'antigravity']).nullable().optional(),
+        harnessConfig: z.record(z.string(), z.unknown()).nullable().optional(),
         model: z.object({ provider: z.string().min(1).max(200), modelId: z.string().min(1).max(200) }).strict().nullable().optional(),
-        thinkingLevel: z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']).nullable().optional(),
+        thinkingLevel: z.string().trim().min(1).max(100).nullable().optional(),
         mode: z.enum(['default', 'plan', 'debug']).optional(),
         permission: z.enum(['full', 'workspace', 'read-only']).optional(),
         sendAsGoal: z.boolean().optional(),
@@ -1209,6 +1212,8 @@ function registerDesktopApi(): void {
       body: {
         cwd: targetCwd,
         title: itemTitle.slice(0, 200),
+        ...(body.harness ? { harness: body.harness } : {}),
+        ...(body.harnessConfig !== undefined ? { harnessConfig: body.harnessConfig } : {}),
         ...(body.model ? { model: body.model, explicitModel: true } : {}),
         ...(body.thinkingLevel ? { thinkingLevel: body.thinkingLevel } : {}),
         ...(body.projectId !== undefined ? { projectId: body.projectId } : {}),

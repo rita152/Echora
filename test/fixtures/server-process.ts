@@ -1,7 +1,17 @@
 import { createServer } from '../../src/server.js';
 
 const [dataDir, agentDir] = process.argv.slice(2) as [string, string];
-const server = await createServer({ dataDir, agentDir, token: 'recovery-test-token-at-least-32-characters' });
+const server = await createServer({
+  dataDir,
+  agentDir,
+  homedir: process.env.HOME,
+  env: {
+    ...process.env,
+    PATH: '',
+    ECHORA_OFFLINE_PROBE_ONLY: '1',
+  },
+  token: 'recovery-test-token-at-least-32-characters',
+});
 if (process.env.KILL_AFTER_USAGE === '1') {
   const insertUsage = server.store.insertUsage.bind(server.store);
   server.store.insertUsage = (record) => {

@@ -1,7 +1,20 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { CircleAlert, Code2, FileText, Image as ImageIcon, LoaderCircle, Sparkles } from 'lucide-react';
+import {
+  CheckCircle2,
+  Circle,
+  CircleAlert,
+  Code2,
+  FileText,
+  Image as ImageIcon,
+  LoaderCircle,
+  ShieldAlert,
+  Sparkles,
+  XCircle,
+} from 'lucide-react';
 import type { ImageAssetSummary, SessionImagesSnapshot } from '../desktop/contracts.js';
 import type { WorkspaceFile } from '../src/workspace.js';
+import { UnifiedDiffViewer } from './components/diff/UnifiedDiffViewer';
+import { harnessDisplayName } from './harness-ui-model';
 import { fileReferenceKey, formatFileReferenceLabel, type TranscriptEntry } from './model';
 import { AssistantMarkdown } from './AssistantMarkdown';
 import { Icon } from './Icon';
@@ -16,8 +29,10 @@ import {
   conversationBlocks,
   describeActivity,
   describeTool,
+  nestGroupTools,
   type ToolEntry,
   type ToolGroupBlock,
+  type ToolNode,
 } from './tool-groups';
 import {
   dataImageViewerResource,
@@ -87,15 +102,30 @@ function ShellToolPanel({ command, output, status, onExpand, onCollapse }: {
 
 const ToolItem = memo(function ToolItem({
   tool,
+  childNodes,
   onExpand,
   onCollapse,
 }: {
   tool: ToolEntry;
+  childNodes?: readonly ToolNode[];
   onExpand: () => void;
   onCollapse: () => void;
 }) {
   const description = describeTool(tool);
-  const file = tool.name === 'read' || tool.name === 'write' || tool.name === 'edit';
+  const file =
+    tool.name === 'read' ||
+    tool.name === 'write' ||
+    tool.name === 'edit' ||
+    tool.name === 'read_file' ||
+    tool.name === 'write_file' ||
+    tool.name === 'edit_file' ||
+    tool.name === 'apply_patch' ||
+    tool.name === 'image_view' ||
+    tool.name === 'Read' ||
+    tool.name === 'Write' ||
+    tool.name === 'Edit' ||
+    tool.name === 'MultiEdit' ||
+    tool.name === 'NotebookEdit';
   const output = tool.result.replace(/\r?\n$/, '');
   return (
     <details
@@ -137,6 +167,20 @@ const ToolItem = memo(function ToolItem({
               text={output || (tool.status === 'running' ? '等待输出…' : '（无输出）')}
             />
         }
+        {tool.patch && (
+          <details
+            className="tool-patch-disclosure"
+            onToggle={(event) => {
+              if (event.currentTarget.open) onExpand();
+              else onCollapse();
+            }}
+          >
+            <summary>查看变更补丁 (Diff)</summary>
+            <div className="tool-patch-viewer">
+              <UnifiedDiffViewer patch={tool.patch} defaultTreeOpen={false} />
+            </div>
+          </details>
+        )}
         {tool.args && (
           <details
             className="tool-arguments"
@@ -150,6 +194,19 @@ const ToolItem = memo(function ToolItem({
             </summary>
             <ToolDetailPanel label="参数" text={tool.args} />
           </details>
+        )}
+        {childNodes && childNodes.length > 0 && (
+          <div className="tool-subagent-children" role="group" aria-label="子代理工具调用">
+            {childNodes.map((child) => (
+              <ToolItem
+                key={child.tool.id}
+                tool={child.tool}
+                childNodes={child.children}
+                onExpand={onExpand}
+                onCollapse={onCollapse}
+              />
+            ))}
+          </div>
         )}
       </div>
     </details>
@@ -169,6 +226,7 @@ function ToolGroup({
   const open = disclosure === 'open';
   const summary = describeActivity(group);
   if (!summary) return null;
+  const nestedRoots = disclosure !== 'unopened' ? nestGroupTools(group.tools) : [];
   return (
     <section
       className={`tool-group${open ? ' expanded' : ''}${summary.active ? ' active' : ''}`}
@@ -197,11 +255,403 @@ function ToolGroup({
       </button>
       <div className="tool-group-body" hidden={!open}>
         {disclosure !== 'unopened' &&
-          group.tools.map((tool) => (
-            <ToolItem key={tool.id} tool={tool} onExpand={onExpand} onCollapse={onCollapse} />
+          nestedRoots.map((node) => (
+            <ToolItem
+              key={node.tool.id}
+              tool={node.tool}
+              childNodes={node.children}
+              onExpand={onExpand}
+              onCollapse={onCollapse}
+            />
           ))}
       </div>
       {summary.duration && <div className="tool-group-duration">用时 {summary.duration}</div>}
+    </section>
+  );
+}
+
+type PlanEntry = Extract<TranscriptEntry, { kind: 'plan' }>;
+type InteractionEntry = Extract<TranscriptEntry, { kind: 'interaction' }>;
+
+function planStepStatusLabel(status: PlanEntry['steps'][number]['status']): string {
+  switch (status) {
+    case 'completed':
+      return '已完成';
+    case 'in_progress':
+      return '进行中';
+    case 'failed':
+      return '失败';
+    case 'skipped':
+      return '已跳过';
+    case 'cancelled':
+      return '已取消';
+    default:
+      return '待执行';
+  }
+}
+
+function PlanCard({ entry }: { entry: PlanEntry }) {
+  const completedCount = entry.steps.filter((s) => s.status === 'completed').length;
+  return (
+    <section className="agent-plan-card" aria-label={entry.title || '执行计划'}>
+      <header className="agent-plan-header">
+        <div className="agent-plan-title-row">
+          <Sparkles size={14} />
+          <span className="agent-plan-title">{entry.title || '执行计划'}</span>
+          {entry.harness && (
+            <span className="agent-card-harness-badge">{harnessDisplayName(entry.harness)}</span>
+          )}
+        </div>
+        <span className="agent-plan-progress">
+          {completedCount}/{entry.steps.length}
+        </span>
+      </header>
+      <ol className="agent-plan-steps">
+        {entry.steps.map((step, index) => (
+          <li key={step.id ?? `${entry.id}:${index}`} className={`agent-plan-step ${step.status}`}>
+            <span className="agent-plan-step-icon" aria-hidden="true">
+              {step.status === 'completed' ? (
+                <CheckCircle2 size={14} />
+              ) : step.status === 'in_progress' ? (
+                <LoaderCircle size={14} className="spin" />
+              ) : step.status === 'failed' ? (
+                <XCircle size={14} />
+              ) : (
+                <Circle size={14} />
+              )}
+            </span>
+            <div className="agent-plan-step-body">
+              <div className="agent-plan-step-line">
+                <span className="agent-plan-step-title">{step.title}</span>
+                <span className="agent-plan-step-status">{planStepStatusLabel(step.status)}</span>
+              </div>
+              {step.detail && <div className="agent-plan-step-detail">{step.detail}</div>}
+            </div>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+function interactionDecisionLabel(decision?: string, resolution?: string): string {
+  const value = decision || resolution || '';
+  switch (value) {
+    case 'allow':
+      return '已允许';
+    case 'allow_session':
+      return '本会话已允许';
+    case 'deny':
+      return '已拒绝';
+    case 'cancel':
+      return '已取消';
+    default:
+      return value ? `已响应 (${value})` : '已响应';
+  }
+}
+
+function InteractionCard({
+  entry,
+  sessionId,
+  clientId,
+  readOnly,
+  onResponded,
+}: {
+  entry: InteractionEntry;
+  sessionId?: string;
+  clientId: string;
+  readOnly: boolean;
+  onResponded?: () => void;
+}) {
+  const questions = entry.questions ?? [];
+  const [answers, setAnswers] = useState<Record<string, string | string[]>>(() => {
+    const initial: Record<string, string | string[]> = {};
+    for (const q of questions) {
+      if (q.defaultValue !== undefined) {
+        initial[q.id] = q.multiSelect ? [q.defaultValue] : q.defaultValue;
+      } else if (q.multiSelect) {
+        initial[q.id] = [];
+      } else {
+        initial[q.id] = '';
+      }
+    }
+    return initial;
+  });
+  const [otherInputs, setOtherInputs] = useState<Record<string, string>>({});
+  const [reason, setReason] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submitResponse(payload: {
+    decision?: 'allow' | 'allow_session' | 'deny' | 'cancel';
+    answers?: Record<string, string | string[]>;
+  }) {
+    if (!sessionId || readOnly || submitting) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      await window.echora.request(
+        'POST',
+        `/sessions/${encodeURIComponent(sessionId)}/interactions/${encodeURIComponent(entry.interactionId)}/respond`,
+        {
+          clientId,
+          ...payload,
+          ...(reason.trim() ? { reason: reason.trim() } : {}),
+        },
+      );
+      onResponded?.();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  function handleSubmitQuestions(event: React.FormEvent) {
+    event.preventDefault();
+    const finalAnswers: Record<string, string | string[]> = {};
+    for (const q of questions) {
+      const val = answers[q.id];
+      const other = otherInputs[q.id]?.trim();
+      if (q.multiSelect) {
+        const list = Array.isArray(val) ? [...val] : [];
+        if (other && list.includes('__other__')) {
+          finalAnswers[q.id] = [...list.filter((v) => v !== '__other__'), other];
+        } else {
+          finalAnswers[q.id] = list.filter((v) => v !== '__other__');
+        }
+      } else if (val === '__other__') {
+        finalAnswers[q.id] = other || '';
+      } else if (typeof val === 'string') {
+        finalAnswers[q.id] = val;
+      } else {
+        finalAnswers[q.id] = '';
+      }
+    }
+    void submitResponse({ decision: 'allow', answers: finalAnswers });
+  }
+
+  const resolved = entry.status === 'resolved';
+  return (
+    <section
+      className={`agent-interaction-card ${entry.interactionKind} ${entry.status}`}
+      data-interaction-id={entry.interactionId}
+      data-status={entry.status}
+      aria-label={entry.title || '需要用户确认'}
+    >
+      <header className="agent-interaction-header">
+        <div className="agent-interaction-title-row">
+          <ShieldAlert size={15} />
+          <span className="agent-interaction-title">{entry.title}</span>
+          {entry.harness && (
+            <span className="agent-card-harness-badge">{harnessDisplayName(entry.harness)}</span>
+          )}
+        </div>
+        <span className={`agent-interaction-status-pill ${entry.status}`}>
+          {resolved ? interactionDecisionLabel(entry.decision, entry.resolution) : '等待确认'}
+        </span>
+      </header>
+
+      {entry.description && <p className="agent-interaction-desc">{entry.description}</p>}
+
+      {(entry.toolName || entry.command || entry.filePath) && (
+        <div className="agent-interaction-meta">
+          {entry.toolName && <span>工具: <code>{entry.toolName}</code></span>}
+          {entry.filePath && <span>文件: <code>{entry.filePath}</code></span>}
+          {entry.command && (
+            <pre className="agent-interaction-command"><code>$ {entry.command}</code></pre>
+          )}
+        </div>
+      )}
+
+      {entry.patch && (
+        <details className="tool-patch-disclosure">
+          <summary>查看待确认变更补丁 (Diff)</summary>
+          <div className="tool-patch-viewer">
+            <UnifiedDiffViewer patch={entry.patch} defaultTreeOpen={false} />
+          </div>
+        </details>
+      )}
+
+      {resolved ? (
+        <div className="agent-interaction-resolved-summary">
+          {entry.reason && <span>原因: {entry.reason}</span>}
+          {entry.answers && Object.keys(entry.answers).length > 0 && (
+            <div className="agent-interaction-answers-summary">
+              {Object.entries(entry.answers).map(([qid, ans]) => (
+                <div key={qid}>
+                  <strong>{qid}:</strong>{' '}
+                  {Array.isArray(ans) ? ans.join(', ') : ans}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : questions.length > 0 ? (
+        <form className="agent-interaction-form" onSubmit={handleSubmitQuestions}>
+          {questions.map((q) => {
+            const options = q.options ?? [];
+            const current = answers[q.id];
+            const showFreeText = options.length === 0 || q.allowFreeText;
+            return (
+              <fieldset key={q.id} className="agent-interaction-question">
+                <legend>
+                  {q.header ? <span className="agent-interaction-q-header">{q.header} · </span> : null}
+                  {q.prompt}
+                </legend>
+                {options.length > 0 && (
+                  <div className="agent-interaction-options">
+                    {options.map((opt) => {
+                      const checked = q.multiSelect
+                        ? Array.isArray(current) && current.includes(opt.id)
+                        : current === opt.id;
+                      return (
+                        <label key={opt.id} className="agent-interaction-option">
+                          <input
+                            type={q.multiSelect ? 'checkbox' : 'radio'}
+                            name={`q-${entry.interactionId}-${q.id}`}
+                            checked={checked}
+                            disabled={readOnly || submitting}
+                            onChange={(e) => {
+                              setAnswers((prev) => {
+                                if (q.multiSelect) {
+                                  const list = Array.isArray(prev[q.id]) ? [...(prev[q.id] as string[])] : [];
+                                  const next = e.target.checked
+                                    ? Array.from(new Set([...list, opt.id]))
+                                    : list.filter((item) => item !== opt.id);
+                                  return { ...prev, [q.id]: next };
+                                }
+                                return { ...prev, [q.id]: opt.id };
+                              });
+                            }}
+                          />
+                          <span>
+                            <strong>{opt.label}</strong>
+                            {opt.description && <small> — {opt.description}</small>}
+                          </span>
+                        </label>
+                      );
+                    })}
+                    {q.allowFreeText && (
+                      <label className="agent-interaction-option">
+                        <input
+                          type={q.multiSelect ? 'checkbox' : 'radio'}
+                          name={`q-${entry.interactionId}-${q.id}`}
+                          checked={
+                            q.multiSelect
+                              ? Array.isArray(current) && current.includes('__other__')
+                              : current === '__other__'
+                          }
+                          disabled={readOnly || submitting}
+                          onChange={(e) => {
+                            setAnswers((prev) => {
+                              if (q.multiSelect) {
+                                const list = Array.isArray(prev[q.id]) ? [...(prev[q.id] as string[])] : [];
+                                const next = e.target.checked
+                                  ? Array.from(new Set([...list, '__other__']))
+                                  : list.filter((item) => item !== '__other__');
+                                return { ...prev, [q.id]: next };
+                              }
+                              return { ...prev, [q.id]: '__other__' };
+                            });
+                          }}
+                        />
+                        <span>自定义输入</span>
+                      </label>
+                    )}
+                  </div>
+                )}
+                {(options.length === 0 || (showFreeText && (q.multiSelect ? Array.isArray(current) && current.includes('__other__') : current === '__other__'))) && (
+                  <input
+                    className="agent-interaction-text-input"
+                    type={q.secret ? 'password' : 'text'}
+                    autoComplete="off"
+                    value={
+                      options.length === 0
+                        ? (typeof current === 'string' ? current : '')
+                        : (otherInputs[q.id] ?? '')
+                    }
+                    placeholder={q.secret ? '输入敏感凭据（不会明文回显）' : '输入回答…'}
+                    disabled={readOnly || submitting}
+                    onChange={(e) => {
+                      const nextValue = e.target.value;
+                      if (options.length === 0) {
+                        setAnswers((prev) => ({ ...prev, [q.id]: nextValue }));
+                      } else {
+                        setOtherInputs((prev) => ({ ...prev, [q.id]: nextValue }));
+                      }
+                    }}
+                  />
+                )}
+              </fieldset>
+            );
+          })}
+          <div className="agent-interaction-actions">
+            <button type="submit" className="primary-btn" disabled={readOnly || submitting || !sessionId}>
+              {submitting ? '提交中…' : '提交回答'}
+            </button>
+            <button
+              type="button"
+              className="secondary-btn"
+              disabled={readOnly || submitting || !sessionId}
+              onClick={() => void submitResponse({ decision: 'cancel' })}
+            >
+              取消
+            </button>
+          </div>
+        </form>
+      ) : (
+        <div className="agent-interaction-approval-box">
+          <input
+            type="text"
+            className="agent-interaction-text-input"
+            value={reason}
+            placeholder="可选：填写拒绝或备注原因…"
+            disabled={readOnly || submitting}
+            onChange={(e) => setReason(e.target.value)}
+          />
+          <div className="agent-interaction-actions">
+            <button
+              type="button"
+              className="primary-btn"
+              disabled={readOnly || submitting || !sessionId}
+              onClick={() => void submitResponse({ decision: 'allow' })}
+            >
+              允许
+            </button>
+            <button
+              type="button"
+              className="secondary-btn"
+              disabled={readOnly || submitting || !sessionId}
+              onClick={() => void submitResponse({ decision: 'allow_session' })}
+            >
+              本会话始终允许
+            </button>
+            <button
+              type="button"
+              className="danger-btn"
+              disabled={readOnly || submitting || !sessionId}
+              onClick={() => void submitResponse({ decision: 'deny' })}
+            >
+              拒绝
+            </button>
+            <button
+              type="button"
+              className="secondary-btn"
+              disabled={readOnly || submitting || !sessionId}
+              onClick={() => void submitResponse({ decision: 'cancel' })}
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+
+      {error && (
+        <div className="inline-error" role="alert">
+          {error}
+        </div>
+      )}
     </section>
   );
 }
@@ -212,18 +662,22 @@ export const Conversation = memo(function Conversation({
   runningTaskId,
   sessionId,
   sessionCwd,
+  clientId = 'desktop',
   readOnly = false,
   label = '主会话',
   onOpenUrl,
+  onInteractionResponded,
 }: {
   entries: TranscriptEntry[];
   loading: boolean;
   runningTaskId: string | null;
   sessionId?: string;
   sessionCwd?: string;
+  clientId?: string;
   readOnly?: boolean;
   label?: string;
   onOpenUrl?(url: string): void;
+  onInteractionResponded?(): void;
 }) {
   const viewer = useImageViewer();
   const scroll = useRef<HTMLDivElement>(null);
@@ -536,12 +990,27 @@ export const Conversation = memo(function Conversation({
                   onCollapse={handleCollapse}
                 />
               );
-            return (
-              <div key={entry.id} className={`event-notice ${entry.error ? 'error' : ''}`}>
-                <CircleAlert size={13} />
-                <span>{entry.text}</span>
-              </div>
-            );
+            if (entry.kind === 'plan')
+              return <PlanCard key={entry.id} entry={entry} />;
+            if (entry.kind === 'interaction')
+              return (
+                <InteractionCard
+                  key={entry.id}
+                  entry={entry}
+                  sessionId={sessionId}
+                  clientId={clientId}
+                  readOnly={readOnly}
+                  onResponded={onInteractionResponded}
+                />
+              );
+            if (entry.kind === 'notice')
+              return (
+                <div key={entry.id} className={`event-notice ${entry.error ? 'error' : ''}`}>
+                  <CircleAlert size={13} />
+                  <span>{entry.text}</span>
+                </div>
+              );
+            return null;
           })}
         </div>
       )}

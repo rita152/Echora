@@ -199,9 +199,9 @@ test('refuses unknown schema versions instead of overwriting a newer database', 
   try {
     store.close();
     const db = new DatabaseSync(path);
-    db.exec('PRAGMA user_version = 15');
+    db.exec('PRAGMA user_version = 16');
     db.close();
-    assert.throws(() => new Store(path), /Unsupported database schema version: 15/);
+    assert.throws(() => new Store(path), /Unsupported database schema version: 16/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -463,5 +463,255 @@ test('usageReport aggregates by client, provider+model, agent role, device, and 
     const scheduledOnly = store.usageReport({ agentRole: 'scheduled' });
     assert.equal(scheduledOnly.totals.requests, 1);
     assert.equal(scheduledOnly.totals.totalTokens, 105);
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('migrates v14 database to v15 with harness columns, widened thinking_level CHECK, and usage backfill', () => {
+  const { dir, path, store } = fixture();
+  try {
+    store.close();
+    const db = new DatabaseSync(path);
+    db.exec('PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON;');
+    db.exec(`
+      CREATE TABLE sessions_v14 (
+        id TEXT PRIMARY KEY,
+        cwd TEXT NOT NULL,
+        session_file TEXT,
+        model TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        title TEXT NOT NULL DEFAULT '新会话',
+        kind TEXT NOT NULL DEFAULT 'orchestrator' CHECK(kind IN ('orchestrator', 'side_chat', 'worker')),
+        parent_session_id TEXT REFERENCES sessions(id),
+        model_override TEXT,
+        thinking_level TEXT CHECK(thinking_level IN ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')),
+        model_change_pending INTEGER NOT NULL DEFAULT 0,
+        project_id TEXT,
+        worktree_id TEXT REFERENCES worktrees(id) ON DELETE SET NULL
+      ) STRICT;
+      DROP TABLE sessions;
+      ALTER TABLE sessions_v14 RENAME TO sessions;
+      INSERT INTO sessions (id, cwd, session_file, model, created_at, updated_at, title, kind, parent_session_id, thinking_level)
+      VALUES ('v14-sess', '/workspace', NULL, NULL, '${createdAt}', '${createdAt}', 'Legacy Pi', 'orchestrator', NULL, 'medium');
+
+      CREATE TABLE scheduled_tasks_v14 (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        mode TEXT NOT NULL CHECK(mode IN ('trigger', 'new_session')),
+        source TEXT NOT NULL CHECK(source IN ('user', 'agent')),
+        created_by_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+        client_id TEXT NOT NULL,
+        session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+        project_id TEXT,
+        project_name TEXT,
+        initial_context TEXT,
+        device_id TEXT NOT NULL,
+        device_name TEXT NOT NULL,
+        cwd TEXT,
+        workspace_mode TEXT NOT NULL DEFAULT 'local' CHECK(workspace_mode IN ('local', 'worktree')),
+        worktree_base_ref TEXT,
+        model TEXT,
+        thinking_level TEXT CHECK(thinking_level IS NULL OR thinking_level IN ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')),
+        prompt TEXT NOT NULL,
+        rule_json TEXT NOT NULL,
+        natural_language TEXT,
+        timezone TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('active', 'paused', 'completed', 'error')),
+        next_run_at TEXT,
+        last_run_at TEXT,
+        last_run_status TEXT CHECK(last_run_status IS NULL OR last_run_status IN ('running', 'completed', 'failed', 'aborted', 'interrupted')),
+        last_run_id TEXT,
+        last_session_id TEXT,
+        last_error TEXT,
+        run_count INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      DROP TABLE scheduled_tasks;
+      ALTER TABLE scheduled_tasks_v14 RENAME TO scheduled_tasks;
+      INSERT INTO scheduled_tasks (
+        id, title, mode, source, created_by_session_id, client_id, session_id,
+        device_id, device_name, cwd, workspace_mode, thinking_level, prompt, rule_json, timezone,
+        status, run_count, created_at, updated_at
+      ) VALUES (
+        'v14-sched', 'Legacy Schedule', 'trigger', 'user', NULL, 'desktop', 'v14-sess',
+        'local', 'local', '/workspace', 'local', 'low', 'ping', '{"kind":"daily","hour":9,"minute":0}', 'UTC',
+        'paused', 0, '${createdAt}', '${createdAt}'
+      );
+
+      CREATE TABLE usage_v14 (
+        request_id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL REFERENCES sessions(id),
+        task_id TEXT NOT NULL REFERENCES tasks(id),
+        client_id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        input INTEGER NOT NULL,
+        output INTEGER NOT NULL,
+        cache_read INTEGER NOT NULL,
+        cache_write INTEGER NOT NULL,
+        total_tokens INTEGER NOT NULL,
+        cost REAL NOT NULL,
+        created_at TEXT NOT NULL,
+        device_id TEXT NOT NULL DEFAULT 'local',
+        device_name TEXT NOT NULL DEFAULT 'local',
+        agent_role TEXT NOT NULL DEFAULT 'orchestrator' CHECK(agent_role IN ('orchestrator', 'worker', 'side_chat', 'scheduled')),
+        root_session_id TEXT,
+        schedule_id TEXT
+      ) STRICT;
+      DROP TABLE usage;
+      ALTER TABLE usage_v14 RENAME TO usage;
+      INSERT INTO tasks (id, session_id, client_id, kind, text, title, status, error, created_at, finished_at)
+      VALUES ('v14-task', 'v14-sess', 'desktop', 'prompt', 'hi', 'hi', 'completed', NULL, '${createdAt}', '${createdAt}');
+      INSERT INTO usage (
+        request_id, session_id, task_id, client_id, provider, model, input, output,
+        cache_read, cache_write, total_tokens, cost, created_at, root_session_id
+      ) VALUES (
+        'v14-req', 'v14-sess', 'v14-task', 'desktop', 'anthropic', 'claude', 10, 5, 0, 0, 15, 0.01, '${createdAt}', 'v14-sess'
+      );
+      PRAGMA user_version = 14;
+    `);
+    db.exec('PRAGMA legacy_alter_table = OFF; PRAGMA foreign_keys = ON;');
+    db.close();
+
+    const upgraded = new Store(path);
+    try {
+      const verify = new DatabaseSync(path);
+      assert.equal(Number(verify.prepare('PRAGMA user_version').get()!.user_version), 15);
+      verify.close();
+
+      const legacySession = upgraded.getSession('v14-sess');
+      assert.equal(legacySession?.harness, 'pi');
+      assert.equal(legacySession?.externalSessionId, null);
+      assert.equal(legacySession?.harnessConfig, null);
+
+      const legacySchedule = upgraded.getScheduledTask('v14-sched');
+      assert.equal(legacySchedule?.harness, 'pi');
+
+      const report = upgraded.usageReport();
+      assert.equal(report.byHarness?.[0]?.harness, 'pi');
+      assert.equal(report.byHarness?.[0]?.totalTokens, 15);
+
+      // Widened thinking_level CHECK accepts custom non-Pi effort tiers
+      const codexSession = upgraded.createSession({
+        ...session('codex-sess'),
+        harness: 'codex',
+        externalSessionId: 'thread-123',
+        harnessConfig: { approvalMode: 'on-request' },
+        thinkingLevel: 'ultra',
+      });
+      assert.equal(codexSession.harness, 'codex');
+      assert.equal(codexSession.externalSessionId, 'thread-123');
+      assert.deepEqual(codexSession.harnessConfig, { approvalMode: 'on-request' });
+      assert.equal(upgraded.getSession('codex-sess')?.thinkingLevel, 'ultra');
+
+      const sched = upgraded.createScheduledTask({
+        ...legacySchedule!,
+        id: 'codex-sched',
+        sessionId: null,
+        mode: 'new_session',
+        harness: 'codex',
+        thinkingLevel: 'ultra',
+      });
+      assert.equal(sched.harness, 'codex');
+      assert.equal(upgraded.getScheduledTask('codex-sched')?.thinkingLevel, 'ultra');
+    } finally {
+      upgraded.close();
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('generalizes FTS search, listConversationEvents coalescing, history/summary/interaction queries, and harness usage reporting', () => {
+  const { dir, store } = fixture();
+  try {
+    store.createSession({ ...session('codex-1'), title: 'Codex Session', harness: 'codex' });
+    store.createSession({ ...session('claude-1'), title: 'Claude Session', harness: 'claude-code' });
+    store.createTask({ ...task('t-codex', 'codex-1'), text: 'Initial prompt' });
+    store.createTask({ ...task('t-claude', 'claude-1'), text: 'Claude prompt' });
+
+    assert.equal(store.hasSessionHistory('codex-1'), false);
+    assert.equal(store.hasSessionHistory('claude-1'), false);
+
+    // Delta-only agent.message_update (> 3 events) must coalesce without losing streamed tokens
+    for (const [idx, chunk] of ['Hello', ', ', 'multi', '-', 'harness', ' ', 'world!'].entries()) {
+      store.appendEvent('codex-1', 't-codex', 'agent.message_update', {
+        harness: 'codex',
+        messageId: 'msg-1',
+        role: 'assistant',
+        delta: chunk,
+        ...(idx === 0 ? { thinkingDelta: 'Plan: ' } : {}),
+        ...(idx === 2 ? { thinkingDelta: 'step 1' } : {}),
+      });
+    }
+    const coalesced = store.listConversationEvents('codex-1', 0, store.latestEventId('codex-1'));
+    assert.ok(coalesced.events.length <= 3, `Expected coalesced <= 3 events, got ${coalesced.events.length}`);
+    const combinedText = coalesced.events
+      .map(e => {
+        const d = e.data as { text?: string; textDelta?: string; delta?: string };
+        return d.text ?? d.textDelta ?? d.delta ?? '';
+      })
+      .join('');
+    const combinedThinking = coalesced.events
+      .map(e => {
+        const d = e.data as { thinking?: string; thinkingDelta?: string };
+        return d.thinking ?? d.thinkingDelta ?? '';
+      })
+      .join('');
+    assert.equal(combinedText, 'Hello, multi-harness world!');
+    assert.equal(combinedThinking, 'Plan: step 1');
+
+    // agent.message_end indexing + summary + hasSessionHistory
+    store.appendEvent('codex-1', 't-codex', 'agent.message_end', {
+      harness: 'codex',
+      role: 'assistant',
+      text: 'Completed normalized multi-harness refactor successfully.',
+    });
+    store.appendEvent('claude-1', 't-claude', 'agent.message_end', {
+      harness: 'claude-code',
+      role: 'assistant',
+      content: [{ type: 'text', text: 'Claude finished nested tool inspection.' }],
+    });
+    assert.equal(store.hasSessionHistory('codex-1'), true);
+    assert.equal(store.hasSessionHistory('claude-1'), true);
+    assert.equal(store.latestAssistantSummaryForTask('codex-1', 't-codex'), 'Completed normalized multi-harness refactor successfully.');
+    assert.equal(store.latestAssistantSummaryForTask('claude-1', 't-claude'), 'Claude finished nested tool inspection.');
+    assert.equal(store.searchSessions('normalized multi-harness')[0]?.session.id, 'codex-1');
+    assert.equal(store.searchSessions('nested tool inspection')[0]?.session.id, 'claude-1');
+
+    // hasInteractionEvent
+    assert.equal(store.hasInteractionEvent('codex-1', 'int-1'), false);
+    store.appendEvent('codex-1', 't-codex', 'agent.interaction_requested', {
+      harness: 'codex',
+      interactionId: 'int-1',
+      kind: 'approval',
+      title: 'Run shell command',
+    });
+    assert.equal(store.hasInteractionEvent('codex-1', 'int-1'), true);
+
+    // Usage deduplication across raw/prefixed requestId + harness attribution & filtering
+    assert.equal(store.insertUsage(usage('codex-1:turn-1', {
+      sessionId: 'codex-1', taskId: 't-codex', provider: 'openai', model: 'gpt-5-codex', totalTokens: 120, harness: 'codex',
+    })), true);
+    assert.equal(store.insertUsage(usage('codex-1:turn-1', {
+      sessionId: 'codex-1', taskId: 't-codex', provider: 'openai', model: 'gpt-5-codex', totalTokens: 120, harness: 'codex',
+    })), false);
+    store.insertUsage(usage('claude-1:turn-1', {
+      sessionId: 'claude-1', taskId: 't-claude', provider: 'anthropic', model: 'claude-sonnet', totalTokens: 80, harness: 'claude-code',
+    }));
+    store.appendEvent('codex-1', 't-codex', 'usage.recorded', { requestId: 'turn-1' });
+    assert.equal(store.hasUsageEvent('codex-1', 'turn-1'), true);
+    assert.equal(store.hasUsageEvent('codex-1', 'codex-1:turn-1'), true);
+
+    const allUsage = store.usageReport();
+    assert.equal(allUsage.totals.totalTokens, 200);
+    assert.deepEqual(allUsage.byHarness?.map(h => [h.harness, h.totalTokens]), [
+      ['codex', 120],
+      ['claude-code', 80],
+    ]);
+
+    const codexOnly = store.usageReport({ harness: 'codex' });
+    assert.equal(codexOnly.totals.totalTokens, 120);
+    assert.equal(codexOnly.totals.requests, 1);
+    assert.equal(codexOnly.byHarness?.length, 1);
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });

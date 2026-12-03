@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -24,10 +25,21 @@ interface Endpoint {
   pid: number;
 }
 
+function cliIsolatedEnv(cwd: string): NodeJS.ProcessEnv {
+  const home = join(cwd, '..', 'home');
+  mkdirSync(home, { recursive: true });
+  return {
+    ...process.env,
+    HOME: home,
+    CODEX_HOME: join(home, '.codex'),
+    ECHORA_OFFLINE_PROBE_ONLY: '1',
+  };
+}
+
 function runCli(cwd: string, args: string[], timeoutMs = 30_000): Promise<CommandResult> {
   return new Promise((resolve, reject) => {
     const child = fork(cliPath, args, {
-      cwd, execArgv: ['--import', loader], stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+      cwd, execArgv: ['--import', loader], stdio: ['ignore', 'pipe', 'pipe', 'ipc'], env: cliIsolatedEnv(cwd),
     });
     let stdout = '';
     let stderr = '';
@@ -44,7 +56,7 @@ function runCli(cwd: string, args: string[], timeoutMs = 30_000): Promise<Comman
 
 function interactiveCli(cwd: string, args: string[]) {
   const child = fork(cliPath, args, {
-    cwd, execArgv: ['--import', loader], stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
+    cwd, execArgv: ['--import', loader], stdio: ['pipe', 'pipe', 'pipe', 'ipc'], env: cliIsolatedEnv(cwd),
   });
   let stdout = '';
   let stderr = '';
