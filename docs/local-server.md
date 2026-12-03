@@ -294,7 +294,7 @@ Electron 主进程通过相同 Bearer API 访问本地 server，界面不直接�
 | `GET /sessions/:id/terminal` | 该会话的 TerminalRecord 数组 |
 | `POST /sessions/:id/terminal/:terminalId/stop` | 停止对应命令及进程树，返回当前 TerminalRecord |
 
-`GET /models`（支持可选 `?harness=&deviceId=`）聚合已安装且已注册引擎的模型列表与 `byHarness` 分组（含 `effortLevels`/`defaultEffort` 推理强度档位，自动排除未安装引擎），`GET /sessions/search?q=` 按标题与路径搜索会话。桌面端使用的其余工作区、图片资产、账号与 GitHub 接口：
+`GET /models`（支持可选 `?harness=&deviceId=`）聚合已安装且已注册引擎的模型列表与 `byHarness` 分组（含 `effortLevels`/`defaultEffort` 推理强度档位，自动排除未安装引擎），`GET /sessions/search?q=` 使用 SQLite FTS5 按标题与消息正文搜索主会话（不含 `side_chat` 与 `worker`）。桌面端使用的其余工作区、图片资产、账号与 GitHub 接口：
 
 | 方法与路径 | 请求或响应 |
 | --- | --- |
@@ -460,7 +460,7 @@ server 内置跨引擎 `CustomResourceService`（`src/custom.ts`），按执行�
 | `POST /custom/mcp/servers/:name/toggle` / `remove` / `POST /custom/mcp/servers/:name/sync` | `{enabled, scope, cwd?}` / `{scope, cwd?}` / `{scope?, targets, cwd?}` | 启停、移除或将 Echora 托管的 MCP 配置同步写入 Codex `config.toml`、Claude `.mcp.json` / `~/.claude.json` 与 Antigravity `mcp_config.json` |
 | `POST /custom/mcp/servers/:name/test` | `{scope?, harness?, cwd?, deviceId?}` | 在当前执行设备上离线/直连实测 stdio 或 HTTP MCP 服务器，返回延迟、版本、说明及可用工具列表与 Schema |
 | `POST /custom/extensions/install` / `update` / `toggle` / `remove` | `{scope, source, cwd?}` / `{id, scope?, enabled?, cwd?}` | 安装/更新/启停/卸载 Pi 扩展（原生 Codex/Claude/Antigravity 插件、Hooks 与规则为只读展示，写操作返回 `403`） |
-| `GET /custom/templates/content` / `PATCH` / `POST /create` / `remove` | 提示词模板读写、新建与移除 | 管理全局与项目 `.pi/prompts` 模板文件 |
+| `GET` / `PATCH /custom/templates/content`、`POST /custom/templates/create` / `remove` | 提示词模板读写、新建与移除 | 管理全局与项目 `.pi/prompts` 模板文件 |
 
 ## 统一看板 API（`apiVersion: 10`）
 
@@ -489,4 +489,4 @@ server 默认通过 `registerDefaultDrivers()` 注册 `pi`、`codex`、`claude-c
 | `POST /harnesses/:id/login` / `logout` | `{method?, deviceId?}` / `{deviceId?}` | 返回原生 CLI 登录/登出指令引导与当前状态（`codex login` / `claude auth login` / `agy acp --login`），并触发该引擎空闲 Worker 回收 |
 | `GET /harnesses/:id/rate-limits` | 可选 `?deviceId=` | 查询指定引擎的用量限额快照（`rateLimits`）与账号摘要（`account`） |
 | `POST /sessions/:id/interactions/:interactionId/respond` | `{decision?: 'allow'\|'allow_session'\|'deny'\|'cancel', answers?, updatedInput?, reason?, clientId?, deviceId?}` | 向处于阻塞等待中的原生驱动（Codex / Claude Code / Antigravity）回传权限审批或用户输入结果 |
-| `POST /mcp/host` | MCP JSON-RPC 2.0（携带会话专属短效 Bearer Token） | Echora Host MCP Bridge（Streamable HTTP + `echora mcp-host` stdio 代理），按调用会话角色隔离提供 `schedule`、`worktree_worker` 与 `browser` 工具 |
+| `POST` / `GET` / `DELETE /mcp/host` | MCP JSON-RPC 2.0（携带会话专属短效 Bearer Token） | Echora Host MCP Bridge（Streamable HTTP + `echora mcp-host` stdio 代理），按调用会话角色隔离提供 `schedule`、`worktree_worker` 与 `browser` 工具 |

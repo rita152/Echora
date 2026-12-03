@@ -4,7 +4,7 @@
 
 以下章节按实际推进与后续实现顺序排列，各功能先打通 `local`，再扩展到远端 `device` 与手机客户端。
 
-> **历史说明**：本文档保留原始路线图表述。第 7/8 节中的 `TasksPage`、`WorktreesPage`、`PullRequestsPage` 与 `ScheduledTasksPanel` 已在后续统一看板重构中合并为 Board 面板；当前界面与协议以源码及 README 为准。
+> **历史说明**：本文档保留原始路线图表述。第 3/7/8 节中的 `TasksPage`、`WorktreesPage`、`PullRequestsPage` 与 `ScheduledTasksPanel` 已在后续统一看板重构中合并为三列任务队列 Board 面板及按需覆盖视图（原新建任务弹窗中的图片附件与语音听写、以及旧审查详情内的 `Ask` 问答停靠栏亦已在该次重构中精简），原聊天顶部环境栏亦已演进为右侧停靠环境面板（`EnvironmentPanel`）；当前界面与协议以源码、README 及 [桌面使用说明](desktop.md) 为准。
 
 ## 进度总览
 
@@ -43,7 +43,7 @@
 
 已完成本机 Electron 三栏桌面工作台。界面支持浅色、深色和跟随系统主题，桌面通过受限的主进程接口连接独立本地 server，渲染界面不接触 server token。关闭窗口后已提交任务继续运行。运行与验证方式见 [桌面使用说明](desktop.md)。
 
-- 标题栏提供前进、后退、侧栏和工作区开关；“会话详情”直接打开变更标签。窗口缩放时保持中栏可用，左右栏可折叠、拖动调宽，工作区可全屏。快捷键 `⌘/Ctrl+N/B/K/P/O/,` 依次用于新建会话、打开看板、搜索会话、搜索文件、添加项目和打开设置，`⌥⌘U` 切换任务动态。
+- 标题栏提供侧栏开关、返回/前进、环境面板开关与工作区开关；聊天头部精简为可点击重命名的会话标题。窗口缩放时保持中栏可用，左右栏可折叠、拖动调宽，工作区可全屏。快捷键 `⌘/Ctrl+N/B/K/P/O/,` 依次用于新建会话、打开看板、搜索会话、搜索文件、添加项目和打开设置，`⌥⌘U` 切换任务动态。
 - 左侧图标栏提供首页、看板（整合原任务面板、工作树与代码审查，见第 3/7/8 节）、插件（见第 10 节）、文件（独立文件页）和浏览器（见第 5 节），设置固定在底部。
 - 左侧导航包含本机设备、置顶、自建分区、项目、普通对话、最近活动和归档聊天。列表可折叠、按项目或合并显示；会话支持最近更新或手动排序，项目、会话和分区均可拖动。
 - 自建分区支持编辑、排序、新建会话、拖入项目或会话、批量归档和移除。活动视图按未读、运行中和空闲排序，以优先级和本地日期分组，支持置顶、全部标为已读、清除已读及停止运行后归档。
@@ -84,7 +84,7 @@
 - 支持 ETag 条件缓存（`304 Not Modified`）与写后自动失效，以及评论、提交和 CI 状态的后台自动刷新：存在运行中 CI 检查时服务端与桌面界面自动加速至 15 秒轮询，通过 `session.github_updated` SSE 事件实时推送至所有活跃客户端，并在页面隐藏时暂停前端轮询、恢复可见后按 30 秒节流刷新。
 - 支持用户明确触发的 GitHub 写操作：Merge（支持 merge / squash / rebase 及 Stack merge）、Ready for review / Draft、Close / Reopen、PR/Issue 评论、Submit review（Approve / Request changes / Comment）、行内评审回复、Resolve / Unresolve review thread 及请求 reviewers。
 - 支持通过 `Send to agent`、`Fix findings` 与 `Resolve conflicts` 生成可编辑的主聊天草稿，并在创建会话后自动写入持久化生命周期绑定（SQLite `github_links` 表），结合分支匹配与 `Fixes/Closes/Resolves #N` 关键字持续将 Issue、关联会话、修复进度与关联 PR 合并跟踪；`worker` 会话保持只读（`403`），手动取消关联会记录 tombstone 避免后续轮询重复自动绑定；另可在详情内置 `Ask` 侧边聊天 dock（独立 `side_chat` 会话）中保留当前 PR/Issue 上下文进行问答。
-- 支持在聊天顶部「会话环境栏」（`ChatEnvironmentBar`）及右侧工作区「变更」标签顶部横幅展示执行设备、关联仓库、当前分支与未提交文件数、`Issue → Session → PR` 阶段标签及可展开的 CI 检查详情，支持弹窗内直接跳转对应 Issue/PR 或手动关联/解绑，并在“设置 → 常规 → 环境面板”（`Repository` / `Pull request` 开关）和“设置 → Git”及 Code Review 凭据弹窗中管理偏好与凭据。
+- 支持在右侧停靠「环境面板」（`EnvironmentPanel`，位于 `renderer/ChatEnvironmentBar.tsx`）及右侧工作区「变更」标签顶部横幅展示执行设备、关联仓库、当前分支与未提交文件数、`Issue → Session → PR` 阶段标签及可展开的 CI 检查详情，支持弹窗内直接跳转对应 Issue/PR 或手动关联/解绑，并在“设置 → 常规 → 环境面板”（`代码仓库` / `拉取请求` / `外部编辑器` 开关）和“设置 → Git”及看板凭据弹窗中管理偏好与凭据。
 - 与远端 Device（第 18 节）及手机客户端（第 19 节）的 UI 配对连接属于对应阶段工作，本阶段已完成 `apiVersion: 3` 的完整服务端 HTTP + SSE 多端同步契约。
 
 ## 4. 图片应用内预览与标注
@@ -188,7 +188,7 @@
 - **四引擎原生驱动与默认注册**：通过 `registerDefaultDrivers()` 默认注册 `PiSessionDriver`、`CodexSessionDriver`、`ClaudeCodeSessionDriver` 与 `AntigravitySessionDriver`，并由 `HarnessRegistry` 提供版本探测、账号摘要/限额快照（`/harnesses`、`/harnesses/:id/check`、`/harnesses/:id/login`、`/harnesses/:id/logout`、`/harnesses/:id/rate-limits`）与原生 CLI 登录引导。
 - **Echora Host MCP Bridge & 交互协议**：内置 `/mcp/host`（Streamable HTTP + `echora mcp-host` stdio 代理）按会话角色隔离暴露 `schedule`、`worktree_worker` 与 `browser` 工具；提供 `POST /sessions/:id/interactions/:interactionId/respond` 处理跨引擎审批、用户输入与表单问答；`POST /sessions/:id/handoff` 支持跨 `targetHarness` 会话交接。
 - **统一事件投影、命令目录、用量统计与跨引擎资源同步**：`ConversationProjector` 统一持久化与重放 `agent.*` 归一化事件；`GET /models` 与 `GET /workspace/commands` / `GET /sessions/:id/commands` 聚合多引擎模型（含推理强度档位）与原生命令/`$` 技能；`GET /usage/report` 支持按 `harness` 过滤与 `byHarness` 聚合；`CustomResourceService` 支持 Codex TOML / Claude JSON / Antigravity JSON 原生 MCP 检测与同步、跨 `.pi`/`.agents`/`.claude`/`.agent` 的 `SKILL.md` Universal 符号链接同步、只读插件/Hook 诊断与配置/凭据变更后的空闲 Worker 自动回收。
-- **桌面端多引擎 UI 与异构 Worktree 编排**：`HomeContextBar` 与 `NewSessionDialog` 支持新建会话时选择目标 Harness；`ModelPicker` 按 Harness 分组并联动推理/思考强度档位；`Composer` 统一内置 `/` 命令并按当前 Harness 合并原生 Slash 命令、`$` 技能、`@` 引用与图片附件；`ChatEnvironmentBar`（`EnvironmentPanel`）与跨 Agent 交接弹窗（`App.tsx` `HandoffDialog`）支持引擎标识展示与跨 Harness 分支交接；`Conversation` 与 `renderer/tool-groups.ts` 支持渲染跨引擎工具分组/Diff、实时执行计划卡片（`agent-plan-card`）、交互式审批与问答表单卡片（`agent-interaction-card`）及子 Agent 嵌套工具轨迹；设置页 `CodingAgentsPanel` 与 `TokenUsagePanel` 分别提供四引擎健康诊断/原生登录引导/限额查看与按 `harness` 筛选的用量归属统计；`CustomPage` 与 `BoardPage`（含 `CreateTaskModal`、`TaskDetailDrawer`、`QueueBoardView`、`ScheduledView`、`WorktreesView`）全面支持跨引擎资源同步及看板/定时任务/异构 Worktree 批量派发、汇总与合并。
+- **桌面端多引擎 UI 与异构 Worktree 编排**：`ModelPicker`（首页草稿通过选择对应引擎模型自动切换目标 Harness）与 `NewSessionDialog` 支持新建会话时选择目标 Harness；`ModelPicker` 按已安装 Harness 分组展示模型、支持收藏并联动推理/思考强度滑块（`ModelPowerSlider`）；`Composer` 统一内置 `/` 命令并按当前 Harness 合并原生 Slash 命令、`$` 技能、`@` 引用与图片附件；右侧停靠 `EnvironmentPanel`（位于 `renderer/ChatEnvironmentBar.tsx`）展示会话引擎标识、Git 操作、本地服务、外部编辑器与 GitHub 关联（服务端 `POST /sessions/:id/handoff` 已支持跨 `targetHarness` 会话交接）；`Conversation` 与 `renderer/tool-groups.ts` 支持渲染跨引擎工具分组/Diff、实时执行计划卡片（`agent-plan-card`）、交互式审批与问答表单卡片（`agent-interaction-card`）及子 Agent 嵌套工具轨迹；设置页 `CodingAgentsPanel` 与 `TokenUsagePanel` 分别提供四引擎健康诊断/原生登录引导/限额查看与按 `harness` 筛选的用量归属统计；`CustomPage` 与 `BoardPage`（含 `CreateTaskModal`、`TaskDetailDrawer`、`QueueBoardView`、`ScheduledView`、`WorktreesView`）全面支持跨引擎资源同步及看板/定时任务/异构 Worktree 批量派发、汇总与合并。
 
 ### 11.1 设计目标与核心边界
 
