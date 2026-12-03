@@ -111,7 +111,7 @@ function pickNonEmptyHome(...candidates: Array<string | undefined>): string | un
   return undefined;
 }
 
-export async function getClaudeSearchDirectories(options: {
+async function getClaudeSearchDirectories(options: {
   homedir?: string;
   env?: NodeJS.ProcessEnv;
   execPath?: string;
@@ -146,7 +146,7 @@ export async function getClaudeSearchDirectories(options: {
   return unique;
 }
 
-export function buildAugmentedPath(
+function buildAugmentedPath(
   executablePath: string | null,
   execPath: string,
   searchDirs: readonly string[],

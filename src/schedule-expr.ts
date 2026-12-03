@@ -7,7 +7,6 @@ interface ZonedParts {
   hour: number; // 0..23
   minute: number; // 0..59
   second: number; // 0..59
-  dayOfWeek: number; // 0=Sun..6=Sat
 }
 
 const formatterCache = new Map<string, Intl.DateTimeFormat>();
@@ -46,7 +45,6 @@ function getPartsFormatter(timeZone: string): Intl.DateTimeFormat {
       hour: '2-digit',
       minute: '2-digit',
       second: '2-digit',
-      weekday: 'short',
       hourCycle: 'h23',
     });
     if (formatterCache.size > 200) formatterCache.clear();
@@ -54,16 +52,6 @@ function getPartsFormatter(timeZone: string): Intl.DateTimeFormat {
   }
   return formatter;
 }
-
-const WEEKDAY_SHORT: Record<string, number> = {
-  Sun: 0,
-  Mon: 1,
-  Tue: 2,
-  Wed: 3,
-  Thu: 4,
-  Fri: 5,
-  Sat: 6,
-};
 
 function getZonedParts(date: Date, timeZone: string): ZonedParts {
   const parts = getPartsFormatter(timeZone).formatToParts(date);
@@ -73,7 +61,6 @@ function getZonedParts(date: Date, timeZone: string): ZonedParts {
   let hour = 0;
   let minute = 0;
   let second = 0;
-  let dayOfWeek = 0;
   for (const part of parts) {
     switch (part.type) {
       case 'year': year = Number(part.value); break;
@@ -82,10 +69,9 @@ function getZonedParts(date: Date, timeZone: string): ZonedParts {
       case 'hour': hour = Number(part.value) % 24; break;
       case 'minute': minute = Number(part.value); break;
       case 'second': second = Number(part.value); break;
-      case 'weekday': dayOfWeek = WEEKDAY_SHORT[part.value] ?? 0; break;
     }
   }
-  return { year, month, day, hour, minute, second, dayOfWeek };
+  return { year, month, day, hour, minute, second };
 }
 
 function daysInMonth(year: number, month: number): number {

@@ -110,7 +110,6 @@ interface ActiveRunState {
 }
 
 interface ActiveCompactionState {
-  id: number;
   turnId: string | null;
   rpcSettled: boolean;
   rpcFailed: boolean;
@@ -122,14 +121,12 @@ interface ActiveCompactionState {
 
 interface OpenMessageState {
   itemId: string;
-  kind: 'reasoning' | 'agentMessage';
   text: string;
   thinking: string;
 }
 
 interface ToolExecutionState {
   toolCallId: string;
-  toolName: string;
   category: AgentToolCategory;
   cumulativeOutput: string;
   patch?: string;
@@ -138,7 +135,6 @@ interface ToolExecutionState {
 }
 
 interface PendingInteractionEntry {
-  interactionId: string;
   jsonRpcId: RequestId;
   method: ServerRequest['method'];
   params: ServerRequest['params'];
@@ -287,7 +283,6 @@ export class CodexSessionDriver implements AgentSessionDriver {
   private sandboxMode: SandboxMode = 'workspace-write';
   private sandboxPolicy: SandboxPolicy | null = null;
 
-  private nextCompactionId = 1;
   private activeRun: ActiveRunState | null = null;
   private activeCompaction: ActiveCompactionState | null = null;
   private readonly abortedCompactions: ActiveCompactionState[] = [];
@@ -898,7 +893,6 @@ export class CodexSessionDriver implements AgentSessionDriver {
 
     return new Promise<DriverRunResult>((resolve, reject) => {
       const compaction: ActiveCompactionState = {
-        id: this.nextCompactionId++,
         turnId: null,
         rpcSettled: false,
         rpcFailed: false,
@@ -2461,7 +2455,6 @@ export class CodexSessionDriver implements AgentSessionDriver {
     this.flushOpenMessage();
     this.openMessage = {
       itemId,
-      kind,
       text: '',
       thinking: '',
     };
@@ -2564,7 +2557,6 @@ export class CodexSessionDriver implements AgentSessionDriver {
           .join('\n');
         this.openMessage = {
           itemId: item.id,
-          kind: 'reasoning',
           text: '',
           thinking: initialThinking,
         };
@@ -2588,7 +2580,6 @@ export class CodexSessionDriver implements AgentSessionDriver {
         const initialText = typeof item.text === 'string' ? item.text : '';
         this.openMessage = {
           itemId: item.id,
-          kind: 'agentMessage',
           text: initialText,
           thinking: '',
         };
@@ -2609,7 +2600,6 @@ export class CodexSessionDriver implements AgentSessionDriver {
         this.flushOpenMessage();
         this.toolStates.set(item.id, {
           toolCallId: item.id,
-          toolName: 'bash',
           category: 'command',
           cumulativeOutput: typeof item.aggregatedOutput === 'string' ? item.aggregatedOutput : '',
           itemType: 'commandExecution',
@@ -2639,7 +2629,6 @@ export class CodexSessionDriver implements AgentSessionDriver {
         const patch = formatFileChangesPatch(changes);
         this.toolStates.set(item.id, {
           toolCallId: item.id,
-          toolName: 'apply_patch',
           category: 'edit',
           cumulativeOutput: '',
           ...(patch ? { patch } : {}),
@@ -2673,7 +2662,6 @@ export class CodexSessionDriver implements AgentSessionDriver {
         const category: AgentToolCategory = tool === 'browser' ? 'browser' : 'mcp';
         this.toolStates.set(item.id, {
           toolCallId: item.id,
-          toolName,
           category,
           cumulativeOutput: '',
           itemType: 'mcpToolCall',
@@ -2701,7 +2689,6 @@ export class CodexSessionDriver implements AgentSessionDriver {
           : tool;
         this.toolStates.set(item.id, {
           toolCallId: item.id,
-          toolName,
           category: 'other',
           cumulativeOutput: '',
           itemType: 'dynamicToolCall',
@@ -2726,7 +2713,6 @@ export class CodexSessionDriver implements AgentSessionDriver {
         const toolName = typeof item.tool === 'string' ? item.tool : 'subagent';
         this.toolStates.set(item.id, {
           toolCallId: item.id,
-          toolName,
           category: 'subagent',
           cumulativeOutput: '',
           itemType: 'collabAgentToolCall',
@@ -2757,7 +2743,6 @@ export class CodexSessionDriver implements AgentSessionDriver {
         const toolName = `subagent:${kind}`;
         this.toolStates.set(item.id, {
           toolCallId: item.id,
-          toolName,
           category: 'subagent',
           cumulativeOutput: '',
           itemType: 'subAgentActivity',
@@ -2785,7 +2770,6 @@ export class CodexSessionDriver implements AgentSessionDriver {
         this.flushOpenMessage();
         this.toolStates.set(item.id, {
           toolCallId: item.id,
-          toolName: 'web_search',
           category: 'search',
           cumulativeOutput: '',
           itemType: 'webSearch',
@@ -2809,7 +2793,6 @@ export class CodexSessionDriver implements AgentSessionDriver {
         this.flushOpenMessage();
         this.toolStates.set(item.id, {
           toolCallId: item.id,
-          toolName: 'image_view',
           category: 'read',
           cumulativeOutput: '',
           itemType: 'imageView',
@@ -2833,7 +2816,6 @@ export class CodexSessionDriver implements AgentSessionDriver {
         this.flushOpenMessage();
         this.toolStates.set(item.id, {
           toolCallId: item.id,
-          toolName: 'image_generation',
           category: 'other',
           cumulativeOutput: '',
           itemType: 'imageGeneration',
@@ -3305,7 +3287,6 @@ export class CodexSessionDriver implements AgentSessionDriver {
     params: ServerRequest['params'],
   ): void {
     this.pendingInteractions.set(interactionId, {
-      interactionId,
       jsonRpcId,
       method,
       params,

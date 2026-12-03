@@ -81,7 +81,7 @@ export type BrowserToolParams = {
   depth?: number;
 };
 
-export const browserToolActions = [
+const browserToolActions = [
   'list_tabs',
   'new_tab',
   'switch_tab',
@@ -189,7 +189,7 @@ async function readBridgeConfig(bridgePath: string): Promise<{ url: string; toke
   return { url: parsed.data.url, token: parsed.data.token };
 }
 
-export async function invokeBrowserBridge(
+async function invokeBrowserBridge(
   bridgePath: string,
   sessionId: string,
   params: BrowserToolParams,
@@ -223,7 +223,7 @@ export async function invokeBrowserBridge(
   return browserResponseSchema.parse(payload);
 }
 
-export function formatBrowserToolSummary(result: z.infer<typeof browserResponseSchema>): string {
+function formatBrowserToolSummary(result: z.infer<typeof browserResponseSchema>): string {
   const headerLines: string[] = [];
   if (result.tabId) headerLines.push(`Tab: ${result.tabId}`);
   if (result.title) headerLines.push(`Title: ${result.title}`);

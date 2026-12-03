@@ -658,7 +658,7 @@ export function parseCodexConfigToml(content: string): ParsedCodexConfigToml {
   return { mcpServers, plugins, errors };
 }
 
-export function formatTomlKey(key: string): string {
+function formatTomlKey(key: string): string {
   return /^[A-Za-z0-9_-]+$/.test(key) ? key : JSON.stringify(key);
 }
 

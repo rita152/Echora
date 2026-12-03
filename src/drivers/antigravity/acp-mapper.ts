@@ -84,7 +84,7 @@ const MIME_BY_EXTENSION: Record<string, string> = {
   '.gif': 'image/gif',
 };
 
-export function inferMimeTypeFromPath(filePath: string, language?: string): string {
+function inferMimeTypeFromPath(filePath: string, language?: string): string {
   const ext = extname(filePath).toLowerCase();
   if (ext && MIME_BY_EXTENSION[ext]) {
     return MIME_BY_EXTENSION[ext];
@@ -100,7 +100,7 @@ export function inferMimeTypeFromPath(filePath: string, language?: string): stri
   return 'text/plain';
 }
 
-export function toReferenceUri(refPath: string, cwd?: string, lineStart?: number, lineEnd?: number): string {
+function toReferenceUri(refPath: string, cwd?: string, lineStart?: number, lineEnd?: number): string {
   const absPath = isAbsolute(refPath) ? refPath : resolve(cwd ?? process.cwd(), refPath);
   const baseUri = pathToFileURL(absPath).href;
   if (lineStart !== undefined) {
@@ -262,7 +262,7 @@ export function buildAcpMcpServers(
   return servers;
 }
 
-export function mapToolKindToCategory(
+function mapToolKindToCategory(
   kind?: ToolKind | null,
   toolName?: string | null,
   title?: string | null,
@@ -403,7 +403,7 @@ export function formatUnifiedDiff(diff: Pick<Diff, 'path' | 'oldText' | 'newText
   return `${header}\n${hunks.join('\n')}`;
 }
 
-export function extractPatchFromToolContent(content?: readonly ToolCallContent[] | null): string | undefined {
+function extractPatchFromToolContent(content?: readonly ToolCallContent[] | null): string | undefined {
   if (!content?.length) return undefined;
   const diffs: string[] = [];
   for (const item of content) {
@@ -414,7 +414,7 @@ export function extractPatchFromToolContent(content?: readonly ToolCallContent[]
   return diffs.length > 0 ? diffs.join('\n') : undefined;
 }
 
-export function extractTextFromContentBlock(block: ContentBlock): { text?: string; fallbackText?: string } {
+function extractTextFromContentBlock(block: ContentBlock): { text?: string; fallbackText?: string } {
   switch (block.type) {
     case 'text':
       return { text: block.text };
@@ -434,7 +434,7 @@ export function extractTextFromContentBlock(block: ContentBlock): { text?: strin
   }
 }
 
-export function extractToolOutputText(
+function extractToolOutputText(
   content?: readonly ToolCallContent[] | null,
   rawOutput?: unknown,
 ): string {
@@ -468,7 +468,7 @@ function extractParentToolCallId(meta?: Record<string, unknown> | null): string 
   return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : undefined;
 }
 
-export function mapPlanEntriesToSteps(entries: readonly PlanEntry[]): AgentPlanStep[] {
+function mapPlanEntriesToSteps(entries: readonly PlanEntry[]): AgentPlanStep[] {
   return entries.map((entry, idx) => {
     const id = typeof entry._meta?.id === 'string' && entry._meta.id.trim()
       ? entry._meta.id.trim()
@@ -485,7 +485,7 @@ export function mapPlanEntriesToSteps(entries: readonly PlanEntry[]): AgentPlanS
   });
 }
 
-export function mapAvailableCommandsToSlashEntries(commands: readonly AvailableCommand[]): SlashCommandEntry[] {
+function mapAvailableCommandsToSlashEntries(commands: readonly AvailableCommand[]): SlashCommandEntry[] {
   const result: SlashCommandEntry[] = [];
   const seen = new Set<string>();
   for (const cmd of commands) {
@@ -886,7 +886,7 @@ export function mapInteractionResponseToElicitation(
   return { action: 'accept', content };
 }
 
-export interface UsageSnapshot {
+interface UsageSnapshot {
   input: number;
   output: number;
   cacheRead: number;
@@ -974,7 +974,6 @@ export class AcpUsageTracker {
   };
   private turnMode: 'turn' | 'cumulative' | null = null;
   private turnSawTokenUsageUpdate = false;
-  private turnSawCostUpdate = false;
   private turnCount = 0;
 
   beginTurn(taskId: string): void {
@@ -997,7 +996,6 @@ export class AcpUsageTracker {
     };
     this.turnMode = null;
     this.turnSawTokenUsageUpdate = false;
-    this.turnSawCostUpdate = false;
     this.turnCount++;
   }
 
@@ -1101,9 +1099,6 @@ export class AcpUsageTracker {
       } else if (costAmount !== undefined) {
         this.applyTurnModeReading({ cost: costAmount });
       }
-      if (this.activeTaskId && costAmount !== undefined) {
-        this.turnSawCostUpdate = true;
-      }
       return;
     }
 
@@ -1118,9 +1113,6 @@ export class AcpUsageTracker {
         // token reading or PromptResponse.usage arrives; still track cumulative cost if present.
         if (costAmount !== undefined) {
           this.applyCumulativeReading({ cost: costAmount });
-          if (this.activeTaskId) {
-            this.turnSawCostUpdate = true;
-          }
         }
         return;
       }
@@ -1153,18 +1145,12 @@ export class AcpUsageTracker {
       }
       if (this.activeTaskId) {
         this.turnSawTokenUsageUpdate = true;
-        if (costAmount !== undefined) {
-          this.turnSawCostUpdate = true;
-        }
       }
       return;
     }
 
     if (costAmount !== undefined) {
       this.applyCumulativeReading({ cost: costAmount });
-      if (this.activeTaskId) {
-        this.turnSawCostUpdate = true;
-      }
     }
   }
 
@@ -1237,7 +1223,6 @@ export class AcpUsageTracker {
     this.activeTaskId = null;
     this.turnMode = null;
     this.turnSawTokenUsageUpdate = false;
-    this.turnSawCostUpdate = false;
     this.turnReading = {
       input: 0,
       output: 0,
@@ -1281,7 +1266,6 @@ export class AcpUsageTracker {
 }
 
 interface ActiveToolState {
-  toolCallId: string;
   toolName: string;
   category: AgentToolCategory;
   patch?: string;
@@ -1489,7 +1473,6 @@ export class AcpTurnTracker {
     const existing = this.tools.get(tc.toolCallId);
     if (!existing) {
       const state: ActiveToolState = {
-        toolCallId: tc.toolCallId,
         toolName,
         category,
         ...(patch ? { patch } : {}),
@@ -1548,7 +1531,6 @@ export class AcpTurnTracker {
       const toolName = update.name?.trim() || update.title?.trim() || update.kind || 'tool';
       const category = mapToolKindToCategory(update.kind, update.name, update.title);
       state = {
-        toolCallId: update.toolCallId,
         toolName,
         category,
         ...(patch ? { patch } : {}),

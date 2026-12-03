@@ -13,7 +13,7 @@ export const thinkingLevelInputSchema = z.union([thinkingLevelSchema, z.string()
 export const agentHarnessIdSchema = z.enum(['pi', 'codex', 'claude-code', 'antigravity']);
 export type AgentHarnessId = z.infer<typeof agentHarnessIdSchema>;
 
-export const harnessAuthStatusSchema = z.enum(['authenticated', 'unauthenticated', 'unknown', 'unavailable']);
+const harnessAuthStatusSchema = z.enum(['authenticated', 'unauthenticated', 'unknown', 'unavailable']);
 export type HarnessAuthStatus = z.infer<typeof harnessAuthStatusSchema>;
 
 export interface HarnessCapabilities {
@@ -112,7 +112,7 @@ export type AgentPlanStep = z.infer<typeof agentPlanStepSchema>;
 export const agentInteractionKindSchema = z.enum(['approval', 'user_input', 'elicitation']);
 export type AgentInteractionKind = z.infer<typeof agentInteractionKindSchema>;
 
-export const agentInteractionOptionSchema = z.object({
+const agentInteractionOptionSchema = z.object({
   id: z.string().min(1),
   label: z.string().min(1),
   description: z.string().optional(),
@@ -142,7 +142,6 @@ export const agentInteractionResponseSchema = z.object({
   d => d.decision !== undefined || d.answers !== undefined || d.updatedInput !== undefined,
   'Interaction response requires decision, answers, or updatedInput',
 );
-export type AgentInteractionResponse = z.infer<typeof agentInteractionResponseSchema>;
 
 export interface ModelOption extends ModelSelection {
   name: string;

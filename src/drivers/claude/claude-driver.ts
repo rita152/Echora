@@ -92,7 +92,6 @@ const VALID_EFFORT_LEVELS = new Set<EffortLevel>([
 ]);
 
 interface PendingInteractionEntry {
-  interactionId: string;
   toolName: string;
   toolUseID: string;
   input: Record<string, unknown>;
@@ -108,7 +107,6 @@ interface ActiveMainMessageState {
   syntheticMessageId: boolean;
   text: string;
   thinking: string;
-  started: boolean;
   ended: boolean;
   streamedAnyDelta: boolean;
   summaryDeduplicated: boolean;
@@ -140,7 +138,6 @@ interface ActiveTurnState {
   toolNamesById: Map<string, string>;
   streamToolBlocks: Map<string, StreamToolBlockState>;
   lastAssistantError: string | null;
-  compactBoundarySeen: boolean;
 }
 
 interface CumulativeModelUsageSnapshot {
@@ -153,20 +150,16 @@ interface CumulativeModelUsageSnapshot {
 
 class AsyncPushQueue<T> implements AsyncIterable<T> {
   private readonly buffer: T[] = [];
-  private readonly waiters: Array<{
-    resolve: (result: IteratorResult<T>) => void;
-    reject: (error: Error) => void;
-  }> = [];
+  private readonly waiters: Array<(result: IteratorResult<T>) => void> = [];
   private closed = false;
-  private failure: Error | null = null;
 
   push(item: T): void {
-    if (this.closed || this.failure) {
+    if (this.closed) {
       throw new DriverExitError('Claude input queue is closed');
     }
     const waiter = this.waiters.shift();
     if (waiter) {
-      waiter.resolve({ value: item, done: false });
+      waiter({ value: item, done: false });
       return;
     }
     this.buffer.push(item);
@@ -177,16 +170,7 @@ class AsyncPushQueue<T> implements AsyncIterable<T> {
     this.closed = true;
     while (this.waiters.length > 0) {
       const waiter = this.waiters.shift()!;
-      waiter.resolve({ value: undefined as unknown as T, done: true });
-    }
-  }
-
-  fail(error: Error): void {
-    if (this.closed || this.failure) return;
-    this.failure = error;
-    while (this.waiters.length > 0) {
-      const waiter = this.waiters.shift()!;
-      waiter.reject(error);
+      waiter({ value: undefined as unknown as T, done: true });
     }
   }
 
@@ -197,14 +181,11 @@ class AsyncPushQueue<T> implements AsyncIterable<T> {
           const item = this.buffer.shift()!;
           return Promise.resolve({ value: item, done: false });
         }
-        if (this.failure) {
-          return Promise.reject(this.failure);
-        }
         if (this.closed) {
           return Promise.resolve({ value: undefined as unknown as T, done: true });
         }
-        return new Promise<IteratorResult<T>>((resolve, reject) => {
-          this.waiters.push({ resolve, reject });
+        return new Promise<IteratorResult<T>>((resolve) => {
+          this.waiters.push(resolve);
         });
       },
       return: (): Promise<IteratorResult<T>> => {
@@ -729,7 +710,6 @@ export class ClaudeCodeSessionDriver implements AgentSessionDriver {
         toolNamesById: new Map(),
         streamToolBlocks: new Map(),
         lastAssistantError: null,
-        compactBoundarySeen: false,
       };
 
       try {
@@ -1095,13 +1075,6 @@ export class ClaudeCodeSessionDriver implements AgentSessionDriver {
 
     if (msg.subtype === 'commands_changed' && 'commands' in msg && Array.isArray(msg.commands)) {
       this.cachedCommands = msg.commands;
-      return;
-    }
-
-    if (msg.subtype === 'compact_boundary') {
-      if (this.activeTurn) {
-        this.activeTurn.compactBoundarySeen = true;
-      }
       return;
     }
 
@@ -1681,7 +1654,6 @@ export class ClaudeCodeSessionDriver implements AgentSessionDriver {
       syntheticMessageId: preferredId ? syntheticMessageId : true,
       text: '',
       thinking: '',
-      started: true,
       ended: false,
       streamedAnyDelta: false,
       summaryDeduplicated: false,
@@ -1825,7 +1797,6 @@ export class ClaudeCodeSessionDriver implements AgentSessionDriver {
       };
 
       const entry: PendingInteractionEntry = {
-        interactionId,
         toolName,
         toolUseID: options.toolUseID,
         input,

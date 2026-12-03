@@ -359,7 +359,6 @@ export function createAntigravityHarnessProbe(options: AntigravityProbeOptions =
       options.env?.HOME,
       context?.env?.HOME,
     );
-    const home = explicitHome ?? osHomedir();
     const baseEnv = options.env ?? context?.env ?? process.env;
     const env: NodeJS.ProcessEnv = explicitHome ? { ...baseEnv, HOME: explicitHome } : baseEnv;
     const checkedAt = new Date().toISOString();

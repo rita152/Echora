@@ -52,7 +52,6 @@ interface HostMcpConnection {
   mcpSessionId: string | null;
   tokenHash: string;
   echoraSessionId: string;
-  sessionKind: SessionRecord['kind'];
   server: McpServer;
   transport: StreamableHTTPServerTransport;
 }
@@ -305,7 +304,6 @@ export class McpHostBridge {
       mcpSessionId: null,
       tokenHash: auth.tokenHash,
       echoraSessionId: auth.sessionId,
-      sessionKind: auth.sessionKind,
       server,
       transport,
     };

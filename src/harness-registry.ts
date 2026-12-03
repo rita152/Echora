@@ -78,7 +78,7 @@ const HARNESS_CAPABILITIES: Record<AgentHarnessId, HarnessCapabilities> = {
   },
 };
 
-export function getHarnessLoginGuide(id: AgentHarnessId): HarnessLoginGuide {
+function getHarnessLoginGuide(id: AgentHarnessId): HarnessLoginGuide {
   switch (id) {
     case 'pi':
       return {
@@ -303,10 +303,6 @@ export class HarnessRegistry {
       return HARNESS_ORDER.map(id => this.cache.get(id)!);
     }
     return this.checkAll();
-  }
-
-  getCached(id: AgentHarnessId): HarnessDescriptor | undefined {
-    return this.cache.get(id);
   }
 
   async checkAll(): Promise<HarnessDescriptor[]> {

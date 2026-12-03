@@ -5,11 +5,7 @@ import { registerClaudeDriver, type RegisterClaudeDriverOptions } from './claude
 import { registerCodexDriver, type RegisterCodexDriverOptions } from './codex/index.js';
 import { DriverRegistry } from './registry.js';
 
-export { DriverRegistry, type DriverFactory, type HarnessProbe, type HarnessProbeContext } from './registry.js';
-export { PiSessionDriver, type PiSessionDriverOptions } from '../pi-driver.js';
-export { registerCodexDriver, type RegisterCodexDriverOptions } from './codex/index.js';
-export { registerClaudeDriver, type RegisterClaudeDriverOptions } from './claude/index.js';
-export { registerAntigravityDriver } from './antigravity/index.js';
+export { DriverRegistry, type HarnessProbe } from './registry.js';
 
 export interface RegisterDefaultDriversOptions {
   include?: ReadonlyArray<AgentHarnessId>;

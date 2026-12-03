@@ -14,7 +14,7 @@ export type ScheduleToolInvoker = (
   signal?: AbortSignal,
 ) => Promise<unknown>;
 
-export const scheduleToolActions = [
+const scheduleToolActions = [
   'create',
   'list',
   'get',
@@ -61,7 +61,7 @@ export function buildScheduleToolInputSchema(allowTrigger: boolean) {
   }).strict();
 }
 
-export function buildScheduleToolSchema(allowTrigger: boolean) {
+function buildScheduleToolSchema(allowTrigger: boolean) {
   const modeEnum = allowTrigger ? ['trigger', 'new_session'] : ['new_session'];
   const modeDescription = allowTrigger
     ? 'Execution mode: "trigger" binds to the current orchestrator session and wakes it with an event when due (returns immediately so you can end this turn without waiting/polling); "new_session" creates a fresh isolated session on every fire.'

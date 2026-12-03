@@ -111,7 +111,6 @@ interface PendingInteraction {
   sessionId: string;
   taskId: string | null;
   harness: AgentHarnessId;
-  createdAt: string;
 }
 
 function extractMessageSummaryText(data: unknown): string | null {
@@ -303,11 +302,6 @@ export class Runtime {
     for (const session of this.store.listSessions()) {
       if (this.store.nextQueuedTask(session.id)) this.schedule(session.id);
     }
-  }
-
-  start(): void {
-    this.recoverOnBoot();
-    this.scheduleQueuedTasks();
   }
 
   getSession(id: string): SessionRecord {
@@ -1347,7 +1341,6 @@ export class Runtime {
             sessionId,
             taskId: activeTaskId,
             harness,
-            createdAt: new Date().toISOString(),
           });
         }
       } else if (payload.eventType === 'agent.interaction_resolved') {

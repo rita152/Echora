@@ -1,28 +1,9 @@
 import type { DriverRegistry } from '../registry.js';
 import { ClaudeCodeSessionDriver, type ClaudeDriverOptions } from './claude-driver.js';
-import {
-  CLAUDE_CAPABILITIES,
-  createClaudeProbe,
-  resolveClaudeExecutablePath,
-  type ClaudeExecResult,
-  type ClaudeExecutableResolution,
-  type ClaudeExecutableSearchOptions,
-  type ClaudeProbeOptions,
-} from './claude-probe.js';
+import { createClaudeProbe, type ClaudeProbeOptions } from './claude-probe.js';
 
-export {
-  ClaudeCodeSessionDriver,
-  type ClaudeDriverOptions,
-} from './claude-driver.js';
-export {
-  CLAUDE_CAPABILITIES,
-  createClaudeProbe,
-  resolveClaudeExecutablePath,
-  type ClaudeExecResult,
-  type ClaudeExecutableResolution,
-  type ClaudeExecutableSearchOptions,
-  type ClaudeProbeOptions,
-} from './claude-probe.js';
+export { ClaudeCodeSessionDriver } from './claude-driver.js';
+export { createClaudeProbe, resolveClaudeExecutablePath } from './claude-probe.js';
 
 export interface RegisterClaudeDriverOptions {
   driver?: ClaudeDriverOptions;
