@@ -12,7 +12,7 @@ import { SERVER_API_VERSION } from '../src/server-protocol.js';
 import { createServer as createAppServer } from '../src/server.js';
 import { DriverRegistry } from '../src/drivers/registry.js';
 import { PiSessionDriver } from '../src/pi-driver.js';
-import type { AgentSessionDriver, DriverCallbacks, DriverModelInfo, DriverReadyInfo, DriverRunResult, DriverSessionConfig } from '../src/agent-driver.js';
+import type { AgentSessionDriver, DriverCallbacks, DriverModelInfo, DriverReadyInfo, DriverRunResult } from '../src/agent-driver.js';
 import {
   aggregateUsageReport,
   desktopRequestSchema,

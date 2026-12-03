@@ -92,7 +92,6 @@ interface BrowserCommandResponse {
     clientWidth: number;
     clientHeight: number;
   };
-  message?: string;
 }
 
 function normalizeWebUrl(raw: string): string {
@@ -162,7 +161,6 @@ interface CdpAxNode {
   role?: CdpAxValue;
   name?: CdpAxValue;
   value?: CdpAxValue;
-  description?: CdpAxValue;
   properties?: CdpAxProperty[];
   childIds?: string[];
   backendDOMNodeId?: number;
