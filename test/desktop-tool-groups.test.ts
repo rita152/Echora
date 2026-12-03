@@ -3,13 +3,21 @@ import { test } from 'node:test';
 import type { TranscriptEntry } from '../renderer/model.js';
 import {
   conversationBlocks,
-  countNestedTools,
   describeActivity,
   describeTool,
   describeToolGroup,
   nestGroupTools,
   type ToolEntry,
+  type ToolNode,
 } from '../renderer/tool-groups.js';
+
+function countNestedTools(nodes: readonly ToolNode[]): number {
+  let total = 0;
+  for (const node of nodes) {
+    total += 1 + countNestedTools(node.children);
+  }
+  return total;
+}
 
 function tool(id: string, name = 'read', status: ToolEntry['status'] = 'completed'): ToolEntry {
   return {

@@ -1,7 +1,7 @@
 import type { ImageAnnotation, ImageComment, ImagePoint } from '../src/domain.js';
 import type { SupportedImageMimeType } from './model.js';
 
-export type { ImageAnnotation, ImageComment, ImagePoint };
+export type { ImageComment, ImagePoint };
 export type Annotation = ImageAnnotation;
 
 function loadImage(src: string): Promise<HTMLImageElement> {

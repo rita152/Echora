@@ -10,15 +10,12 @@ import {
   type PickerHarnessTab,
   type PickerModel,
   type PickerModelGroup,
-  type PickerSelection,
 } from './harness-ui-model.js';
 import { HarnessBrandIcon } from './HarnessBrandIcon';
 import { Icon } from './Icon';
 import { ModelPowerSlider } from './ModelPowerSlider';
 import './model-picker.css';
 import './model-power-slider.css';
-
-export type { PickerHarnessTab, PickerModel, PickerModelGroup, PickerSelection };
 
 export interface ModelPickerProps {
   activeModel: PickerModel | null;
@@ -32,7 +29,6 @@ export interface ModelPickerProps {
   favoriteKeys?: ReadonlySet<string>;
   efforts: readonly ThinkingLevel[];
   thinkingLevel: ThinkingLevel;
-  defaultThinkingLevel?: ThinkingLevel;
   saving: boolean;
   disabled?: boolean;
   openRequest?: number;

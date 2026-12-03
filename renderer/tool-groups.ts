@@ -419,16 +419,6 @@ export interface ToolNode {
   children: ToolNode[];
 }
 
-export type NestedToolItem = ToolNode;
-
-export function countNestedTools(nodes: readonly ToolNode[]): number {
-  let total = 0;
-  for (const node of nodes) {
-    total += 1 + countNestedTools(node.children);
-  }
-  return total;
-}
-
 export function nestGroupTools(tools: readonly ToolEntry[]): ToolNode[] {
   const ids = new Set(tools.map((item) => item.toolCallId));
   const childrenByParent = new Map<string, ToolEntry[]>();

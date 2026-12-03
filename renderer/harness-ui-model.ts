@@ -29,7 +29,7 @@ export const MODEL_PICKER_HARNESS_ORDER: readonly AgentHarnessId[] = [
   'pi',
 ];
 
-export const HARNESS_LABELS: Record<AgentHarnessId | 'universal', string> = {
+const HARNESS_LABELS: Record<AgentHarnessId | 'universal', string> = {
   pi: 'Pi',
   codex: 'Codex',
   'claude-code': 'Claude Code',
@@ -96,7 +96,7 @@ function formatResetAt(resetsAt: string | number | null): string | null {
   });
 }
 
-export function formatRateLimitWindow(
+function formatRateLimitWindow(
   label: string,
   window: HarnessRateLimitWindow | null | undefined,
 ): FormattedRateLimitWindow | null {

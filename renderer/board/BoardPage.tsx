@@ -522,7 +522,6 @@ export function BoardPage({
     const project = projects.find(p => p.id === resolvedProjectId) ?? null;
     const cwd = item.worktree?.path ?? item.session?.cwd ?? project?.path ?? '';
     const hasGitHubRef = Boolean(getItemGitHubRef(item));
-    const explicitPrompt = item.draftConfig?.prompt?.trim() || item.notes.trim();
 
     setDispatchingIds(curr => {
       const next = new Set(curr);

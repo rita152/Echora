@@ -19,7 +19,7 @@ import {
   type PickerSelection,
 } from './harness-ui-model.js';
 
-export { projectComposerModelState, type ComposerModelPreference };
+export type { ComposerModelPreference };
 
 const MODEL_PREFERENCE_KEY = 'echora.modelPreference.v1';
 const MODEL_PREFERENCE_BY_HARNESS_KEY = 'echora.modelPreferenceByHarness.v1';
@@ -120,7 +120,6 @@ interface CatalogData {
   favoriteKeys: ReadonlySet<string>;
   error: string | null;
   refresh(): void;
-  refreshHarnesses(): void;
   toggleFavorite(model: PickerModel): void;
 }
 
@@ -132,7 +131,6 @@ const CatalogContext = createContext<CatalogData>({
   favoriteKeys: emptyFavoriteKeys,
   error: null,
   refresh() {},
-  refreshHarnesses() {},
   toggleFavorite() {},
 });
 
@@ -198,10 +196,9 @@ export function ComposerModels({ children, ready }: { children: ReactNode; ready
       favoriteKeys,
       error: state.error,
       refresh,
-      refreshHarnesses,
       toggleFavorite,
     }),
-    [state.catalog, state.error, harnesses, favoriteKeys, refresh, refreshHarnesses, toggleFavorite],
+    [state.catalog, state.error, harnesses, favoriteKeys, refresh, toggleFavorite],
   );
 
   return <CatalogContext.Provider value={value}>{children}</CatalogContext.Provider>;
@@ -214,15 +211,6 @@ export function useRefreshModelCatalog(): () => void {
 export function useModelCatalog(): { catalog: ModelCatalog | null; error: string | null; refresh(): void } {
   const { catalog, error, refresh } = useContext(CatalogContext);
   return { catalog, error, refresh };
-}
-
-export function useHarnesses(): { harnesses: HarnessDescriptor[]; refresh(): void } {
-  const { harnesses, refreshHarnesses } = useContext(CatalogContext);
-  return { harnesses, refresh: refreshHarnesses };
-}
-
-export function useRefreshHarnesses(): () => void {
-  return useContext(CatalogContext).refreshHarnesses;
 }
 
 export function useComposerModel(
@@ -388,10 +376,6 @@ export function useComposerModel(
     : projected.chosen;
 
   const efforts: ThinkingLevel[] = [...(projected.selection.model?.efforts ?? [])];
-  const defaultThinkingLevel: ThinkingLevel | undefined =
-    projected.selection.model?.defaultEffort
-    ?? projected.defaultModel?.defaultEffort
-    ?? catalog?.defaultThinkingLevel;
 
   return {
     picker: {
@@ -406,7 +390,6 @@ export function useComposerModel(
       favoriteKeys,
       efforts,
       thinkingLevel: projected.selection.effort as ThinkingLevel,
-      defaultThinkingLevel,
       saving,
       error,
       onOpen: refresh,
@@ -418,7 +401,6 @@ export function useComposerModel(
     selection: projected.selection,
     error,
     refresh,
-    preference,
     getLatestPreference: () => (!session && latestDraftPreferenceRef.current ? latestDraftPreferenceRef.current : preference),
     pending,
   };

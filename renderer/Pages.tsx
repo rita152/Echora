@@ -15,7 +15,7 @@ import { WorktreeSettingsPanel } from './WorktreeSettingsPanel';
 import { Icon } from './Icon';
 import './pages.css';
 
-export { CustomPage, type CustomPageProjectOption };
+export { CustomPage };
 
 interface SettingsProps {
   bootstrap: DesktopBootstrap;
